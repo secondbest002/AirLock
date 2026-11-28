@@ -792,14 +792,14 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "delegate_local_agent",
-            "description": "Delegates multi-step research (mode='read_only') or opt-in code edits (mode='execute') to Airlock's configured Local Agent with a bounded step budget. action='start' waits up to 18s on WebMCP then hands off cleanly to run_id; action='poll' long-polls up to 22s (never run sleep); action='cancel' aborts.",
+            "description": "Delegates multi-step research (mode='read_only') or opt-in code edits (mode='execute') to Airlock's configured Local Agent with a bounded step budget. action='list_models' discovers models available to the configured API key (cached 10m); action='start' auto-selects the best available model for the task (or honors model/model_tier) and waits up to 18s on WebMCP before handing off to run_id; action='poll' long-polls up to 22s (never run sleep); action='cancel' aborts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "action": {
                         "type": "string",
-                        "enum": ["start", "poll", "cancel"],
+                        "enum": ["start", "poll", "cancel", "list_models"],
                         "description": "Delegation action (default 'start')"
                     },
                     "goal": { "type": "string", "description": "Specific research or implementation goal (required for action='start')" },
@@ -808,6 +808,13 @@ pub fn mcp_tools_list() -> Value {
                         "enum": ["read_only", "execute"],
                         "description": "Sandbox mode: 'read_only' (default) or 'execute' (requires UI opt-in + non-read_only workspace)"
                     },
+                    "model": { "type": "string", "description": "Optional explicit model ID override for this delegated run (does not modify global UI config)" },
+                    "model_tier": {
+                        "type": "string",
+                        "enum": ["auto", "fast", "balanced", "reasoning"],
+                        "description": "Optional capability tier hint when auto-selecting from the API key's available models (default 'auto')"
+                    },
+                    "refresh": { "type": "boolean", "description": "Optional cache bypass when action='list_models'" },
                     "focus_paths": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -958,7 +965,9 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
         "delegate_local_agent" => {
             let action = normalized_arg_str(args, "action", "start");
             let mode = normalized_arg_str(args, "mode", "read_only");
-            action == "poll" || (action == "start" && mode == "read_only")
+            action == "poll"
+                || action == "list_models"
+                || (action == "start" && mode == "read_only")
         }
         "run_command" => normalized_arg_str(args, "action", "run") == "poll",
         "session_checkpoint" => normalized_arg_str(args, "op", "load") == "load",

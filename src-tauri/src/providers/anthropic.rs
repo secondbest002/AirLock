@@ -241,7 +241,13 @@ pub async fn run_anthropic_turn(
     is_resume: bool,
     run_ctx: RunContext,
 ) -> Result<ProviderTurnOutcome, String> {
-    let model = state.config.read().await.anthropic_model.trim().to_string();
+    let model = run_ctx
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(state.config.read().await.anthropic_model.trim().to_string());
     let api_key = state.provider_secrets.read().await.anthropic_api_key.clone();
     if api_key.trim().is_empty() {
         return Err("Anthropic API Key belum diisi.".to_string());

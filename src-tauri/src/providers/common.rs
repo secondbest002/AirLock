@@ -695,7 +695,15 @@ pub fn load_combined_rules_snippet(hub_data_dir: Option<&Path>, root: &Path) -> 
     }
 }
 
+/// Context-aware JSON Schema sanitizer for Gemini `functionDeclarations`.
+/// Strips unsupported JSON Schema keywords ONLY at schema-node level — never inside
+/// a `properties` map (where keys are tool parameter names such as `title`, `default`,
+/// `examples`, or `definitions`). Also enforces the Gemini invariant `required ⊆ properties`.
 pub fn sanitize_schema_for_gemini(val: &Value) -> Value {
+    sanitize_schema_node(val)
+}
+
+fn sanitize_schema_node(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
             let mut out = Map::new();
@@ -710,7 +718,19 @@ pub fn sanitize_schema_for_gemini(val: &Value) -> Value {
                         | "title"
                         | "$id"
                         | "examples"
+                        | "const"
                 ) {
+                    continue;
+                }
+                if k == "properties" {
+                    if let Some(props_map) = v.as_object() {
+                        let mut clean_props = Map::new();
+                        for (prop_name, prop_schema) in props_map {
+                            clean_props
+                                .insert(prop_name.clone(), sanitize_schema_node(prop_schema));
+                        }
+                        out.insert(k.clone(), Value::Object(clean_props));
+                    }
                     continue;
                 }
                 if k == "type" {
@@ -725,14 +745,28 @@ pub fn sanitize_schema_for_gemini(val: &Value) -> Value {
                         }
                     }
                 }
-                out.insert(k.clone(), sanitize_schema_for_gemini(v));
+                out.insert(k.clone(), sanitize_schema_node(v));
             }
             if !out.contains_key("type") && out.contains_key("properties") {
                 out.insert("type".to_string(), Value::String("object".to_string()));
             }
+            if let Some(Value::Array(req_arr)) = out.remove("required") {
+                let valid_props = out.get("properties").and_then(|p| p.as_object());
+                let filtered: Vec<Value> = req_arr
+                    .into_iter()
+                    .filter(|item| {
+                        item.as_str()
+                            .map(|name| valid_props.map(|p| p.contains_key(name)).unwrap_or(false))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                if !filtered.is_empty() {
+                    out.insert("required".to_string(), Value::Array(filtered));
+                }
+            }
             Value::Object(out)
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_schema_for_gemini).collect()),
+        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_schema_node).collect()),
         other => other.clone(),
     }
 }
@@ -749,6 +783,348 @@ pub async fn all_mcp_tools(state: &AppState) -> Vec<Value> {
     let aggregated = state.mcp_hub.list_aggregated_tools(&cfgs).await;
     tools.extend(aggregated);
     tools
+}
+
+const MODEL_CATALOG_TTL_SECS: u64 = 600;
+const MODEL_FETCH_TIMEOUT_SECS: u64 = 4;
+
+fn fingerprint_secret(secret: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in secret.trim().as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Filters out non-tool-calling / media-only models from provider catalogs so
+/// automated delegation never picks a model that rejects function declarations.
+pub fn is_agent_tool_capable_model(provider: &str, model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    match provider.trim() {
+        "gemini" => {
+            if !lower.contains("gemini") {
+                return false;
+            }
+            const EXCLUDED: &[&str] = &[
+                "gemma",
+                "embedding",
+                "imagen",
+                "veo",
+                "tts",
+                "audio",
+                "image",
+                "robotics",
+                "aqa",
+                "bisheng",
+                "learnlm",
+                "computer-use",
+                "deep-research",
+                "nano",
+                "live",
+            ];
+            !EXCLUDED.iter().any(|tok| lower.contains(tok))
+        }
+        _ => {
+            const EXCLUDED: &[&str] = &[
+                "embedding",
+                "whisper",
+                "tts",
+                "dall-e",
+                "moderation",
+                "realtime",
+                "audio",
+                "image",
+            ];
+            !EXCLUDED.iter().any(|tok| lower.contains(tok))
+        }
+    }
+}
+
+/// Classifies a model ID into a coarse capability tier: "fast", "balanced", or "reasoning".
+pub fn classify_model_tier(provider: &str, model_id: &str) -> &'static str {
+    let lower = model_id.trim().to_ascii_lowercase();
+    match provider.trim() {
+        "gemini" => {
+            if lower.contains("flash-lite") || lower.contains("lite") || lower.contains("8b") {
+                "fast"
+            } else if lower.contains("pro")
+                || lower.contains("ultra")
+                || lower.contains("thinking")
+            {
+                "reasoning"
+            } else {
+                "balanced"
+            }
+        }
+        "anthropic" => {
+            if lower.contains("haiku") {
+                "fast"
+            } else if lower.contains("opus") {
+                "reasoning"
+            } else {
+                "balanced"
+            }
+        }
+        _ => {
+            if lower.contains("mini")
+                || lower.contains("nano")
+                || lower.contains("haiku")
+                || lower.contains("flash-lite")
+                || lower.contains("7b")
+                || lower.contains("8b")
+            {
+                "fast"
+            } else if lower.contains("o1")
+                || lower.contains("o3")
+                || lower.contains("o4")
+                || lower.contains("r1")
+                || lower.contains("pro")
+                || lower.contains("opus")
+                || lower.contains("reasoner")
+                || lower.contains("thinking")
+            {
+                "reasoning"
+            } else {
+                "balanced"
+            }
+        }
+    }
+}
+
+fn gemini_generation_rank(lower: &str) -> i32 {
+    if lower.contains("gemini-3") {
+        300
+    } else if lower.contains("gemini-2.5") {
+        250
+    } else if lower.contains("gemini-2.0") {
+        200
+    } else if lower.contains("gemini-1.5") {
+        150
+    } else {
+        100
+    }
+}
+
+fn model_preference_score(provider: &str, model_id: &str, target_tier: &str) -> i32 {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let tier = classify_model_tier(provider, &lower);
+    let tier_score = match (target_tier, tier) {
+        ("fast", "fast") => 1000,
+        ("fast", "balanced") => 850,
+        ("fast", "reasoning") => 400,
+        ("balanced", "balanced") => 1000,
+        ("balanced", "fast") => 750,
+        ("balanced", "reasoning") => 700,
+        ("reasoning", "reasoning") => 1000,
+        ("reasoning", "balanced") => 780,
+        ("reasoning", "fast") => 450,
+        _ => 500,
+    };
+
+    let gen_score = if provider.trim() == "gemini" {
+        gemini_generation_rank(&lower)
+    } else if lower.contains("4.5") || lower.contains("4.1") || lower.contains("5") {
+        250
+    } else if lower.contains("3.7") || lower.contains("3.5") || lower.contains("4o") {
+        200
+    } else {
+        120
+    };
+
+    let stability_penalty = if lower.contains("-exp") || lower.contains("experimental") {
+        -60
+    } else if lower.contains("preview") {
+        -25
+    } else if lower.contains("-latest") {
+        -10
+    } else {
+        20
+    };
+
+    let snapshot_penalty = if lower.chars().filter(|c| *c == '-').count() >= 4 {
+        -15
+    } else {
+        0
+    };
+
+    tier_score + gen_score + stability_penalty + snapshot_penalty
+}
+
+fn goal_looks_complex(goal: &str) -> bool {
+    let lower = goal.to_ascii_lowercase();
+    const COMPLEX_HINTS: &[&str] = &[
+        "architect",
+        "blueprint",
+        "refactor",
+        "audit",
+        "security",
+        "debug",
+        "root cause",
+        "migration",
+        "design",
+        "race condition",
+        "deadlock",
+        "performance",
+        "implement",
+        "rewrite",
+    ];
+    COMPLEX_HINTS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Deterministically selects the best available model for a delegated task.
+/// Priority: explicit `requested_model` -> `requested_tier` -> auto (`mode` + `goal`) -> `configured_default`.
+pub fn select_best_model_for_task(
+    provider: &str,
+    available_models: &[crate::local_agent::GeminiModelInfo],
+    requested_model: Option<&str>,
+    requested_tier: Option<&str>,
+    mode: &str,
+    goal: &str,
+    configured_default: &str,
+) -> (String, String) {
+    if let Some(explicit) = requested_model.map(str::trim).filter(|s| !s.is_empty()) {
+        return (explicit.to_string(), "explicit".to_string());
+    }
+
+    let eligible: Vec<&crate::local_agent::GeminiModelInfo> = available_models
+        .iter()
+        .filter(|m| is_agent_tool_capable_model(provider, &m.id))
+        .collect();
+
+    if eligible.is_empty() {
+        return (
+            configured_default.trim().to_string(),
+            "config-fallback".to_string(),
+        );
+    }
+
+    let target_tier = match requested_tier
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("fast") => "fast",
+        Some("balanced") => "balanced",
+        Some("reasoning") => "reasoning",
+        _ => {
+            if mode == "execute" || goal_looks_complex(goal) {
+                "reasoning"
+            } else {
+                "balanced"
+            }
+        }
+    };
+
+    let best = eligible.into_iter().max_by(|a, b| {
+        let sa = model_preference_score(provider, &a.id, target_tier);
+        let sb = model_preference_score(provider, &b.id, target_tier);
+        sa.cmp(&sb).then_with(|| a.id.cmp(&b.id))
+    });
+
+    match best {
+        Some(m) => (m.id.clone(), format!("auto-{target_tier}")),
+        None => (
+            configured_default.trim().to_string(),
+            "config-fallback".to_string(),
+        ),
+    }
+}
+
+/// Fetches the active provider's available models using a 10-minute in-memory TTL cache
+/// with a tight 4s network timeout so WebMCP delegation stays fast and resilient.
+pub async fn fetch_or_cached_active_provider_models(
+    state: &AppState,
+    force_refresh: bool,
+) -> Result<(String, Vec<crate::local_agent::GeminiModelInfo>, bool), String> {
+    let (provider, openai_base_url) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.agent_provider.trim().to_string(),
+            cfg.openai_base_url.trim().to_string(),
+        )
+    };
+    let norm_provider = match provider.as_str() {
+        "openai_compat" => "openai_compat".to_string(),
+        "anthropic" => "anthropic".to_string(),
+        _ => "gemini".to_string(),
+    };
+
+    let secret_key = {
+        let secs = state.provider_secrets.read().await;
+        match norm_provider.as_str() {
+            "openai_compat" => secs.openai_api_key.clone(),
+            "anthropic" => secs.anthropic_api_key.clone(),
+            _ => secs.gemini_api_key.clone(),
+        }
+    };
+
+    let cache_key = format!(
+        "{}|{}|{:016x}",
+        norm_provider,
+        if norm_provider == "openai_compat" {
+            openai_base_url.as_str()
+        } else {
+            ""
+        },
+        fingerprint_secret(&secret_key)
+    );
+
+    if !force_refresh {
+        let cache = state.model_catalog_cache.read().await;
+        if let Some(ref entry) = *cache {
+            if entry.cache_key == cache_key
+                && entry.fetched_at.elapsed().as_secs() < MODEL_CATALOG_TTL_SECS
+            {
+                return Ok((norm_provider, entry.models.clone(), true));
+            }
+        }
+    }
+
+    let timeout_dur = Duration::from_secs(MODEL_FETCH_TIMEOUT_SECS);
+    let fetched = match norm_provider.as_str() {
+        "anthropic" => Ok(crate::providers::anthropic_known_models()),
+        "openai_compat" => {
+            match tokio::time::timeout(
+                timeout_dur,
+                crate::providers::fetch_openai_compat_models(
+                    &state.http_client,
+                    openai_base_url,
+                    secret_key,
+                ),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(format!(
+                    "Timeout ({MODEL_FETCH_TIMEOUT_SECS}s) saat mengambil daftar model OpenAI-Compatible."
+                )),
+            }
+        }
+        _ => {
+            match tokio::time::timeout(
+                timeout_dur,
+                crate::local_agent::fetch_gemini_models(&state.http_client, secret_key),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(format!(
+                    "Timeout ({MODEL_FETCH_TIMEOUT_SECS}s) saat mengambil daftar model Gemini."
+                )),
+            }
+        }
+    }?;
+
+    *state.model_catalog_cache.write().await = Some(crate::state::ModelCatalogCacheEntry {
+        cache_key,
+        fetched_at: Instant::now(),
+        models: fetched.clone(),
+    });
+
+    Ok((norm_provider, fetched, false))
 }
 
 pub async fn execute_any_tool(

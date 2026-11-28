@@ -1305,6 +1305,7 @@ async fn configure_agent_provider(
         state.secrets_store.save(&secs)?;
     }
 
+    state.invalidate_model_catalog_cache().await;
     state.save_config_state().await;
     let snap = state.snapshot().await;
     state.emit_dashboard().await;

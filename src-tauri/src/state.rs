@@ -303,6 +303,13 @@ pub struct DashboardSnapshot {
     pub webmcp_auto_handoff_dir: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ModelCatalogCacheEntry {
+    pub cache_key: String,
+    pub fetched_at: Instant,
+    pub models: Vec<crate::local_agent::GeminiModelInfo>,
+}
+
 pub struct AppState {
     pub workspace_root: RwLock<PathBuf>,
     pub default_workspace_id: RwLock<String>,
@@ -317,6 +324,7 @@ pub struct AppState {
     pub artifact_store: crate::artifacts::ArtifactStore,
     pub agent_manager: crate::agent_manager::AgentRunManager,
     pub provider_secrets: RwLock<ProviderSecrets>,
+    pub model_catalog_cache: RwLock<Option<ModelCatalogCacheEntry>>,
     pub skills_cache: RwLock<Vec<crate::skills::SkillEntry>>,
     pub plugin_staging: RwLock<HashMap<String, crate::plugins::PluginStagingEntry>>,
     pub jobs: JobManager,
@@ -692,6 +700,7 @@ impl AppState {
             artifact_store,
             agent_manager: crate::agent_manager::AgentRunManager::default(),
             provider_secrets: RwLock::new(provider_secrets),
+            model_catalog_cache: RwLock::new(None),
             skills_cache: RwLock::new(Vec::new()),
             plugin_staging: RwLock::new(HashMap::new()),
             jobs: JobManager::default(),
@@ -737,6 +746,10 @@ impl AppState {
             oauth_refresh_tokens: RwLock::new(oauth_refresh_tokens),
             pending_oauth: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub async fn invalidate_model_catalog_cache(&self) {
+        *self.model_catalog_cache.write().await = None;
     }
 
     fn write_persisted_auth_file(path: &Path, payload: &PersistedAuth) {

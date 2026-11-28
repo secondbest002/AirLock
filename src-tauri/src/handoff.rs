@@ -1745,6 +1745,7 @@ mod tests {
             turn_group_id: "grp-del-1".to_string(),
             subagent_counter: Arc::new(AtomicUsize::new(0)),
             acp_event_tx: None,
+            model_override: None,
         };
         let del_w = execute_tool_with_run_context(
             Arc::clone(&state),

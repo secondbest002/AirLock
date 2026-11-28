@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn test_sanitize_schema_for_gemini() {
@@ -22,6 +22,96 @@ fn test_sanitize_schema_for_gemini() {
     assert!(cleaned.get("title").is_none());
     assert_eq!(cleaned["properties"]["query"]["type"], "string");
     assert!(cleaned["properties"]["query"].get("default").is_none());
+}
+
+#[test]
+fn test_sanitize_schema_preserves_keyword_named_properties_and_guards_required() {
+    let raw = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ArtifactInput",
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "title": "MetaTitle", "default": "Untitled" },
+            "default": { "type": "boolean" },
+            "examples": { "type": "array", "items": { "type": "string" } },
+            "definitions": { "type": "string" }
+        },
+        "required": ["title", "default", "non_existent_orphan"]
+    });
+    let cleaned = sanitize_schema_for_gemini(&raw);
+    assert!(cleaned.get("title").is_none());
+    let props = cleaned["properties"].as_object().unwrap();
+    assert!(props.contains_key("title"));
+    assert!(props.contains_key("default"));
+    assert!(props.contains_key("examples"));
+    assert!(props.contains_key("definitions"));
+    assert!(props["title"].get("title").is_none());
+    assert!(props["title"].get("default").is_none());
+    assert_eq!(cleaned["required"], json!(["title", "default"]));
+}
+
+#[test]
+fn test_all_builtin_mcp_tool_schemas_satisfy_gemini_invariants() {
+    fn assert_schema_invariants(tool_name: &str, schema: &Value) {
+        let Some(obj) = schema.as_object() else {
+            return;
+        };
+        for forbidden in [
+            "$schema",
+            "additionalProperties",
+            "$defs",
+            "definitions",
+            "default",
+            "title",
+            "$id",
+            "examples",
+            "const",
+        ] {
+            assert!(
+                !obj.contains_key(forbidden),
+                "tool '{tool_name}' leaked forbidden keyword '{forbidden}' at schema node"
+            );
+        }
+        if let Some(req) = obj.get("required").and_then(|v| v.as_array()) {
+            let props = obj
+                .get("properties")
+                .and_then(|v| v.as_object())
+                .unwrap_or_else(|| {
+                    panic!("tool '{tool_name}' has required without properties")
+                });
+            for item in req {
+                let key = item.as_str().expect("required entries must be strings");
+                assert!(
+                    props.contains_key(key),
+                    "tool '{tool_name}' required property '{key}' missing from properties"
+                );
+            }
+        }
+        if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
+            for sub in props.values() {
+                assert_schema_invariants(tool_name, sub);
+            }
+        }
+        if let Some(items) = obj.get("items") {
+            assert_schema_invariants(tool_name, items);
+        }
+    }
+
+    let tools = crate::tools::mcp_tools_list();
+    let arr = tools.as_array().expect("mcp_tools_list must return array");
+    assert!(!arr.is_empty());
+    let mut saw_upsert_artifact = false;
+    for tool in arr {
+        let name = tool["name"].as_str().unwrap_or("unknown");
+        let sanitized = sanitize_schema_for_gemini(&tool["inputSchema"]);
+        assert_schema_invariants(name, &sanitized);
+        if name == "upsert_artifact" {
+            saw_upsert_artifact = true;
+            assert!(sanitized["properties"].get("title").is_some());
+            assert_eq!(sanitized["required"], json!(["kind", "title", "content_md"]));
+        }
+    }
+    assert!(saw_upsert_artifact, "expected upsert_artifact in mcp_tools_list");
 }
 
 #[test]
@@ -99,4 +189,119 @@ fn test_anthropic_sse_block_parsing() {
         }
         _ => panic!("Expected ToolUse block"),
     }
+}
+
+#[test]
+fn test_model_router_filters_non_agent_models_and_selects_by_task() {
+    use crate::local_agent::GeminiModelInfo;
+
+    assert!(!is_agent_tool_capable_model("gemini", "gemma-3-27b-it"));
+    assert!(!is_agent_tool_capable_model(
+        "gemini",
+        "gemini-2.0-flash-exp-image-generation"
+    ));
+    assert!(!is_agent_tool_capable_model(
+        "gemini",
+        "gemini-2.5-flash-preview-tts"
+    ));
+    assert!(is_agent_tool_capable_model("gemini", "gemini-2.5-flash"));
+    assert!(is_agent_tool_capable_model("gemini", "gemini-2.5-pro"));
+
+    let catalog = vec![
+        GeminiModelInfo {
+            id: "gemma-3-27b-it".to_string(),
+            display_name: "Gemma 3".to_string(),
+            description: String::new(),
+            input_token_limit: 128_000,
+        },
+        GeminiModelInfo {
+            id: "gemini-2.5-flash-preview-tts".to_string(),
+            display_name: "TTS".to_string(),
+            description: String::new(),
+            input_token_limit: 32_000,
+        },
+        GeminiModelInfo {
+            id: "gemini-2.5-flash-lite".to_string(),
+            display_name: "Flash Lite".to_string(),
+            description: String::new(),
+            input_token_limit: 1_000_000,
+        },
+        GeminiModelInfo {
+            id: "gemini-2.5-flash".to_string(),
+            display_name: "Flash".to_string(),
+            description: String::new(),
+            input_token_limit: 1_000_000,
+        },
+        GeminiModelInfo {
+            id: "gemini-2.5-pro".to_string(),
+            display_name: "Pro".to_string(),
+            description: String::new(),
+            input_token_limit: 1_000_000,
+        },
+    ];
+
+    // 1. Simple read_only sweep -> balanced (gemini-2.5-flash)
+    let (m_ro, r_ro) = select_best_model_for_task(
+        "gemini",
+        &catalog,
+        None,
+        None,
+        "read_only",
+        "List routes in src/main.rs",
+        "gemini-2.0-flash",
+    );
+    assert_eq!(m_ro, "gemini-2.5-flash");
+    assert_eq!(r_ro, "auto-balanced");
+
+    // 2. Execute / complex refactor -> reasoning (gemini-2.5-pro)
+    let (m_ex, r_ex) = select_best_model_for_task(
+        "gemini",
+        &catalog,
+        None,
+        None,
+        "execute",
+        "Refactor schema sanitizer",
+        "gemini-2.5-flash",
+    );
+    assert_eq!(m_ex, "gemini-2.5-pro");
+    assert_eq!(r_ex, "auto-reasoning");
+
+    // 3. Explicit fast tier -> gemini-2.5-flash-lite
+    let (m_fast, r_fast) = select_best_model_for_task(
+        "gemini",
+        &catalog,
+        None,
+        Some("fast"),
+        "read_only",
+        "Quick grep",
+        "gemini-2.5-flash",
+    );
+    assert_eq!(m_fast, "gemini-2.5-flash-lite");
+    assert_eq!(r_fast, "auto-fast");
+
+    // 4. Explicit model override always wins
+    let (m_exp, r_exp) = select_best_model_for_task(
+        "gemini",
+        &catalog,
+        Some("gemini-2.5-flash"),
+        Some("reasoning"),
+        "execute",
+        "Complex refactor",
+        "gemini-2.5-pro",
+    );
+    assert_eq!(m_exp, "gemini-2.5-flash");
+    assert_eq!(r_exp, "explicit");
+
+    // 5. Empty/failed catalog gracefully falls back to configured default
+    let (m_fb, r_fb) = select_best_model_for_task(
+        "gemini",
+        &[],
+        None,
+        None,
+        "execute",
+        "Refactor",
+        "gemini-2.5-flash",
+    );
+    assert_eq!(m_fb, "gemini-2.5-flash");
+    assert_eq!(r_fb, "config-fallback");
 }

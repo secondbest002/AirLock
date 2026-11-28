@@ -56,6 +56,7 @@ pub struct RunContext {
     pub turn_group_id: String,
     pub subagent_counter: Arc<AtomicUsize>,
     pub acp_event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::acp_server::AcpStreamEvent>>,
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +64,8 @@ pub struct DelegatedRunResult {
     pub run_id: String,
     pub workspace_alias: String,
     pub mode: String,
+    pub model: String,
+    pub model_selection_reason: Option<String>,
     pub status: AgentRunStatus,
     pub summary_text: String,
     pub touched_files: Vec<String>,
@@ -280,6 +283,8 @@ impl AgentRunManager {
             } else {
                 "read_only".to_string()
             },
+            model: handle.summary.model.clone(),
+            model_selection_reason: None,
             status: handle.summary.status.clone(),
             summary_text: handle.summary.last_activity_text.clone(),
             touched_files: Vec::new(),

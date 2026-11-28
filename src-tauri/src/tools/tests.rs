@@ -1029,6 +1029,7 @@ async fn test_plan_first_mode_blocks_mutative_tools_until_approved() {
         turn_group_id: "turn_plan_1".to_string(),
         subagent_counter: Arc::new(AtomicUsize::new(0)),
         acp_event_tx: None,
+        model_override: None,
     };
 
     // 1. Direct surgical_edit is blocked while plan_first & unapproved

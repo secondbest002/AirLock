@@ -787,7 +787,10 @@ async fn execute_tool_core_inner(
     let is_unified_job_control =
         tool_name == "run_command" && matches!(unified_action.as_deref(), Some("poll" | "stop"));
     let is_delegated_control = tool_name == "delegate_local_agent"
-        && matches!(unified_action.as_deref(), Some("poll" | "cancel" | "stop"));
+        && matches!(
+            unified_action.as_deref(),
+            Some("poll" | "cancel" | "stop" | "list_models")
+        );
 
     if tool_name == "poll_command_job"
         || tool_name == "stop_command_job"
@@ -835,10 +838,17 @@ async fn execute_tool_core_inner(
                 "delegate_local_agent" => {
                     if let Some(arc_st) = state_arc {
                         let act = unified_action.as_deref().unwrap_or("poll");
-                        crate::local_agent::exec_delegate_local_agent_poll_or_cancel(
-                            arc_st, source, act, &args, pinned_ws,
-                        )
-                        .await
+                        if act == "list_models" {
+                            crate::local_agent::exec_delegate_local_agent_list_models(
+                                arc_st, &args,
+                            )
+                            .await
+                        } else {
+                            crate::local_agent::exec_delegate_local_agent_poll_or_cancel(
+                                arc_st, source, act, &args, pinned_ws,
+                            )
+                            .await
+                        }
                     } else {
                         Err("delegate_local_agent memerlukan runtime AppState Arc.".to_string())
                     }

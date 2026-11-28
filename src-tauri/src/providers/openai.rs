@@ -227,13 +227,20 @@ pub async fn run_openai_compat_turn(
     is_resume: bool,
     run_ctx: RunContext,
 ) -> Result<ProviderTurnOutcome, String> {
-    let (base_url, model) = {
+    let (base_url, config_model) = {
         let cfg = state.config.read().await;
         (
             cfg.openai_base_url.trim().trim_end_matches('/').to_string(),
             cfg.openai_model.trim().to_string(),
         )
     };
+    let model = run_ctx
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(config_model);
     let api_key = state.provider_secrets.read().await.openai_api_key.clone();
 
     if base_url.is_empty() {

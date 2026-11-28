@@ -674,6 +674,7 @@ pub fn run_subagent_turn<'a>(
             turn_group_id: parent_ctx.turn_group_id.clone(),
             subagent_counter: sub_counter,
             acp_event_tx: parent_ctx.acp_event_tx.clone(),
+            model_override: parent_ctx.model_override.clone(),
         };
 
         let focus_note = if focus_paths.is_empty() {
@@ -835,6 +836,7 @@ async fn execute_agent_turn_or_resume(
         turn_group_id: turn_id.clone(),
         subagent_counter,
         acp_event_tx,
+        model_override: None,
     };
 
     let outcome_res = run_agent_turn_inner(
@@ -992,7 +994,18 @@ async fn run_gemini_turn(
     run_ctx: RunContext,
 ) -> Result<ProviderTurnOutcome, String> {
     let api_key = state.provider_secrets.read().await.gemini_api_key.clone();
-    let model = state.gemini_config.read().await.model.clone();
+    let model = run_ctx
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.gemini_config.try_read().map(|c| c.model.clone()).unwrap_or_default());
+    let model = if model.is_empty() {
+        state.gemini_config.read().await.model.clone()
+    } else {
+        model
+    };
     let is_ephemeral_run = run_ctx.depth > 0 || run_ctx.execution_mode.starts_with("delegated_");
     let mut history = if is_ephemeral_run {
         Vec::new()
@@ -1821,6 +1834,7 @@ mod tests {
             turn_group_id: "turn-1".to_string(),
             subagent_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             acp_event_tx: None,
+            model_override: None,
         };
 
         let recurse_err = run_subagent_turn(
@@ -2024,6 +2038,7 @@ mod tests {
             turn_group_id: "del-iso-1".to_string(),
             subagent_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             acp_event_tx: None,
+            model_override: None,
         };
 
         let outcome = run_gemini_turn(
@@ -2150,22 +2165,29 @@ fn format_delegated_run_result(res: &DelegatedRunResult, default_poll_wait: u64)
         .map(|g| format!("\nGROUP_ID: {g}"))
         .unwrap_or_default();
 
+    let model_line = match res.model_selection_reason.as_deref() {
+        Some(reason) if !reason.trim().is_empty() => format!("{} ({})", res.model, reason),
+        _ => res.model.clone(),
+    };
+
     match res.status {
         AgentRunStatus::Running => format!(
-            "DELEGATION_RUNNING\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}\nSTATUS: running\nELAPSED: {}s\nSTEPS: {}\nHINT: Local Agent is working asynchronously. Call delegate_local_agent(action=\"poll\", run_id=\"{}\") (auto long-polls up to {}s; do NOT run sleep), or action=\"cancel\" to abort.",
+            "DELEGATION_RUNNING\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}\nMODEL: {}\nSTATUS: running\nELAPSED: {}s\nSTEPS: {}\nHINT: Local Agent is working asynchronously. Call delegate_local_agent(action=\"poll\", run_id=\"{}\") (auto long-polls up to {}s; do NOT run sleep), or action=\"cancel\" to abort.",
             res.run_id,
             res.workspace_alias,
             res.mode,
+            model_line,
             res.elapsed_secs,
             res.step_count,
             res.run_id,
             default_poll_wait
         ),
         AgentRunStatus::AwaitingApproval => format!(
-            "STATUS: awaiting_approval\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}\nSTEPS: {}\nPENDING_APPROVAL: {}\nHINT: Local Agent paused waiting for user HITL/plan approval on the Airlock desktop window. Resume with delegate_local_agent(action=\"poll\", run_id=\"{}\").",
+            "STATUS: awaiting_approval\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}\nMODEL: {}\nSTEPS: {}\nPENDING_APPROVAL: {}\nHINT: Local Agent paused waiting for user HITL/plan approval on the Airlock desktop window. Resume with delegate_local_agent(action=\"poll\", run_id=\"{}\").",
             res.run_id,
             res.workspace_alias,
             res.mode,
+            model_line,
             res.step_count,
             res.pending_approval_hint
                 .as_deref()
@@ -2180,10 +2202,11 @@ fn format_delegated_run_result(res: &DelegatedRunResult, default_poll_wait: u64)
                 _ => "unknown",
             };
             format!(
-                "STATUS: {status_str}\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}{}\nTOUCHED_FILES: {}\nSTEPS: {}\nELAPSED: {}s\nSUMMARY:\n{}",
+                "STATUS: {status_str}\nRUN_ID: {}\nWORKSPACE: @{}\nMODE: {}\nMODEL: {}{}\nTOUCHED_FILES: {}\nSTEPS: {}\nELAPSED: {}s\nSUMMARY:\n{}",
                 res.run_id,
                 res.workspace_alias,
                 res.mode,
+                model_line,
                 group_line,
                 touched,
                 res.step_count,
@@ -2192,6 +2215,80 @@ fn format_delegated_run_result(res: &DelegatedRunResult, default_poll_wait: u64)
             )
         }
     }
+}
+
+pub async fn exec_delegate_local_agent_list_models(
+    state: Arc<AppState>,
+    args: &Value,
+) -> Result<String, String> {
+    let (_provider, default_model) = validate_active_delegation_provider(&state).await?;
+    let force_refresh = args
+        .get("refresh")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let (provider, models, from_cache) =
+        providers::fetch_or_cached_active_provider_models(&state, force_refresh).await?;
+    let eligible: Vec<&GeminiModelInfo> = models
+        .iter()
+        .filter(|m| providers::is_agent_tool_capable_model(&provider, &m.id))
+        .collect();
+
+    let (rec_fast, _) = providers::select_best_model_for_task(
+        &provider,
+        &models,
+        None,
+        Some("fast"),
+        "read_only",
+        "",
+        &default_model,
+    );
+    let (rec_balanced, _) = providers::select_best_model_for_task(
+        &provider,
+        &models,
+        None,
+        Some("balanced"),
+        "read_only",
+        "",
+        &default_model,
+    );
+    let (rec_reasoning, _) = providers::select_best_model_for_task(
+        &provider,
+        &models,
+        None,
+        Some("reasoning"),
+        "execute",
+        "",
+        &default_model,
+    );
+
+    let mut lines = vec![
+        format!("PROVIDER: {provider}"),
+        format!("CONFIGURED_DEFAULT: {default_model}"),
+        format!(
+            "CATALOG_SOURCE: {}",
+            if from_cache { "cache" } else { "live_api" }
+        ),
+        format!(
+            "RECOMMENDED: fast={rec_fast} | balanced={rec_balanced} | reasoning={rec_reasoning}"
+        ),
+        format!("ELIGIBLE_MODELS ({}):", eligible.len()),
+    ];
+
+    for m in eligible.iter().take(40) {
+        let tier = providers::classify_model_tier(&provider, &m.id);
+        let ctx = if m.input_token_limit > 0 {
+            format!(" | ctx={}", m.input_token_limit)
+        } else {
+            String::new()
+        };
+        lines.push(format!("- {} [tier={}{} ]", m.id, tier, ctx).replace(" ]", "]"));
+    }
+    if eligible.len() > 40 {
+        lines.push(format!("... (+{} more models)", eligible.len() - 40));
+    }
+
+    Ok(lines.join("\n"))
 }
 
 pub async fn exec_delegate_local_agent_poll_or_cancel(
@@ -2287,7 +2384,36 @@ pub fn exec_delegate_local_agent_start<'a>(
             }
         }
 
-        let (provider, model) = validate_active_delegation_provider(&state).await?;
+        let (provider, default_model) = validate_active_delegation_provider(&state).await?;
+        let requested_model = args
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let requested_tier = args
+            .get("model_tier")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (model, model_selection_reason) = if let Some(explicit) = requested_model {
+            (explicit.to_string(), "explicit".to_string())
+        } else {
+            let available =
+                match providers::fetch_or_cached_active_provider_models(&state, false).await {
+                    Ok((_, list, _)) => list,
+                    Err(_) => Vec::new(),
+                };
+            providers::select_best_model_for_task(
+                &provider,
+                &available,
+                None,
+                requested_tier,
+                &mode,
+                goal,
+                &default_model,
+            )
+        };
         let max_steps = args
             .get("max_steps")
             .and_then(|v| v.as_u64())
@@ -2322,7 +2448,7 @@ pub fn exec_delegate_local_agent_start<'a>(
                 ws.alias.clone(),
                 format!("[WebMCP {mode}] {goal}"),
                 provider,
-                model,
+                model.clone(),
                 execution_mode.clone(),
                 max_steps,
             )
@@ -2387,12 +2513,15 @@ pub fn exec_delegate_local_agent_start<'a>(
             turn_group_id: turn_group_id.clone(),
             subagent_counter,
             acp_event_tx: None,
+            model_override: Some(model.clone()),
         };
 
         let state_bg = Arc::clone(&state);
         let run_id_bg = run_id.clone();
         let ws_bg = ws.clone();
         let mode_bg = mode.clone();
+        let model_bg = model.clone();
+        let model_reason_bg = model_selection_reason.clone();
         let started_at = Instant::now();
 
         tokio::spawn(async move {
@@ -2440,6 +2569,8 @@ pub fn exec_delegate_local_agent_start<'a>(
                         run_id: run_id_bg.clone(),
                         workspace_alias: ws_bg.alias.clone(),
                         mode: mode_bg,
+                        model: model_bg,
+                        model_selection_reason: Some(model_reason_bg),
                         status,
                         summary_text,
                         touched_files,
@@ -2457,6 +2588,8 @@ pub fn exec_delegate_local_agent_start<'a>(
                     run_id: run_id_bg.clone(),
                     workspace_alias: ws_bg.alias.clone(),
                     mode: mode_bg,
+                    model: model_bg,
+                    model_selection_reason: Some(model_reason_bg),
                     status: AgentRunStatus::Failed,
                     summary_text: format!("Delegated run error: {err}"),
                     touched_files,
