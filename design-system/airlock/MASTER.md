@@ -24,13 +24,18 @@ All tokens live in [`src/tokens.css`](../../src/tokens.css) (mirrored in [`token
 | `--border-default` | `#242833` | Interactive control borders |
 | `--border-strong` | `#323846` | Hovered control borders |
 
-### 4 Signature Accent Variants (`Precision Blue` Default)
-| Variant | Selector | `--accent` | `--accent-hover` | `--accent-fg` | `--on-accent` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Precision Blue** *(Default)* | `:root` / `[data-accent="blue"]` | `#3B82F6` | `#2563EB` | `#60A5FA` | `#F8FAFC` |
-| **Electric Mint** | `:root[data-accent="mint"]` | `#10B981` | `#059669` | `#34D399` | `#031A12` |
-| **Solar Amber** | `:root[data-accent="amber"]` | `#F59E0B` | `#D97706` | `#FBBF24` | `#1C1002` |
-| **Carbon Monochrome** | `:root[data-accent="mono"]` | `#E4E4E7` | `#D4D4D8` | `#FAFAFA` | `#0C0D10` |
+### 5 Surface Themes (`[data-theme]`) & 6 Signature Accents (`[data-accent]`)
+- **Surface Themes:** `obsidian` *(Default)*, `frosted` *(Mica Glass)*, `cyber` *(Telemetry)*, `liquid` *(Aurora Studio)*, `noir` *(Stealth Chrome)*.
+- **6 Modular Visual Effects (`body.fx-*`):** `fx-sheen`, `fx-spotlight`, `fx-aurora`, `fx-dots`, `fx-beam`, `fx-glass` (+ tactile click ripple), diterapkan menyeluruh ke semua 5 tab (`Local Agent`, `MCP Bridge`, `Hub & Tools`, `Live Monitor`, `Diff & Audit`) melalui native `[popover]` **Theme & Effects Studio** dengan 5 preset Quick Mix (`balanced`, `max`, `scifi`, `glass`, `clean`) dan proteksi `@media (prefers-reduced-motion: reduce)`.
+
+| Variant | Selector | `--accent` | `--accent-hover` | `--accent-fg` | `--accent-2` | `--on-accent` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Solar Amber** *(Balanced Default)* | `:root[data-accent="amber"]` | `#F59E0B` | `#D97706` | `#FBBF24` | `#FB7185` | `#1C1002` |
+| **Electric Mint** | `:root[data-accent="mint"]` | `#10B981` | `#059669` | `#34D399` | `#06B6D4` | `#031A12` |
+| **Telemetry Cyan** | `:root[data-accent="cyan"]` | `#0EA5E9` | `#0284C7` | `#38BDF8` | `#3B82F6` | `#031926` |
+| **Crimson Rose** | `:root[data-accent="rose"]` | `#F43F5E` | `#E11D48` | `#FB7185` | `#F59E0B` | `#FFF1F2` |
+| **Precision Blue** | `:root` / `[data-accent="blue"]` | `#3B82F6` | `#2563EB` | `#60A5FA` | `#0EA5E9` | `#F8FAFC` |
+| **Carbon Monochrome** | `:root[data-accent="mono"]` | `#E4E4E7` | `#D4D4D8` | `#FAFAFA` | `#A1A1AA` | `#0C0D10` |
 
 - Semantic status hues (`--status-ok: #34D399`, `--status-warn: #F59E0B`, `--status-info: #60A5FA`, `--status-danger: #F87171`) are strictly separated from primary interactive accents and tinted via `color-mix(in oklab, ...)`.
 

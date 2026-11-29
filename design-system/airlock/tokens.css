@@ -3,6 +3,12 @@
    Mirrors src/tokens.css for design-system reference.
    ========================================================================== */
 
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
 :root {
   color-scheme: dark;
 
@@ -26,10 +32,11 @@
   --accent: #3B82F6;
   --accent-hover: #2563EB;
   --accent-fg: #60A5FA;
+  --accent-2: #0EA5E9;
   --on-accent: #F8FAFC;
   --accent-tint: color-mix(in oklab, var(--accent) 14%, transparent);
   --accent-border: color-mix(in oklab, var(--accent) 36%, transparent);
-  --accent-spotlight: color-mix(in oklab, var(--accent) 9%, transparent);
+  --accent-spotlight: color-mix(in oklab, var(--accent) 10%, transparent);
 
   --seal-color: var(--status-ok);
   --seal-bg: var(--status-ok-bg);
@@ -93,3 +100,65 @@
 
   --focus-ring: 2px solid var(--accent-fg);
 }
+
+/* Surface Themes: obsidian | frosted | cyber | liquid | noir (see src/tokens.css for full rules) */
+:root[data-theme="obsidian"] {
+  --bg-canvas: #090A0F;
+  --bg-rail: #0B0D13;
+  --bg-surface: #12151E;
+  --bg-elevated: #171B28;
+  --bg-code: #07080C;
+  --border-subtle: #1D2130;
+  --border-default: #252A3C;
+  --border-strong: #353C54;
+}
+
+:root[data-theme="frosted"] {
+  --bg-canvas: #0B0F19;
+  --bg-rail: rgba(11, 15, 25, 0.72);
+  --bg-surface: rgba(18, 24, 38, 0.68);
+  --bg-elevated: rgba(24, 33, 52, 0.78);
+  --bg-code: rgba(8, 11, 18, 0.84);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.22);
+}
+
+:root[data-theme="cyber"] {
+  --bg-canvas: #040C12;
+  --bg-rail: #051018;
+  --bg-surface: #081824;
+  --bg-elevated: #0B202E;
+  --bg-code: #03090E;
+  --border-subtle: rgba(56, 189, 248, 0.14);
+  --border-default: rgba(56, 189, 248, 0.24);
+  --border-strong: rgba(56, 189, 248, 0.42);
+}
+
+:root[data-theme="liquid"] {
+  --bg-canvas: #070810;
+  --bg-rail: rgba(10, 12, 22, 0.72);
+  --bg-surface: rgba(16, 19, 34, 0.68);
+  --bg-elevated: rgba(23, 27, 46, 0.78);
+  --bg-code: rgba(7, 8, 16, 0.85);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+}
+
+:root[data-theme="noir"] {
+  --bg-canvas: #060608;
+  --bg-rail: #08080B;
+  --bg-surface: #0E0E12;
+  --bg-elevated: #141419;
+  --bg-code: #040406;
+  --border-subtle: #1D1D24;
+  --border-default: #2B2B35;
+  --border-strong: #464655;
+}
+
+:root[data-accent="mint"] { --accent: #10B981; --accent-hover: #059669; --accent-fg: #34D399; --accent-2: #06B6D4; --on-accent: #031A12; }
+:root[data-accent="cyan"] { --accent: #0EA5E9; --accent-hover: #0284C7; --accent-fg: #38BDF8; --accent-2: #3B82F6; --on-accent: #031926; }
+:root[data-accent="amber"] { --accent: #F59E0B; --accent-hover: #D97706; --accent-fg: #FBBF24; --accent-2: #FB7185; --on-accent: #1C1002; }
+:root[data-accent="rose"] { --accent: #F43F5E; --accent-hover: #E11D48; --accent-fg: #FB7185; --accent-2: #F59E0B; --on-accent: #FFF1F2; }
+:root[data-accent="mono"] { --accent: #E4E4E7; --accent-hover: #D4D4D8; --accent-fg: #FAFAFA; --accent-2: #A1A1AA; --on-accent: #0C0D10; }
