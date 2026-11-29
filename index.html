@@ -872,6 +872,44 @@
                     </div>
                   </div>
                 </div>
+
+                <div class="subpanel-section">
+                  <div class="section-hdr-row">
+                    <div>
+                      <h2 class="card-heading">Portable Backup &amp; Encrypted Vault</h2>
+                      <p class="card-desc">Ekspor atau impor seluruh API key &amp; token secara terenkripsi (Argon2id + AES-256-GCM), atau cadangkan pengaturan &amp; preferensi UI tanpa rahasia.</p>
+                    </div>
+                  </div>
+                  <div class="kv-grid">
+                    <div class="kv-item">
+                      <label for="vault-passphrase-input" class="kv-label">Encrypted Secret Vault (Argon2id + AES-256-GCM)</label>
+                      <div class="btn-row" style="margin-top: 4px; flex-wrap: wrap">
+                        <input
+                          id="vault-passphrase-input"
+                          type="password"
+                          class="mono-input"
+                          style="flex: 1; min-width: 210px"
+                          placeholder="Passphrase vault (min. 8 karakter)"
+                          autocomplete="new-password"
+                        />
+                        <button id="btn-export-vault" type="button" class="btn btn-primary btn-xs">Export Vault</button>
+                        <button id="btn-import-vault" type="button" class="btn btn-secondary btn-xs">Import Vault</button>
+                        <input id="file-import-vault" type="file" accept=".json,.enc,.txt" hidden />
+                      </div>
+                    </div>
+                    <div class="kv-item">
+                      <span class="kv-label">Settings &amp; UI Studio Preferences (Tanpa Rahasia)</span>
+                      <div class="btn-row" style="margin-top: 4px; flex-wrap: wrap">
+                        <button id="btn-export-settings" type="button" class="btn btn-secondary btn-xs">Export Settings JSON</button>
+                        <button id="btn-import-settings" type="button" class="btn btn-secondary btn-xs">Import Settings JSON</button>
+                        <input id="file-import-settings" type="file" accept=".json" hidden />
+                        <button id="btn-export-ui-prefs" type="button" class="btn btn-secondary btn-xs">Export UI Theme/FX</button>
+                        <button id="btn-import-ui-prefs" type="button" class="btn btn-secondary btn-xs">Import UI Theme/FX</button>
+                        <input id="file-import-ui-prefs" type="file" accept=".json" hidden />
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </section>
 
               <!-- SUBTAB 3: WEBMCP TUNING -->

@@ -8,6 +8,8 @@ import {
   setToast,
 } from "../dom";
 import { generateClientPreset, MCP_CLIENT_PRESETS } from "../presets";
+import { loadThemeAndEffects } from "../effects";
+import { exportUiPreferencesJson, importUiPreferencesJson } from "../storage";
 import type {
   DashboardSnapshot,
   DiagnosticReport,
@@ -1122,6 +1124,127 @@ export function initBridgeView(
       await copyToClipboard(JSON.stringify(rpc, null, 2), "JSON-RPC Payload");
     } catch (err) {
       setToast(`JSON argumen tidak valid: ${String(err)}`);
+    }
+  });
+
+  const downloadJsonFile = (filename: string, content: string): void => {
+    const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const vaultPassInput = document.getElementById("vault-passphrase-input") as HTMLInputElement | null;
+  const vaultFileInput = document.getElementById("file-import-vault") as HTMLInputElement | null;
+
+  document.getElementById("btn-export-vault")?.addEventListener("click", async () => {
+    const passphrase = vaultPassInput?.value ?? "";
+    if (passphrase.length < 8) {
+      setToast("Masukkan passphrase minimal 8 karakter untuk mengekspor vault.", "warn");
+      return;
+    }
+    try {
+      const encrypted = await invoke<string>("export_encrypted_vault", { passphrase });
+      downloadJsonFile("airlock-vault.enc.json", encrypted);
+      if (vaultPassInput) vaultPassInput.value = "";
+      setToast("Encrypted Vault diekspor ke airlock-vault.enc.json.");
+    } catch (err) {
+      setToast(`Gagal ekspor vault: ${String(err)}`, "warn");
+    }
+  });
+
+  document.getElementById("btn-import-vault")?.addEventListener("click", () => {
+    const passphrase = vaultPassInput?.value ?? "";
+    if (!passphrase) {
+      setToast("Masukkan passphrase vault terlebih dahulu sebelum memilih file.", "warn");
+      return;
+    }
+    if (vaultFileInput) {
+      vaultFileInput.value = "";
+      vaultFileInput.click();
+    }
+  });
+
+  vaultFileInput?.addEventListener("change", async () => {
+    const file = vaultFileInput.files?.[0];
+    if (!file) return;
+    const passphrase = vaultPassInput?.value ?? "";
+    try {
+      const payload = await file.text();
+      const snap = await invoke<DashboardSnapshot>("import_encrypted_vault", {
+        payload,
+        passphrase,
+      });
+      if (vaultPassInput) vaultPassInput.value = "";
+      onSnapshot(snap);
+      setToast("Encrypted Vault berhasil diimpor dan diaktifkan.");
+    } catch (err) {
+      setToast(`Gagal impor vault: ${String(err)}`, "warn");
+    }
+  });
+
+  const settingsFileInput = document.getElementById("file-import-settings") as HTMLInputElement | null;
+
+  document.getElementById("btn-export-settings")?.addEventListener("click", async () => {
+    try {
+      const jsonStr = await invoke<string>("export_settings_json");
+      downloadJsonFile("airlock-settings.json", jsonStr);
+      setToast("Pengaturan (tanpa rahasia) diekspor ke airlock-settings.json.");
+    } catch (err) {
+      setToast(`Gagal ekspor pengaturan: ${String(err)}`, "warn");
+    }
+  });
+
+  document.getElementById("btn-import-settings")?.addEventListener("click", () => {
+    if (settingsFileInput) {
+      settingsFileInput.value = "";
+      settingsFileInput.click();
+    }
+  });
+
+  settingsFileInput?.addEventListener("change", async () => {
+    const file = settingsFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const payload = await file.text();
+      const snap = await invoke<DashboardSnapshot>("import_settings_json", { payload });
+      onSnapshot(snap);
+      setToast("Pengaturan berhasil diimpor.");
+    } catch (err) {
+      setToast(`Gagal impor pengaturan: ${String(err)}`, "warn");
+    }
+  });
+
+  const uiPrefsFileInput = document.getElementById("file-import-ui-prefs") as HTMLInputElement | null;
+
+  document.getElementById("btn-export-ui-prefs")?.addEventListener("click", () => {
+    const bundle = exportUiPreferencesJson();
+    downloadJsonFile("airlock-ui-prefs.json", bundle);
+    setToast("Preferensi UI Studio diekspor ke airlock-ui-prefs.json.");
+  });
+
+  document.getElementById("btn-import-ui-prefs")?.addEventListener("click", () => {
+    if (uiPrefsFileInput) {
+      uiPrefsFileInput.value = "";
+      uiPrefsFileInput.click();
+    }
+  });
+
+  uiPrefsFileInput?.addEventListener("change", async () => {
+    const file = uiPrefsFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const count = importUiPreferencesJson(raw);
+      loadThemeAndEffects();
+      setToast(`Preferensi UI Studio berhasil diimpor (${count} item).`);
+    } catch (err) {
+      setToast(`Gagal impor preferensi UI: ${String(err)}`, "warn");
     }
   });
 }
