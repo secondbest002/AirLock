@@ -861,3 +861,56 @@ pub async fn revoke_all_oauth(state: &AppState) -> usize {
     state.emit_dashboard().await;
     cleared_clients + cleared_access + cleared_refresh
 }
+
+pub const STALE_OAUTH_CLIENT_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
+
+pub async fn prune_stale_oauth_clients(state: &AppState, max_age_secs: u64) -> usize {
+    let now = AppState::now_epoch_secs();
+    let stale_ids: Vec<String> = {
+        let clients = state.oauth_clients.read().await;
+        clients
+            .iter()
+            .filter(|(_, client)| {
+                let last_activity = client.last_used_epoch.unwrap_or(client.created_at_epoch);
+                !client.trusted && now.saturating_sub(last_activity) >= max_age_secs
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+
+    if stale_ids.is_empty() {
+        return 0;
+    }
+
+    {
+        let mut clients = state.oauth_clients.write().await;
+        for id in &stale_ids {
+            clients.remove(id);
+        }
+    }
+    state
+        .oauth_access_tokens
+        .write()
+        .await
+        .retain(|_, rec| !stale_ids.contains(&rec.client_id));
+    state
+        .oauth_refresh_tokens
+        .write()
+        .await
+        .retain(|_, rec| !stale_ids.contains(&rec.client_id));
+    state
+        .oauth_codes
+        .write()
+        .await
+        .retain(|_, code| !stale_ids.contains(&code.client_id));
+    {
+        let mut secrets = state.provider_secrets.write().await;
+        for id in &stale_ids {
+            secrets.oauth_client_secrets.remove(id);
+        }
+    }
+
+    state.save_auth_state().await;
+    state.emit_dashboard().await;
+    stale_ids.len()
+}

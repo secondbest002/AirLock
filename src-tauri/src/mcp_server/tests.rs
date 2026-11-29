@@ -2694,3 +2694,142 @@ async fn test_task_mode_auto_enables_sse_keepalive_only_when_accepted() {
     handle.abort();
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_oauth_register_body_limit_and_rate_limit() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_hardening_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/oauth/register");
+
+    // 1. Oversized payload (> 64 KiB) returns 413 Payload Too Large
+    let big_name = "a".repeat(70 * 1024);
+    let oversized_resp = client
+        .post(&url)
+        .header("cf-connecting-ip", "203.0.113.10")
+        .json(&json!({
+            "client_name": big_name,
+            "redirect_uris": ["https://example.com/callback"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 2. Burst of 10 valid registrations succeeds; 11th returns 429 with Retry-After
+    for i in 0..10 {
+        let resp = client
+            .post(&url)
+            .header("cf-connecting-ip", "203.0.113.20")
+            .json(&json!({
+                "client_name": format!("Client {i}"),
+                "redirect_uris": ["https://example.com/callback"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::CREATED,
+            "registration #{i} should succeed"
+        );
+    }
+
+    let throttled = client
+        .post(&url)
+        .header("cf-connecting-ip", "203.0.113.20")
+        .json(&json!({
+            "client_name": "Client 11",
+            "redirect_uris": ["https://example.com/callback"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        throttled.headers().get("retry-after").is_some(),
+        "429 response must include Retry-After header"
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_prune_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let now = AppState::now_epoch_secs();
+    let forty_days = 40 * 24 * 60 * 60;
+    let one_day = 24 * 60 * 60;
+
+    {
+        let mut clients = state.oauth_clients.write().await;
+        clients.insert(
+            "stale_untrusted".to_string(),
+            crate::state::OAuthClient {
+                client_id: "stale_untrusted".to_string(),
+                client_secret: String::new(),
+                auth_method: "none".to_string(),
+                client_name: Some("Stale".to_string()),
+                redirect_uris: vec!["https://example.com/cb".to_string()],
+                trusted: false,
+                created_at_epoch: now.saturating_sub(forty_days),
+                last_used_epoch: None,
+            },
+        );
+        clients.insert(
+            "old_trusted".to_string(),
+            crate::state::OAuthClient {
+                client_id: "old_trusted".to_string(),
+                client_secret: String::new(),
+                auth_method: "none".to_string(),
+                client_name: Some("Trusted".to_string()),
+                redirect_uris: vec!["https://example.com/cb".to_string()],
+                trusted: true,
+                created_at_epoch: now.saturating_sub(forty_days),
+                last_used_epoch: None,
+            },
+        );
+        clients.insert(
+            "fresh_untrusted".to_string(),
+            crate::state::OAuthClient {
+                client_id: "fresh_untrusted".to_string(),
+                client_secret: String::new(),
+                auth_method: "none".to_string(),
+                client_name: Some("Fresh".to_string()),
+                redirect_uris: vec!["https://example.com/cb".to_string()],
+                trusted: false,
+                created_at_epoch: now.saturating_sub(one_day),
+                last_used_epoch: None,
+            },
+        );
+    }
+
+    let pruned = crate::oauth::prune_stale_oauth_clients(
+        &state,
+        crate::oauth::STALE_OAUTH_CLIENT_MAX_AGE_SECS,
+    )
+    .await;
+    assert_eq!(pruned, 1);
+
+    let clients = state.oauth_clients.read().await;
+    assert!(!clients.contains_key("stale_untrusted"));
+    assert!(clients.contains_key("old_trusted"));
+    assert!(clients.contains_key("fresh_untrusted"));
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

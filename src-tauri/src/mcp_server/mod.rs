@@ -1,5 +1,6 @@
 mod auth;
 mod http;
+mod rate_limit;
 mod rpc;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,7 @@ pub(crate) use rpc::{
 use crate::oauth;
 use crate::state::AppState;
 use crate::tools::{mcp_tools_list, mcp_tools_list_for_profile};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderName, HeaderValue, Method};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -114,6 +115,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             header::WWW_AUTHENTICATE,
         ]);
 
+    let register_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
+        10,
+        Duration::from_secs(60),
+    ));
+    let token_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
+        30,
+        Duration::from_secs(60),
+    ));
+    let authorize_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
+        30,
+        Duration::from_secs(60),
+    ));
+
     Router::new()
         .route("/health", get(handle_health))
         .route(
@@ -132,9 +146,31 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/.well-known/openid-configuration",
             get(oauth::handle_oauth_authorization_server),
         )
-        .route("/oauth/register", post(oauth::handle_oauth_register))
-        .route("/oauth/authorize", get(oauth::handle_oauth_authorize))
-        .route("/oauth/token", post(oauth::handle_oauth_token))
+        .route(
+            "/oauth/register",
+            post(oauth::handle_oauth_register)
+                .layer(DefaultBodyLimit::max(64 * 1024))
+                .layer(axum::middleware::from_fn_with_state(
+                    register_limiter,
+                    rate_limit::rate_limit_middleware,
+                )),
+        )
+        .route(
+            "/oauth/authorize",
+            get(oauth::handle_oauth_authorize).layer(axum::middleware::from_fn_with_state(
+                authorize_limiter,
+                rate_limit::rate_limit_middleware,
+            )),
+        )
+        .route(
+            "/oauth/token",
+            post(oauth::handle_oauth_token)
+                .layer(DefaultBodyLimit::max(64 * 1024))
+                .layer(axum::middleware::from_fn_with_state(
+                    token_limiter,
+                    rate_limit::rate_limit_middleware,
+                )),
+        )
         .route(
             "/mcp",
             get(handle_mcp_get)
@@ -153,6 +189,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .post(handle_mcp_post)
                 .delete(handle_mcp_delete),
         )
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(cors)
         .with_state(state)
 }

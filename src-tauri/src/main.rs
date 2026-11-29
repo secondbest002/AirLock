@@ -1765,6 +1765,11 @@ fn main() {
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     state_for_idle.mcp_tasks.gc_expired_tasks().await;
+                    let _ = oauth::prune_stale_oauth_clients(
+                        &state_for_idle,
+                        oauth::STALE_OAUTH_CLIENT_MAX_AGE_SECS,
+                    )
+                    .await;
                     state_for_idle
                         .lsp_manager
                         .reap_idle_servers(Duration::from_secs(300))
