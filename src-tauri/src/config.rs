@@ -179,6 +179,8 @@ pub struct DownstreamMcpConfig {
     pub tools_exclude: Vec<String>,
     #[serde(default)]
     pub idle_timeout_secs: u64,
+    #[serde(default)]
+    pub lazy: bool,
 }
 
 impl DownstreamMcpConfig {
@@ -281,6 +283,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub disabled_skills: Vec<String>,
     #[serde(default)]
+    pub external_skill_dirs: Vec<String>,
+    #[serde(default)]
+    pub require_workspace_skill_trust: bool,
+    #[serde(default)]
+    pub trusted_skill_hashes: HashMap<String, String>,
+    #[serde(default)]
     pub installed_plugins: Vec<crate::plugins::InstalledPluginRecord>,
     #[serde(default)]
     pub trusted_hook_hashes: HashMap<String, String>,
@@ -348,6 +356,9 @@ impl Default for AppConfig {
             agent_turn_timeout_secs: default_agent_turn_timeout_secs(),
             stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
             disabled_skills: Vec::new(),
+            external_skill_dirs: Vec::new(),
+            require_workspace_skill_trust: false,
+            trusted_skill_hashes: HashMap::new(),
             installed_plugins: Vec::new(),
             trusted_hook_hashes: HashMap::new(),
             hooks: Vec::new(),

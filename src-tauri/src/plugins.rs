@@ -517,6 +517,7 @@ pub fn materialize_plugin_mcp_configs(
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
             idle_timeout_secs: 0,
+            lazy: false,
         });
     }
 

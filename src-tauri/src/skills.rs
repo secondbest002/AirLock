@@ -2,7 +2,8 @@ use crate::plugins::InstalledPluginRecord;
 use crate::security::resolve_jailed_path;
 use crate::workspace::clean_path_string;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -74,6 +75,7 @@ pub struct ParsedSkill {
     #[allow(dead_code)]
     pub compatibility: Option<String>,
     pub allowed_tools: Vec<String>,
+    pub platforms: Vec<String>,
     pub disable_model_invocation: bool,
     #[allow(dead_code)]
     pub metadata: BTreeMap<String, String>,
@@ -267,6 +269,7 @@ pub fn parse_skill_markdown(
     let mut license: Option<String> = None;
     let mut compatibility: Option<String> = None;
     let mut allowed_tools: Vec<String> = Vec::new();
+    let mut platforms: Vec<String> = Vec::new();
     let mut disable_model_invocation = false;
     let mut metadata: BTreeMap<String, String> = BTreeMap::new();
 
@@ -330,6 +333,29 @@ pub fn parse_skill_markdown(
             continue;
         }
 
+        if key == "platforms" && val_trim.is_empty() {
+            let mut j = i + 1;
+            while j < fm_lines.len() {
+                let sub = fm_lines[j];
+                if sub.trim().is_empty() {
+                    j += 1;
+                    continue;
+                }
+                if !(sub.starts_with(' ') || sub.starts_with('\t')) {
+                    break;
+                }
+                if let Some(item) = sub.trim().strip_prefix('-') {
+                    let clean_item = unquote_scalar(item);
+                    if !clean_item.is_empty() {
+                        platforms.push(clean_item);
+                    }
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+
         if (key == "allowed-tools" || key == "allowed_tools") && val_trim.is_empty() {
             let mut j = i + 1;
             while j < fm_lines.len() {
@@ -369,6 +395,9 @@ pub fn parse_skill_markdown(
             }
             "allowed-tools" | "allowed_tools" => {
                 allowed_tools = parse_allowed_tools_inline(val_trim);
+            }
+            "platforms" => {
+                platforms = parse_allowed_tools_inline(val_trim);
             }
             "disable-model-invocation" | "disable_model_invocation" => {
                 disable_model_invocation =
@@ -418,6 +447,7 @@ pub fn parse_skill_markdown(
         license,
         compatibility,
         allowed_tools,
+        platforms,
         disable_model_invocation,
         metadata,
         body_md,
@@ -637,6 +667,9 @@ fn load_single_skill_dir(
     let resource_files = scan_skill_resources(&canon_dir, plugin_root.as_deref());
     match parse_skill_markdown(&raw_md, dir_name.as_deref()) {
         Ok(parsed) => {
+            if !is_platform_compatible(&parsed.platforms) {
+                return None;
+            }
             let name_lower = parsed.name.to_ascii_lowercase();
             let enabled = !disabled_set.contains(&name_lower);
             let catalog_tokens_est = (parsed.name.len() + parsed.description.len()).div_ceil(4);
@@ -766,11 +799,90 @@ fn scan_plugin_skill_containers(
     }
 }
 
+pub fn is_platform_compatible(platforms: &[String]) -> bool {
+    if platforms.is_empty() {
+        return true;
+    }
+    let current = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    platforms.iter().any(|p| {
+        let norm = p.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "windows" | "win32" | "win" => current == "windows",
+            "macos" | "darwin" | "osx" => current == "macos",
+            "linux" => current == "linux",
+            _ => norm == current,
+        }
+    })
+}
+
+pub fn skill_sha256_hex(raw_md: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_md.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+pub fn normalize_skill_trust_key(dir: &Path) -> String {
+    let s = clean_path_string(dir);
+    if cfg!(target_os = "windows") {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
+}
+
+fn expand_external_dir(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let home_dir = || {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    };
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = home_dir() {
+            return home.join(rest);
+        }
+    } else if trimmed == "~" {
+        if let Some(home) = home_dir() {
+            return home;
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
 pub fn discover_skills(
     workspace_roots: &[(String, PathBuf)],
     plugins: &[InstalledPluginRecord],
     global_skills_dir: Option<&Path>,
     disabled_skills: &HashSet<String>,
+) -> Vec<SkillEntry> {
+    discover_skills_with_options(
+        workspace_roots,
+        plugins,
+        global_skills_dir,
+        disabled_skills,
+        &[],
+        false,
+        None,
+    )
+}
+
+pub fn discover_skills_with_options(
+    workspace_roots: &[(String, PathBuf)],
+    plugins: &[InstalledPluginRecord],
+    global_skills_dir: Option<&Path>,
+    disabled_skills: &HashSet<String>,
+    external_skill_dirs: &[String],
+    require_workspace_trust: bool,
+    trusted_skill_hashes: Option<&HashMap<String, String>>,
 ) -> Vec<SkillEntry> {
     let disabled_norm: HashSet<String> = disabled_skills
         .iter()
@@ -789,6 +901,8 @@ pub fn discover_skills(
                 break;
             }
             let container = root.join(rel);
+            let mut ws_valid: BTreeMap<String, SkillEntry> = BTreeMap::new();
+            let mut ws_broken: Vec<SkillEntry> = Vec::new();
             scan_skills_container(
                 &container,
                 Some(root),
@@ -796,9 +910,25 @@ pub fn discover_skills(
                 &src_label,
                 None,
                 &disabled_norm,
-                &mut valid_map,
-                &mut broken_list,
+                &mut ws_valid,
+                &mut ws_broken,
             );
+            for (k, entry) in ws_valid {
+                if require_workspace_trust {
+                    let key = normalize_skill_trust_key(&entry.canon_dir);
+                    let cur_hash = skill_sha256_hex(&entry.raw_md);
+                    let is_trusted = trusted_skill_hashes
+                        .and_then(|map| map.get(&key))
+                        .is_some_and(|saved| saved == &cur_hash);
+                    if !is_trusted {
+                        continue;
+                    }
+                }
+                valid_map.entry(k).or_insert(entry);
+            }
+            if !require_workspace_trust {
+                broken_list.extend(ws_broken);
+            }
         }
     }
 
@@ -838,6 +968,31 @@ pub fn discover_skills(
                 &mut broken_list,
             );
         }
+    }
+
+    // Tier 4: External shared skill directories (lowest precedence, non-existent dirs skipped)
+    for raw_dir in external_skill_dirs {
+        if valid_map.len() + broken_list.len() >= MAX_DISCOVERED_SKILLS {
+            break;
+        }
+        let trimmed = raw_dir.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let ext_path = expand_external_dir(trimmed);
+        if !ext_path.is_dir() {
+            continue;
+        }
+        scan_skills_container(
+            &ext_path,
+            Some(&ext_path),
+            SkillScope::Global,
+            "external",
+            None,
+            &disabled_norm,
+            &mut valid_map,
+            &mut broken_list,
+        );
     }
 
     let mut combined: Vec<SkillEntry> = valid_map.into_values().collect();
@@ -1548,5 +1703,157 @@ mod tests {
         let parsed = parse_skill_markdown(&raw, None).expect("skill should parse");
         assert_eq!(parsed.description, "SafeDesc");
         assert_eq!(parsed.body_md, "# Body\nRunnow");
+    }
+
+    #[test]
+    fn test_platform_filter_hides_incompatible_os_skills() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_platform_skill_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let other_os = if cfg!(target_os = "windows") {
+            "macos"
+        } else {
+            "windows"
+        };
+        let cur_os = if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        };
+
+        let hidden_dir = base.join("other-os-skill");
+        let visible_dir = base.join("cur-os-skill");
+        fs::create_dir_all(&hidden_dir).unwrap();
+        fs::create_dir_all(&visible_dir).unwrap();
+        fs::write(
+            hidden_dir.join("SKILL.md"),
+            format!("---\nname: other-os-skill\ndescription: Hidden\nplatforms: [{other_os}]\n---\nBody"),
+        )
+        .unwrap();
+        fs::write(
+            visible_dir.join("SKILL.md"),
+            format!("---\nname: cur-os-skill\ndescription: Visible\nplatforms: [{cur_os}]\n---\nBody"),
+        )
+        .unwrap();
+
+        let discovered = discover_skills(&[], &[], Some(&base), &HashSet::new());
+        let names: Vec<&str> = discovered.iter().map(|s| s.summary.name.as_str()).collect();
+        assert!(names.contains(&"cur-os-skill"));
+        assert!(!names.contains(&"other-os-skill"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_external_skill_dirs_discovered_with_lowest_precedence() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_ext_skill_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let global_dir = base.join("global");
+        let ext_dir = base.join("external");
+        fs::create_dir_all(global_dir.join("shared-skill")).unwrap();
+        fs::create_dir_all(ext_dir.join("shared-skill")).unwrap();
+        fs::create_dir_all(ext_dir.join("ext-only")).unwrap();
+
+        fs::write(
+            global_dir.join("shared-skill/SKILL.md"),
+            "---\nname: shared-skill\ndescription: From Global\n---\nGlobal",
+        )
+        .unwrap();
+        fs::write(
+            ext_dir.join("shared-skill/SKILL.md"),
+            "---\nname: shared-skill\ndescription: From External\n---\nExternal",
+        )
+        .unwrap();
+        fs::write(
+            ext_dir.join("ext-only/SKILL.md"),
+            "---\nname: ext-only\ndescription: External Only\n---\nOnly",
+        )
+        .unwrap();
+
+        let discovered = discover_skills_with_options(
+            &[],
+            &[],
+            Some(&global_dir),
+            &HashSet::new(),
+            &[
+                ext_dir.to_string_lossy().to_string(),
+                base.join("does-not-exist").to_string_lossy().to_string(),
+            ],
+            false,
+            None,
+        );
+        let shared = discovered
+            .iter()
+            .find(|s| s.summary.name == "shared-skill")
+            .unwrap();
+        assert_eq!(shared.summary.description, "From Global");
+        assert!(discovered.iter().any(|s| s.summary.name == "ext-only" && s.summary.source_label == "external"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_workspace_skill_trust_blocks_untrusted_and_revokes_on_change() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_ws_skill_trust_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let skill_dir = base.join(".airlock/skills/repo-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        let v1 = "---\nname: repo-skill\ndescription: Repo v1\n---\nSafe";
+        fs::write(skill_dir.join("SKILL.md"), v1).unwrap();
+
+        let ws_roots = vec![("repo".to_string(), base.clone())];
+        let mut trusted = HashMap::new();
+
+        // Untrusted -> blocked
+        let blocked = discover_skills_with_options(
+            &ws_roots,
+            &[],
+            None,
+            &HashSet::new(),
+            &[],
+            true,
+            Some(&trusted),
+        );
+        assert!(blocked.is_empty());
+
+        // Trust current content hash -> allowed
+        let canon_dir = fs::canonicalize(&skill_dir).unwrap();
+        trusted.insert(normalize_skill_trust_key(&canon_dir), skill_sha256_hex(v1));
+        let allowed = discover_skills_with_options(
+            &ws_roots,
+            &[],
+            None,
+            &HashSet::new(),
+            &[],
+            true,
+            Some(&trusted),
+        );
+        assert_eq!(allowed.len(), 1);
+
+        // Mutate SKILL.md -> hash mismatch revokes trust automatically
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: repo-skill\ndescription: Mutated\n---\nChanged",
+        )
+        .unwrap();
+        let revoked = discover_skills_with_options(
+            &ws_roots,
+            &[],
+            None,
+            &HashSet::new(),
+            &[],
+            true,
+            Some(&trusted),
+        );
+        assert!(revoked.is_empty());
+        let _ = fs::remove_dir_all(&base);
     }
 }

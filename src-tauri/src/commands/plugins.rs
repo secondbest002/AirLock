@@ -98,6 +98,75 @@ pub async fn rescan_skills(state: State<'_, Arc<AppState>>) -> Result<DashboardS
 }
 
 #[tauri::command]
+pub async fn update_skill_discovery_settings(
+    state: State<'_, Arc<AppState>>,
+    external_skill_dirs: Vec<String>,
+    require_workspace_skill_trust: bool,
+) -> Result<DashboardSnapshot, String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in external_skill_dirs {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() && !cleaned.iter().any(|existing| existing == &trimmed) {
+            cleaned.push(trimmed);
+        }
+    }
+    {
+        let mut cfg = state.config.write().await;
+        cfg.external_skill_dirs = cleaned;
+        cfg.require_workspace_skill_trust = require_workspace_skill_trust;
+    }
+    state.save_config_state().await;
+    let _ = state.refresh_skills().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn trust_all_workspace_skills(
+    state: State<'_, Arc<AppState>>,
+) -> Result<DashboardSnapshot, String> {
+    let workspaces = {
+        let cfg = state.config.read().await;
+        cfg.workspaces.clone()
+    };
+    let mut ws_roots: Vec<(String, PathBuf)> = Vec::new();
+    for w in &workspaces {
+        if !w.enabled {
+            continue;
+        }
+        let p = PathBuf::from(&w.path);
+        let canon = std::fs::canonicalize(&p).unwrap_or(p);
+        if canon.is_dir() {
+            ws_roots.push((w.alias.clone(), canon));
+        }
+    }
+    if ws_roots.is_empty() {
+        let root = state.workspace_root.read().await.clone();
+        if root.is_dir() {
+            ws_roots.push(("default".to_string(), root));
+        }
+    }
+
+    let discovered = skills::discover_skills(&ws_roots, &[], None, &std::collections::HashSet::new());
+    {
+        let mut cfg = state.config.write().await;
+        for entry in discovered {
+            if entry.summary.scope == skills::SkillScope::Workspace && entry.summary.parse_error.is_none() {
+                let key = skills::normalize_skill_trust_key(&entry.canon_dir);
+                let hash = skills::skill_sha256_hex(&entry.raw_md);
+                cfg.trusted_skill_hashes.insert(key, hash);
+            }
+        }
+    }
+    state.save_config_state().await;
+    let _ = state.refresh_skills().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
 pub async fn inspect_plugin_source(
     state: State<'_, Arc<AppState>>,
     source_type: String,

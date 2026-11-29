@@ -514,6 +514,15 @@ export function renderPluginsView(
 
   renderPluginsTable(snap.plugins ?? [], onSnapshot);
   renderSkillsTable(snap.skills ?? [], onSnapshot);
+
+  const extDirsEl = document.getElementById("skills-external-dirs") as HTMLTextAreaElement | null;
+  if (extDirsEl && document.activeElement !== extDirsEl) {
+    extDirsEl.value = (snap.external_skill_dirs ?? []).join("\n");
+  }
+  const trustChk = document.getElementById("chk-require-ws-skill-trust") as HTMLInputElement | null;
+  if (trustChk) {
+    trustChk.checked = Boolean(snap.require_workspace_skill_trust);
+  }
 }
 
 export function initPluginsView(
@@ -692,6 +701,35 @@ export function initPluginsView(
       setToast(`Skills dipindai ulang (${next.skills.length} skill terdeteksi).`);
     } catch (err) {
       setToast(`Rescan skills gagal: ${String(err)}`, "warn");
+    }
+  });
+
+  $("btn-save-skill-settings").addEventListener("click", async () => {
+    const extDirsEl = $("skills-external-dirs") as HTMLTextAreaElement;
+    const trustChk = $("chk-require-ws-skill-trust") as HTMLInputElement;
+    const externalSkillDirs = extDirsEl.value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    try {
+      const next = await invoke<DashboardSnapshot>("update_skill_discovery_settings", {
+        externalSkillDirs,
+        requireWorkspaceSkillTrust: trustChk.checked,
+      });
+      onSnapshot(next);
+      setToast(`Pengaturan Skills disimpan (${next.skills.length} skill aktif).`);
+    } catch (err) {
+      setToast(`Gagal menyimpan pengaturan Skills: ${String(err)}`, "warn");
+    }
+  });
+
+  $("btn-trust-ws-skills").addEventListener("click", async () => {
+    try {
+      const next = await invoke<DashboardSnapshot>("trust_all_workspace_skills");
+      onSnapshot(next);
+      setToast(`Workspace skills saat ini telah di-trust (${next.skills.length} skill aktif).`);
+    } catch (err) {
+      setToast(`Gagal trust workspace skills: ${String(err)}`, "warn");
     }
   });
 

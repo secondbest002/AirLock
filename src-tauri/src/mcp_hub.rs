@@ -9,6 +9,7 @@ use crate::state::{
 use crate::tools::{enforce_guardrail_gate, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -312,6 +313,28 @@ impl Default for McpHubManager {
     }
 }
 
+fn load_tool_cache(cache_path: &Path) -> HashMap<String, Vec<Value>> {
+    std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<Value>>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_tool_cache_map(cache_path: &Path, cache: &HashMap<String, Vec<Value>>) {
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json_str) = serde_json::to_string_pretty(cache) {
+        let tmp = cache_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json_str).is_ok() {
+            if std::fs::rename(&tmp, cache_path).is_err() {
+                let _ = std::fs::write(cache_path, &json_str);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
 fn parse_http_mcp_body(raw_text: &str) -> Result<Value, String> {
     let trimmed = raw_text.trim();
     if trimmed.is_empty() {
@@ -558,8 +581,53 @@ impl McpHubManager {
     }
 
     pub async fn refresh_all(&self, client: &reqwest::Client, configs: &[DownstreamMcpConfig]) {
+        self.refresh_all_with_cache(client, configs, None).await;
+    }
+
+    pub async fn refresh_all_with_cache(
+        &self,
+        client: &reqwest::Client,
+        configs: &[DownstreamMcpConfig],
+        cache_path: Option<&Path>,
+    ) {
+        let mut cache_map = cache_path
+            .map(load_tool_cache)
+            .unwrap_or_default();
+        let mut cache_dirty = false;
+
         for cfg in configs {
-            let _ = self.refresh_server(client, cfg).await;
+            if cfg.enabled && cfg.lazy {
+                if let Some(cached_tools) = cache_map.get(&cfg.id) {
+                    if !cached_tools.is_empty() {
+                        let mut rt_map = self.runtimes.write().await;
+                        let entry = rt_map.entry(cfg.id.clone()).or_default();
+                        entry.status = "lazy".to_string();
+                        entry.tools = cached_tools.clone();
+                        entry.last_error = None;
+                        continue;
+                    }
+                }
+            }
+
+            if self.refresh_server(client, cfg).await.is_ok() && cache_path.is_some() {
+                let tools_snapshot = {
+                    let rt_map = self.runtimes.read().await;
+                    rt_map
+                        .get(&cfg.id)
+                        .map(|rt| rt.tools.clone())
+                        .unwrap_or_default()
+                };
+                if !tools_snapshot.is_empty() {
+                    cache_map.insert(cfg.id.clone(), tools_snapshot);
+                    cache_dirty = true;
+                }
+            }
+        }
+
+        if cache_dirty {
+            if let Some(path) = cache_path {
+                save_tool_cache_map(path, &cache_map);
+            }
         }
     }
 
@@ -839,12 +907,21 @@ impl McpHubManager {
                 "method": "tools/call",
                 "params": { "name": raw_tool, "arguments": args }
             });
-            let current_sid = {
+            let (mut current_sid, is_lazy) = {
                 let rt_map = self.runtimes.read().await;
                 rt_map
                     .get(&cfg.id)
-                    .and_then(|rt| rt.http_session_id.clone())
+                    .map(|rt| (rt.http_session_id.clone(), rt.status == "lazy"))
+                    .unwrap_or((None, false))
             };
+            if is_lazy && current_sid.is_none() {
+                if self.refresh_server(&state.http_client, &cfg).await.is_ok() {
+                    let rt_map = self.runtimes.read().await;
+                    current_sid = rt_map
+                        .get(&cfg.id)
+                        .and_then(|rt| rt.http_session_id.clone());
+                }
+            }
 
             match http_rpc_post(
                 &state.http_client,
@@ -1177,6 +1254,7 @@ rl.on("line", (line) => {
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
             idle_timeout_secs: 0,
+            lazy: false,
         };
         {
             let mut app_cfg = state.config.write().await;
@@ -1248,6 +1326,7 @@ rl.on("line", (line) => {
             tools_include: vec!["*_issue*".to_string(), "list_*".to_string()],
             tools_exclude: vec!["delete_*".to_string()],
             idle_timeout_secs: 0,
+            lazy: false,
         };
 
         {
@@ -1332,6 +1411,7 @@ rl.on("line", (line) => {
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
             idle_timeout_secs: 60,
+            lazy: false,
         };
 
         let stdio_arc = {
@@ -1352,5 +1432,60 @@ rl.on("line", (line) => {
         let rt = rt_map.get(&cfg.id).unwrap();
         assert_eq!(rt.status, "idle");
         assert_eq!(rt.tools.len(), 1, "tool schemas must stay cached after recycle");
+    }
+
+    #[tokio::test]
+    async fn test_lazy_downstream_hydrates_from_disk_cache_without_spawning() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "airlock_lazy_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let cache_path = temp_dir.join("mcp_tool_cache.json");
+
+        let mut cache_map = HashMap::new();
+        cache_map.insert(
+            "srv-lazy".to_string(),
+            vec![json!({ "name": "cached_tool", "description": "Loaded from disk cache" })],
+        );
+        save_tool_cache_map(&cache_path, &cache_map);
+
+        let hub = McpHubManager::default();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-lazy".to_string(),
+            name: "LazyStdio".to_string(),
+            namespace: "lazysrv".to_string(),
+            transport: "stdio".to_string(),
+            url: String::new(),
+            bearer_token: String::new(),
+            // Intentionally non-existent binary: lazy load must NOT spawn it
+            command: "nonexistent_binary_should_not_be_spawned".to_string(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 0,
+            lazy: true,
+        };
+
+        let client = reqwest::Client::new();
+        hub.refresh_all_with_cache(&client, &[cfg.clone()], Some(&cache_path))
+            .await;
+
+        let tools = hub.list_aggregated_tools(&[cfg.clone()]).await;
+        assert_eq!(tools.len(), 1);
+        assert_eq!(
+            tools[0].get("name").and_then(|v| v.as_str()),
+            Some("lazysrv__cached_tool")
+        );
+        let rt_map = hub.runtimes.read().await;
+        let rt = rt_map.get(&cfg.id).unwrap();
+        assert_eq!(rt.status, "lazy");
+        assert!(rt.stdio.lock().await.is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

@@ -111,7 +111,11 @@ fn main() {
                 if !cfgs.is_empty() {
                     state_for_handle
                         .mcp_hub
-                        .refresh_all(&state_for_handle.http_client, &cfgs)
+                        .refresh_all_with_cache(
+                            &state_for_handle.http_client,
+                            &cfgs,
+                            state_for_handle.mcp_tool_cache_path().as_deref(),
+                        )
                         .await;
                 }
                 state_for_handle.emit_dashboard().await;
@@ -308,6 +312,8 @@ fn main() {
             commands::plugins::toggle_skill_enabled,
             commands::plugins::create_global_skill,
             commands::plugins::rescan_skills,
+            commands::plugins::update_skill_discovery_settings,
+            commands::plugins::trust_all_workspace_skills,
             commands::plugins::inspect_plugin_source,
             commands::plugins::cancel_plugin_staging,
             commands::plugins::confirm_install_plugin,

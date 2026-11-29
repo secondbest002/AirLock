@@ -357,6 +357,7 @@ export interface DownstreamMcpConfigInput {
   tools_include?: string[];
   tools_exclude?: string[];
   idle_timeout_secs?: number;
+  lazy?: boolean;
 }
 
 export interface DashboardSnapshot {
@@ -410,6 +411,8 @@ export interface DashboardSnapshot {
   downstream_mcps: DownstreamMcpSummary[];
   aggregated_tools_count: number;
   skills: SkillSummary[];
+  external_skill_dirs?: string[];
+  require_workspace_skill_trust?: boolean;
   plugins: PluginSummary[];
   active_runs?: AgentRunSummary[];
   hooks_status?: HooksStatusSummary | null;

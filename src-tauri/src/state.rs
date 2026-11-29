@@ -285,6 +285,8 @@ pub struct DashboardSnapshot {
     pub downstream_mcps: Vec<DownstreamMcpSummary>,
     pub aggregated_tools_count: usize,
     pub skills: Vec<crate::skills::SkillSummary>,
+    pub external_skill_dirs: Vec<String>,
+    pub require_workspace_skill_trust: bool,
     pub plugins: Vec<crate::plugins::PluginSummary>,
     pub active_runs: Vec<crate::agent_manager::AgentRunSummary>,
     pub hooks_status: crate::hooks::HooksStatusSummary,
@@ -839,14 +841,29 @@ impl AppState {
         self.data_dir.as_ref().map(|d| d.join("skills"))
     }
 
+    pub fn mcp_tool_cache_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|d| d.join("mcp_tool_cache.json"))
+    }
+
     pub async fn refresh_skills(&self) -> Vec<crate::skills::SkillEntry> {
-        let (workspaces, cfg_def, plugins, disabled_vec) = {
+        let (
+            workspaces,
+            cfg_def,
+            plugins,
+            disabled_vec,
+            external_skill_dirs,
+            require_ws_trust,
+            trusted_skill_hashes,
+        ) = {
             let cfg = self.config.read().await;
             (
                 cfg.workspaces.clone(),
                 cfg.default_workspace_id.clone(),
                 cfg.installed_plugins.clone(),
                 cfg.disabled_skills.clone(),
+                cfg.external_skill_dirs.clone(),
+                cfg.require_workspace_skill_trust,
+                cfg.trusted_skill_hashes.clone(),
             )
         };
         let state_def = self.default_workspace_id.read().await.clone();
@@ -884,11 +901,14 @@ impl AppState {
         }
 
         let disabled_set: HashSet<String> = disabled_vec.into_iter().collect();
-        let mut entries = crate::skills::discover_skills(
+        let mut entries = crate::skills::discover_skills_with_options(
             &ws_roots,
             &plugins,
             self.global_skills_dir().as_deref(),
             &disabled_set,
+            &external_skill_dirs,
+            require_ws_trust,
+            Some(&trusted_skill_hashes),
         );
         crate::skills::inject_builtin_skills(&mut entries, &disabled_set);
         *self.skills_cache.write().await = entries.clone();
@@ -1342,10 +1362,14 @@ impl AppState {
         let skills_entries = self.refresh_skills().await;
         let skills: Vec<crate::skills::SkillSummary> =
             skills_entries.iter().map(|s| s.summary.clone()).collect();
-        let plugins = {
+        let (plugins, external_skill_dirs, require_workspace_skill_trust) = {
             let cfg = self.config.read().await;
             let secs = self.provider_secrets.read().await;
-            crate::plugins::build_plugin_summaries(&cfg.installed_plugins, &secs, &skills_entries)
+            (
+                crate::plugins::build_plugin_summaries(&cfg.installed_plugins, &secs, &skills_entries),
+                cfg.external_skill_dirs.clone(),
+                cfg.require_workspace_skill_trust,
+            )
         };
         let active_runs = self.agent_manager.list_runs().await;
         let active_lsp_servers = self.lsp_manager.list_summaries().await;
@@ -1417,6 +1441,8 @@ impl AppState {
             downstream_mcps,
             aggregated_tools_count,
             skills,
+            external_skill_dirs,
+            require_workspace_skill_trust,
             plugins,
             active_runs,
             hooks_status,
@@ -1567,6 +1593,7 @@ mod tests {
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
             idle_timeout_secs: 0,
+            lazy: false,
         });
         legacy_cfg.save(&config_file).unwrap();
 

@@ -1273,6 +1273,7 @@ export function initModals(
     const rawIdle = Number.parseInt(($("mcp-idle-timeout") as HTMLInputElement).value.trim(), 10);
     const idle_timeout_secs =
       transport === "stdio" && Number.isFinite(rawIdle) && rawIdle > 0 ? rawIdle : 0;
+    const lazy = ($("mcp-lazy") as HTMLInputElement).checked;
 
     const cfg: DownstreamMcpConfigInput = {
       id: "",
@@ -1288,6 +1289,7 @@ export function initModals(
       tools_include,
       tools_exclude,
       idle_timeout_secs,
+      lazy,
     };
 
     const submitBtn = $("btn-save-add-mcp") as HTMLButtonElement;

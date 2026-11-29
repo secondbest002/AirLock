@@ -1192,6 +1192,28 @@
                     </table>
                   </div>
                 </div>
+                <div class="subpanel-section">
+                  <div class="section-hdr-row">
+                    <div>
+                      <h3 class="card-heading">Skills Discovery &amp; Trust</h3>
+                      <p class="card-desc">Tambahkan folder skill eksternal bersama (mis. <code class="md-inline-code">~/.agents/skills</code>) dan aktifkan verifikasi hash SHA-256 untuk workspace skills.</p>
+                    </div>
+                    <div class="btn-row">
+                      <button id="btn-trust-ws-skills" type="button" class="btn btn-secondary btn-xs">Trust Workspace Skills</button>
+                      <button id="btn-save-skill-settings" type="button" class="btn btn-primary btn-xs">Save Settings</button>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="skills-external-dirs">External Skill Directories (1 path per baris)</label>
+                    <textarea id="skills-external-dirs" class="mono-textarea" rows="3" placeholder="~/.agents/skills&#10;D:\shared-skills" spellcheck="false"></textarea>
+                  </div>
+                  <div class="form-group">
+                    <label class="checkbox-row" for="chk-require-ws-skill-trust">
+                      <input id="chk-require-ws-skill-trust" type="checkbox" class="tactile-switch" />
+                      <span>Wajibkan SHA-256 Trust untuk Workspace Skills (otomatis diblokir jika SKILL.md berubah)</span>
+                    </label>
+                  </div>
+                </div>
               </section>
 
               <!-- SUBTAB 3: INSTALLED PLUGINS -->
@@ -1708,6 +1730,12 @@
           <div class="form-group">
             <label for="mcp-tools-exclude">Tools Exclude Glob (Opsional, pisahkan koma)</label>
             <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="misal: delete_*, drop_*" spellcheck="false" />
+          </div>
+          <div class="form-group">
+            <label class="checkbox-row" for="mcp-lazy">
+              <input id="mcp-lazy" type="checkbox" />
+              <span>Lazy Start (pakai cache skema saat startup, nyalakan saat tool dipanggil)</span>
+            </label>
           </div>
         </div>
         <div class="modal-footer">

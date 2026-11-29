@@ -1056,6 +1056,7 @@ async fn test_mcp_hub_http_aggregation_end_to_end() {
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
         idle_timeout_secs: 0,
+        lazy: false,
     };
     {
         let mut app_cfg = state.config.write().await;
@@ -1244,6 +1245,7 @@ async fn test_mcp_hub_http_session_id_and_404_reinit() {
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
         idle_timeout_secs: 0,
+        lazy: false,
     };
     state.config.write().await.downstream_mcps.push(cfg.clone());
 
