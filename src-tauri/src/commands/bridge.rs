@@ -624,6 +624,15 @@ pub async fn import_encrypted_vault(
     if !imported.auth_token.trim().is_empty() {
         *state.auth_token.write().await = imported.auth_token.clone();
     }
+    state.gemini_config.write().await.api_key = imported.gemini_api_key.clone();
+    {
+        let mut clients = state.oauth_clients.write().await;
+        for (cid, sec) in &imported.oauth_client_secrets {
+            if let Some(client) = clients.get_mut(cid) {
+                client.client_secret = sec.clone();
+            }
+        }
+    }
     state.secrets_store.save(&imported)?;
     state.save_auth_state().await;
     let snap = state.snapshot().await;
@@ -633,6 +642,7 @@ pub async fn import_encrypted_vault(
 
 #[tauri::command]
 pub async fn export_settings_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    state.save_config_state().await;
     let sanitized = state.config.read().await.sanitized_for_disk();
     serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("Gagal mengekspor pengaturan: {e}"))
@@ -647,6 +657,29 @@ pub async fn import_settings_json(
         .map_err(|e| format!("JSON pengaturan tidak valid: {e}"))?;
     incoming.schema_version = crate::config::CURRENT_CONFIG_SCHEMA_VERSION;
     let sanitized = incoming.sanitized_for_disk();
+
+    if (1024..=65535).contains(&sanitized.server_port) {
+        state.server_port.store(sanitized.server_port, Ordering::SeqCst);
+    }
+    if !sanitized.tunnel_provider.trim().is_empty() {
+        *state.tunnel_provider.write().await = sanitized.tunnel_provider.clone();
+    }
+    if !sanitized.gemini_model.trim().is_empty() {
+        state.gemini_config.write().await.model = sanitized.gemini_model.clone();
+    }
+    if valid_guardrail_value(&sanitized.guardrail_mode) {
+        *state.guardrail_mode.write().await = sanitized.guardrail_mode.clone();
+    }
+    state
+        .idle_timeout_mins
+        .store(sanitized.idle_timeout_mins, Ordering::SeqCst);
+    state
+        .close_to_tray
+        .store(sanitized.close_to_tray, Ordering::SeqCst);
+    state
+        .allow_sensitive_reads
+        .store(sanitized.allow_sensitive_reads, Ordering::SeqCst);
+
     {
         let mut cfg = state.config.write().await;
         *cfg = sanitized;

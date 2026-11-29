@@ -131,6 +131,10 @@ pub async fn start_tunnel(state: Arc<AppState>, provider: String) -> Result<(), 
         "cloudflare".to_string()
     };
     *state.tunnel_provider.write().await = normalized_provider.clone();
+    let generation = state
+        .tunnel_generation
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     state.tunnel_desired.store(true, Ordering::SeqCst);
     state
         .append_tunnel_log(format!("Tunnel dimulai (provider: {normalized_provider})..."))
@@ -138,7 +142,7 @@ pub async fn start_tunnel(state: Arc<AppState>, provider: String) -> Result<(), 
 
     match normalized_provider.as_str() {
         "tailscale" => start_tailscale_funnel(state).await,
-        "cloudflare_named" => start_cloudflare_named(state).await,
+        "cloudflare_named" => start_cloudflare_named(state, generation).await,
         _ => start_cloudflare_http2(state).await,
     }
 }
@@ -223,7 +227,7 @@ async fn start_tailscale_funnel(state: Arc<AppState>) -> Result<(), String> {
     Ok(())
 }
 
-async fn start_cloudflare_named(state: Arc<AppState>) -> Result<(), String> {
+async fn start_cloudflare_named(state: Arc<AppState>, generation: u64) -> Result<(), String> {
     let token = state
         .provider_secrets
         .read()
@@ -242,7 +246,7 @@ async fn start_cloudflare_named(state: Arc<AppState>) -> Result<(), String> {
     }
 
     let normalized_url = normalize_public_url(&raw_public_url);
-    start_cloudflare_named_attempt(state, token, normalized_url, 0).await
+    start_cloudflare_named_attempt(state, token, normalized_url, 0, generation).await
 }
 
 fn start_cloudflare_named_attempt(
@@ -250,6 +254,7 @@ fn start_cloudflare_named_attempt(
     token: String,
     normalized_url: Option<String>,
     attempt: u32,
+    generation: u64,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
     Box::pin(async move {
         let mut child = spawn_cloudflared(
@@ -295,8 +300,12 @@ fn start_cloudflare_named_attempt(
                 while let Ok(Some(line)) = lines.next_line().await {
                     st.append_tunnel_log(line).await;
                 }
-                if !st.tunnel_desired.load(Ordering::SeqCst) {
-                    if st.tunnel_running.swap(false, Ordering::SeqCst) {
+                if !st.tunnel_desired.load(Ordering::SeqCst)
+                    || st.tunnel_generation.load(Ordering::SeqCst) != generation
+                {
+                    if st.tunnel_generation.load(Ordering::SeqCst) == generation
+                        && st.tunnel_running.swap(false, Ordering::SeqCst)
+                    {
                         *st.tunnel_url.write().await = None;
                         *st.tunnel_status.write().await = "Tunnel berhenti".to_string();
                         st.append_tunnel_log("Cloudflare Named Tunnel berhenti.".to_string())
@@ -339,12 +348,19 @@ fn start_cloudflare_named_attempt(
                 st.emit_dashboard().await;
 
                 tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-                if !st.tunnel_desired.load(Ordering::SeqCst) {
+                if !st.tunnel_desired.load(Ordering::SeqCst)
+                    || st.tunnel_generation.load(Ordering::SeqCst) != generation
+                {
                     return;
                 }
-                if let Err(e) =
-                    start_cloudflare_named_attempt(st.clone(), token, normalized_url, next_attempt)
-                        .await
+                if let Err(e) = start_cloudflare_named_attempt(
+                    st.clone(),
+                    token,
+                    normalized_url,
+                    next_attempt,
+                    generation,
+                )
+                .await
                 {
                     st.tunnel_desired.store(false, Ordering::SeqCst);
                     st.tunnel_running.store(false, Ordering::SeqCst);
@@ -446,6 +462,7 @@ async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
 
 pub async fn stop_tunnel(state: &Arc<AppState>) {
     state.tunnel_desired.store(false, Ordering::SeqCst);
+    state.tunnel_generation.fetch_add(1, Ordering::SeqCst);
     let provider = state.tunnel_provider.read().await.clone();
     if provider == "tailscale" {
         if let Some(ts_bin) = find_tailscale_binary() {

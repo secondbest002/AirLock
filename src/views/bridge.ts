@@ -3,13 +3,20 @@ import {
   $,
   activateSubTab,
   copyToClipboard,
+  initAccentTheme,
   initSubTabs,
   maskToken,
   setToast,
+  syncRailIndicator,
 } from "../dom";
 import { generateClientPreset, MCP_CLIENT_PRESETS } from "../presets";
 import { loadThemeAndEffects } from "../effects";
-import { exportUiPreferencesJson, importUiPreferencesJson } from "../storage";
+import {
+  UI_STORAGE_KEYS,
+  exportUiPreferencesJson,
+  importUiPreferencesJson,
+  readStorage,
+} from "../storage";
 import type {
   DashboardSnapshot,
   DiagnosticReport,
@@ -1242,6 +1249,14 @@ export function initBridgeView(
       const raw = await file.text();
       const count = importUiPreferencesJson(raw);
       loadThemeAndEffects();
+      initAccentTheme();
+      const collapsed = readStorage(UI_STORAGE_KEYS.railCollapsed) === "1";
+      const shell = document.getElementById("app-shell");
+      shell?.classList.toggle("rail-collapsed", collapsed);
+      document
+        .getElementById("btn-toggle-rail")
+        ?.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      requestAnimationFrame(syncRailIndicator);
       setToast(`Preferensi UI Studio berhasil diimpor (${count} item).`);
     } catch (err) {
       setToast(`Gagal impor preferensi UI: ${String(err)}`, "warn");
