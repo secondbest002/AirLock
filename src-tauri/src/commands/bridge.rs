@@ -630,3 +630,29 @@ pub async fn import_encrypted_vault(
     state.emit_dashboard().await;
     Ok(snap)
 }
+
+#[tauri::command]
+pub async fn export_settings_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let sanitized = state.config.read().await.sanitized_for_disk();
+    serde_json::to_string_pretty(&sanitized)
+        .map_err(|e| format!("Gagal mengekspor pengaturan: {e}"))
+}
+
+#[tauri::command]
+pub async fn import_settings_json(
+    state: State<'_, Arc<AppState>>,
+    payload: String,
+) -> Result<DashboardSnapshot, String> {
+    let mut incoming: AppConfig = serde_json::from_str(&payload)
+        .map_err(|e| format!("JSON pengaturan tidak valid: {e}"))?;
+    incoming.schema_version = crate::config::CURRENT_CONFIG_SCHEMA_VERSION;
+    let sanitized = incoming.sanitized_for_disk();
+    {
+        let mut cfg = state.config.write().await;
+        *cfg = sanitized;
+    }
+    state.save_config_state().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}

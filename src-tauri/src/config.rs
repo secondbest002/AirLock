@@ -270,7 +270,11 @@ pub struct AppConfig {
     pub webmcp_auto_verify_on_edit: bool,
     #[serde(default = "default_true")]
     pub webmcp_auto_handoff_dir: bool,
+    #[serde(default)]
+    pub schema_version: u32,
 }
+
+pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 1;
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -318,6 +322,7 @@ impl Default for AppConfig {
             webmcp_session_harness: true,
             webmcp_auto_verify_on_edit: false,
             webmcp_auto_handoff_dir: default_true(),
+            schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
         }
     }
 }
@@ -366,12 +371,22 @@ impl AppConfig {
         crate::snapshots::default_data_dir().join("config.json")
     }
 
-    /// Loads config from `path`, falling back to `Default` if missing or invalid.
+    /// Loads config from `path`, creating a one-time `.bak` if upgrading from an older schema version.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-            .unwrap_or_default()
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut cfg) = serde_json::from_str::<Self>(&raw) else {
+            return Self::default();
+        };
+        if cfg.schema_version < CURRENT_CONFIG_SCHEMA_VERSION {
+            let bak_path = path.with_extension("json.bak");
+            if !bak_path.exists() {
+                let _ = std::fs::write(&bak_path, &raw);
+            }
+            cfg.schema_version = CURRENT_CONFIG_SCHEMA_VERSION;
+        }
+        cfg
     }
 
     /// Saves config to `path` using a temp file + rename (with overwrite fallback on Windows).
@@ -562,5 +577,21 @@ mod tests {
         assert_eq!(cfg.normalized_webmcp_execution_mode(), "chat");
         cfg.webmcp_execution_mode = " TASK ".to_string();
         assert_eq!(cfg.normalized_webmcp_execution_mode(), "task");
+    }
+
+    #[test]
+    fn test_config_legacy_migration_creates_backup() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_config_migration_test");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let cfg_path = temp_dir.join("config.json");
+        fs::write(&cfg_path, r#"{"server_port": 9123}"#).unwrap();
+
+        let loaded = AppConfig::load(&cfg_path);
+        assert_eq!(loaded.server_port, 9123);
+        assert_eq!(loaded.schema_version, CURRENT_CONFIG_SCHEMA_VERSION);
+        assert!(cfg_path.with_extension("json.bak").exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

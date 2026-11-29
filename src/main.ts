@@ -105,6 +105,15 @@ function renderStatusbarMeta(snap: DashboardSnapshot): void {
   const toolsTotal = builtinCount + (snap.aggregated_tools_count ?? 0);
   $("statusbar-meta").textContent =
     `Port ${snap.server_port} · Server ${srv} · Mode ${snap.guardrail_mode} · Sensitive Guard ${guard} · ${toolsTotal} tools`;
+
+  const guardPill = document.getElementById("titlebar-guardrail-pill");
+  if (guardPill) {
+    const mode = snap.guardrail_mode || "autonomous";
+    guardPill.dataset.mode = mode;
+    guardPill.textContent =
+      mode === "read_only" ? "RO" : mode === "safe_edit" ? "HITL" : "AUTO";
+    guardPill.title = `Guardrail Mode: ${mode}`;
+  }
 }
 
 function renderSnapshot(snap: DashboardSnapshot): void {
@@ -783,6 +792,22 @@ async function init(): Promise<void> {
       toggleRail();
       return;
     }
+    if (
+      e.key === "?" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      activeTag !== "INPUT" &&
+      activeTag !== "TEXTAREA" &&
+      activeTag !== "SELECT" &&
+      !(document.activeElement as HTMLElement | null)?.isContentEditable
+    ) {
+      const dlg = document.getElementById("shortcuts-dialog") as HTMLDialogElement | null;
+      if (dlg && !dlg.open) {
+        dlg.showModal();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       const anyDialogOpen = Array.from(document.querySelectorAll("dialog")).some((d) => d.open);
       if (!anyDialogOpen) {
@@ -804,6 +829,12 @@ async function init(): Promise<void> {
   window.addEventListener("resize", () => {
     positionGuardrailGlider();
     syncRailIndicator();
+  });
+
+  const shortcutsCloseBtn = document.getElementById("btn-close-shortcuts");
+  shortcutsCloseBtn?.addEventListener("click", () => {
+    const dlg = document.getElementById("shortcuts-dialog") as HTMLDialogElement | null;
+    dlg?.close();
   });
 
   const isTauri = Boolean(

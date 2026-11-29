@@ -1,6 +1,6 @@
 # Blueprint 15 — AirLock Minor Improvements (Release Hygiene, Config Portability & UX Polish)
 
-**Status:** Drafted  
+**Status:** Completed (All 6 Minor Improvements implemented & verified via GitHub Actions CI)  
 **Target Version:** `v0.2.4` (or bundled into `v0.3.0`)  
 **Workspace:** `@tauri-mcp-hub` (`D:\tauri-mcp-hub`)  
 **Recommended Skills:** `airlock-task-workflow`, `surgical-patch`, `safe-refactor`, `verify-and-stop`

@@ -44,7 +44,14 @@ pub async fn total_tools_count(state: &AppState) -> usize {
 
 async fn handle_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let tools = total_tools_count(&state).await;
-    Json(json!({ "status": "ok", "service": "smart-tauri-hub", "tools": tools }))
+    Json(json!({
+        "status": "ok",
+        "service": "smart-tauri-hub",
+        "brand": "airlock",
+        "version": env!("CARGO_PKG_VERSION"),
+        "portable": crate::snapshots::is_portable_mode(),
+        "tools": tools
+    }))
 }
 
 fn is_allowed_origin(state: &AppState, origin: &HeaderValue) -> bool {

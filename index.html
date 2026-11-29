@@ -49,6 +49,7 @@
               title="Kelola Jailed Workspace &amp; Mounted Repos"
             >
               <span id="workspace-alias-pill" class="ws-alias-pill">@workspace</span>
+              <span id="titlebar-guardrail-pill" class="titlebar-guardrail-pill" data-mode="autonomous" title="Active Guardrail Mode">AUTO</span>
               <span id="workspace-mounted-badge" class="ws-mounted-badge" hidden>+0</span>
               <span id="workspace-git-branch" class="git-branch-pill" hidden></span>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -1850,6 +1851,26 @@
       <div class="modal-footer">
         <button id="btn-cancel-hooks-trust" type="button" class="btn btn-secondary">Cancel</button>
         <button id="btn-confirm-hooks-trust" type="button" class="btn btn-primary">Trust &amp; Enable Hooks</button>
+      </div>
+    </dialog>
+
+    <!-- Keyboard Shortcuts Cheat-Sheet Modal -->
+    <dialog id="shortcuts-dialog" class="modal-dialog" aria-labelledby="shortcuts-title">
+      <div class="modal-header">
+        <h2 id="shortcuts-title" class="card-heading">Keyboard Shortcuts</h2>
+        <p class="card-desc">Navigasi cepat AirLock Studio tanpa melepas keyboard.</p>
+      </div>
+      <div class="modal-body">
+        <div class="kv-grid">
+          <div class="kv-item"><span class="kv-label">Command Palette</span><kbd class="palette-hint">Ctrl+K</kbd></div>
+          <div class="kv-item"><span class="kv-label">Switch Tabs (1–5)</span><kbd class="palette-hint">Ctrl+1..5</kbd></div>
+          <div class="kv-item"><span class="kv-label">Toggle Left Rail</span><kbd class="palette-hint">[</kbd></div>
+          <div class="kv-item"><span class="kv-label">Cancel / Close</span><kbd class="palette-hint">Esc</kbd></div>
+          <div class="kv-item"><span class="kv-label">Keyboard Shortcuts</span><kbd class="palette-hint">?</kbd></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-close-shortcuts" type="button" class="btn btn-primary">Close</button>
       </div>
     </dialog>
 

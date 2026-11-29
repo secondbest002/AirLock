@@ -40,6 +40,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run pre-release verification checks
+        run: |
+          npm run typecheck
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build & Upload NSIS Installer to GitHub Release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -95,3 +101,15 @@ jobs:
 
           Compress-Archive -Path "$portableRoot/*" -DestinationPath $zipPath -Force
           gh release upload "v$version" "$zipPath" --clobber
+
+          $checksumPath = "$releaseDir/SHA256SUMS.txt"
+          $hashLines = @()
+          $nsisFiles = Get-ChildItem "$releaseDir/bundle/nsis" -Filter "*-setup.exe" -ErrorAction SilentlyContinue
+          foreach ($f in $nsisFiles) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashLines += "$h  $($f.Name)"
+          }
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hashLines += "$zipHash  $(Split-Path $zipPath -Leaf)"
+          Set-Content -Path $checksumPath -Value ($hashLines -join "`n") -Encoding UTF8
+          gh release upload "v$version" "$checksumPath" --clobber

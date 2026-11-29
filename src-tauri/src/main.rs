@@ -311,7 +311,9 @@ fn main() {
             commands::plugins::uninstall_plugin,
             commands::bridge::check_for_updates,
             commands::bridge::export_encrypted_vault,
-            commands::bridge::import_encrypted_vault
+            commands::bridge::import_encrypted_vault,
+            commands::bridge::export_settings_json,
+            commands::bridge::import_settings_json
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
