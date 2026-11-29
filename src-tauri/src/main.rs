@@ -29,6 +29,7 @@ mod stdio_bridge;
 mod tools;
 mod tools_extra;
 mod tunnel;
+mod updater;
 mod webmcp_benchmark;
 mod webmcp_harness;
 mod workspace;
@@ -1695,6 +1696,43 @@ async fn uninstall_plugin(
     Ok(snap)
 }
 
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, Arc<AppState>>,
+) -> Result<updater::UpdateCheckResult, String> {
+    updater::check_for_updates(&state).await
+}
+
+#[tauri::command]
+async fn export_encrypted_vault(
+    state: State<'_, Arc<AppState>>,
+    passphrase: String,
+) -> Result<String, String> {
+    let secrets = state.provider_secrets.read().await.clone();
+    secrets::export_encrypted_vault(&secrets, &passphrase)
+}
+
+#[tauri::command]
+async fn import_encrypted_vault(
+    state: State<'_, Arc<AppState>>,
+    payload: String,
+    passphrase: String,
+) -> Result<DashboardSnapshot, String> {
+    let imported = secrets::import_encrypted_vault(&payload, &passphrase)?;
+    {
+        let mut guard = state.provider_secrets.write().await;
+        *guard = imported.clone();
+    }
+    if !imported.auth_token.trim().is_empty() {
+        *state.auth_token.write().await = imported.auth_token.clone();
+    }
+    state.secrets_store.save(&imported)?;
+    state.save_auth_state().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
 fn default_workspace_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -1728,6 +1766,13 @@ fn main() {
     let state_setup = app_state.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(app_state)
@@ -1950,7 +1995,10 @@ fn main() {
             confirm_install_plugin,
             toggle_plugin,
             update_plugin_secrets,
-            uninstall_plugin
+            uninstall_plugin,
+            check_for_updates,
+            export_encrypted_vault,
+            import_encrypted_vault
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

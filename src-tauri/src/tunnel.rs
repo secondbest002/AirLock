@@ -1,5 +1,6 @@
 use crate::process_util::kill_pid_tree;
 use crate::state::AppState;
+use tauri::Emitter;
 use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -130,6 +131,7 @@ pub async fn start_tunnel(state: Arc<AppState>, provider: String) -> Result<(), 
         "cloudflare".to_string()
     };
     *state.tunnel_provider.write().await = normalized_provider.clone();
+    state.tunnel_desired.store(true, Ordering::SeqCst);
     state
         .append_tunnel_log(format!("Tunnel dimulai (provider: {normalized_provider})..."))
         .await;
@@ -232,66 +234,130 @@ async fn start_cloudflare_named(state: Arc<AppState>) -> Result<(), String> {
     let raw_public_url = state.config.read().await.cloudflare_public_url.clone();
 
     if token.is_empty() {
+        state.tunnel_desired.store(false, Ordering::SeqCst);
         return Err(
             "Cloudflare Tunnel Token belum dikonfigurasi. Isi token Named Tunnel terlebih dahulu."
                 .to_string(),
         );
     }
 
-    let mut child = spawn_cloudflared(
-        &["tunnel", "--no-autoupdate", "--protocol", "http2", "run"],
-        Some(&token),
-    )?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    {
-        let mut guard = state.tunnel_child.lock().await;
-        *guard = Some(child);
-    }
-
     let normalized_url = normalize_public_url(&raw_public_url);
-    let status_label = if normalized_url.is_some() {
-        "Connected (Cloudflare Named Tunnel)".to_string()
-    } else {
-        "Running (Named Tunnel — isi Public URL untuk Copy 1-Click)".to_string()
-    };
+    start_cloudflare_named_attempt(state, token, normalized_url, 0).await
+}
 
-    state.tunnel_running.store(true, Ordering::SeqCst);
-    *state.tunnel_url.write().await = normalized_url;
-    *state.tunnel_status.write().await = status_label;
-    state.touch_activity().await;
-    state.emit_dashboard().await;
+fn start_cloudflare_named_attempt(
+    state: Arc<AppState>,
+    token: String,
+    normalized_url: Option<String>,
+    attempt: u32,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+    Box::pin(async move {
+        let mut child = spawn_cloudflared(
+            &["tunnel", "--no-autoupdate", "--protocol", "http2", "run"],
+            Some(&token),
+        )?;
 
-    if let Some(out) = stdout {
-        let st = state.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                st.append_tunnel_log(line).await;
-            }
-        });
-    }
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let started_at = std::time::Instant::now();
 
-    if let Some(err) = stderr {
-        let st = state.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                st.append_tunnel_log(line).await;
-            }
-            if st.tunnel_running.swap(false, Ordering::SeqCst) {
-                *st.tunnel_url.write().await = None;
-                *st.tunnel_status.write().await = "Tunnel berhenti".to_string();
-                st.append_tunnel_log("Cloudflare Named Tunnel berhenti.".to_string())
+        {
+            let mut guard = state.tunnel_child.lock().await;
+            *guard = Some(child);
+        }
+
+        let status_label = if normalized_url.is_some() {
+            "Connected (Cloudflare Named Tunnel)".to_string()
+        } else {
+            "Running (Named Tunnel — isi Public URL untuk Copy 1-Click)".to_string()
+        };
+
+        state.tunnel_running.store(true, Ordering::SeqCst);
+        *state.tunnel_url.write().await = normalized_url.clone();
+        *state.tunnel_status.write().await = status_label;
+        state.touch_activity().await;
+        state.emit_dashboard().await;
+
+        if let Some(out) = stdout {
+            let st = state.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    st.append_tunnel_log(line).await;
+                }
+            });
+        }
+
+        if let Some(err) = stderr {
+            let st = state.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    st.append_tunnel_log(line).await;
+                }
+                if !st.tunnel_desired.load(Ordering::SeqCst) {
+                    if st.tunnel_running.swap(false, Ordering::SeqCst) {
+                        *st.tunnel_url.write().await = None;
+                        *st.tunnel_status.write().await = "Tunnel berhenti".to_string();
+                        st.append_tunnel_log("Cloudflare Named Tunnel berhenti.".to_string())
+                            .await;
+                        st.emit_dashboard().await;
+                    }
+                    return;
+                }
+
+                // Unexpected exit while desired: supervised exponential backoff reconnect
+                let next_attempt = if started_at.elapsed() >= Duration::from_secs(60) {
+                    1
+                } else {
+                    attempt.saturating_add(1)
+                };
+                if next_attempt > 5 {
+                    st.tunnel_desired.store(false, Ordering::SeqCst);
+                    st.tunnel_running.store(false, Ordering::SeqCst);
+                    *st.tunnel_url.write().await = None;
+                    *st.tunnel_status.write().await =
+                        "Named Tunnel berhenti (5x gagal reconnect — cek jaringan/token)"
+                            .to_string();
+                    st.append_tunnel_log(
+                        "Cloudflare Named Tunnel berhenti setelah 5 percobaan reconnect."
+                            .to_string(),
+                    )
                     .await;
-                st.emit_dashboard().await;
-            }
-        });
-    }
+                    st.emit_dashboard().await;
+                    return;
+                }
 
-    Ok(())
+                let delay_secs = (1u64 << next_attempt.min(5)).min(30);
+                st.tunnel_running.store(false, Ordering::SeqCst);
+                *st.tunnel_status.write().await =
+                    format!("Reconnecting Named Tunnel ({next_attempt}/5 dalam {delay_secs}s)...");
+                st.append_tunnel_log(format!(
+                    "Named Tunnel terputus tak terduga. Mencoba reconnect #{next_attempt}/5 dalam {delay_secs}s..."
+                ))
+                .await;
+                st.emit_dashboard().await;
+
+                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                if !st.tunnel_desired.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Err(e) =
+                    start_cloudflare_named_attempt(st.clone(), token, normalized_url, next_attempt)
+                        .await
+                {
+                    st.tunnel_desired.store(false, Ordering::SeqCst);
+                    st.tunnel_running.store(false, Ordering::SeqCst);
+                    *st.tunnel_status.write().await = format!("Reconnect gagal: {e}");
+                    st.append_tunnel_log(format!("Reconnect Named Tunnel gagal: {e}"))
+                        .await;
+                    st.emit_dashboard().await;
+                }
+            });
+        }
+
+        Ok(())
+    })
 }
 
 async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
@@ -359,11 +425,17 @@ async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
                 }
                 st.append_tunnel_log(line).await;
             }
+            let unexpected = st.tunnel_desired.swap(false, Ordering::SeqCst);
             if st.tunnel_running.swap(false, Ordering::SeqCst) {
                 *st.tunnel_url.write().await = None;
                 *st.tunnel_status.write().await = "Tunnel berhenti".to_string();
                 st.append_tunnel_log("Cloudflare Quick Tunnel berhenti.".to_string())
                     .await;
+                if unexpected {
+                    if let Some(app) = st.app_handle.read().await.clone() {
+                        let _ = app.emit("tunnel-dropped", "cloudflare");
+                    }
+                }
                 st.emit_dashboard().await;
             }
         });
@@ -373,6 +445,7 @@ async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
 }
 
 pub async fn stop_tunnel(state: &Arc<AppState>) {
+    state.tunnel_desired.store(false, Ordering::SeqCst);
     let provider = state.tunnel_provider.read().await.clone();
     if provider == "tailscale" {
         if let Some(ts_bin) = find_tailscale_binary() {

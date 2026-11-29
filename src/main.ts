@@ -827,6 +827,13 @@ async function init(): Promise<void> {
       appendTunnelLogIncremental(currentSnapshot, event.payload);
     });
 
+    await listen<string>("tunnel-dropped", (event) => {
+      setToast(
+        `Tunnel (${event.payload}) terputus tak terduga. Buka MCP Bridge untuk menyambung ulang.`,
+        "warn"
+      );
+    });
+
     await listen<PendingOAuthInfo>("oauth-consent-request", (event) => {
       enqueueOAuthConsent(event.payload);
     });
@@ -888,6 +895,26 @@ async function init(): Promise<void> {
     });
 
     await refreshDashboard();
+
+    void invoke<{
+      current_version: string;
+      latest_version: string;
+      update_available: boolean;
+      release_url: string;
+      portable_mode: boolean;
+    }>("check_for_updates")
+      .then((res) => {
+        if (res.update_available) {
+          const edition = res.portable_mode ? "Portable" : "Installer";
+          setToast(
+            `AirLock v${res.latest_version} tersedia (${edition}). Cek GitHub Releases untuk update.`,
+            "info"
+          );
+        }
+      })
+      .catch(() => {
+        // Silent ignore when offline or rate-limited
+      });
   }
   requestAnimationFrame(() => {
     positionGuardrailGlider();

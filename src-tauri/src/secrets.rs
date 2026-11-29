@@ -250,6 +250,106 @@ impl SecretsStore {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EncryptedVaultEnvelope {
+    v: u32,
+    kdf: String,
+    cipher: String,
+    salt: String,
+    nonce: String,
+    ciphertext: String,
+}
+
+pub fn export_encrypted_vault(
+    secrets: &ProviderSecrets,
+    passphrase: &str,
+) -> Result<String, String> {
+    if passphrase.len() < 8 {
+        return Err("Passphrase vault minimal 8 karakter.".to_string());
+    }
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use argon2::Argon2;
+    use rand::RngCore;
+
+    let plaintext = serde_json::to_string(secrets)
+        .map_err(|e| format!("Gagal serialisasi vault: {e}"))?;
+
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut salt);
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+
+    let mut key = [0u8; 32];
+    Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), &salt, &mut key)
+        .map_err(|e| format!("Gagal derivasi kunci vault: {e}"))?;
+
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| format!("Gagal inisialisasi cipher vault: {e}"))?;
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+        .map_err(|_| "Gagal mengenkripsi payload vault.".to_string())?;
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let envelope = EncryptedVaultEnvelope {
+        v: 1,
+        kdf: "argon2id".to_string(),
+        cipher: "aes-256-gcm".to_string(),
+        salt: b64.encode(salt),
+        nonce: b64.encode(nonce),
+        ciphertext: b64.encode(ciphertext),
+    };
+    serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("Gagal menyusun file vault: {e}"))
+}
+
+pub fn import_encrypted_vault(
+    payload: &str,
+    passphrase: &str,
+) -> Result<ProviderSecrets, String> {
+    if passphrase.is_empty() {
+        return Err("Passphrase vault tidak boleh kosong.".to_string());
+    }
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use argon2::Argon2;
+
+    let envelope: EncryptedVaultEnvelope = serde_json::from_str(payload)
+        .map_err(|e| format!("Format file vault tidak valid: {e}"))?;
+    if envelope.v != 1 {
+        return Err(format!("Versi vault tidak didukung: v{}", envelope.v));
+    }
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let salt = b64
+        .decode(envelope.salt.trim())
+        .map_err(|_| "Salt vault tidak valid.".to_string())?;
+    let nonce = b64
+        .decode(envelope.nonce.trim())
+        .map_err(|_| "Nonce vault tidak valid.".to_string())?;
+    if nonce.len() != 12 {
+        return Err("Panjang nonce vault tidak valid.".to_string());
+    }
+    let ciphertext = b64
+        .decode(envelope.ciphertext.trim())
+        .map_err(|_| "Ciphertext vault tidak valid.".to_string())?;
+
+    let mut key = [0u8; 32];
+    Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), &salt, &mut key)
+        .map_err(|e| format!("Gagal derivasi kunci vault: {e}"))?;
+
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| format!("Gagal inisialisasi cipher vault: {e}"))?;
+    let decrypted = cipher
+        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
+        .map_err(|_| "Passphrase salah atau file vault rusak.".to_string())?;
+
+    serde_json::from_slice::<ProviderSecrets>(&decrypted)
+        .map_err(|e| format!("Isi vault terdekripsi tidak valid: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +415,25 @@ mod tests {
         assert!(legacy.plugin_secrets.is_empty());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_encrypted_vault_roundtrip_and_wrong_passphrase() {
+        let mut secrets = ProviderSecrets::default();
+        secrets.gemini_api_key = "AIzaPortableKey123".to_string();
+        secrets.auth_token = "portable-auth-token".to_string();
+
+        let exported = export_encrypted_vault(&secrets, "super-secret-passphrase").unwrap();
+        assert!(!exported.contains("AIzaPortableKey123"));
+        assert!(!exported.contains("portable-auth-token"));
+
+        let imported = import_encrypted_vault(&exported, "super-secret-passphrase").unwrap();
+        assert_eq!(imported, secrets);
+
+        let wrong = import_encrypted_vault(&exported, "wrong-passphrase");
+        assert!(wrong.is_err());
+
+        let short = export_encrypted_vault(&secrets, "short");
+        assert!(short.is_err());
     }
 }
