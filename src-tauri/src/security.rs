@@ -529,6 +529,53 @@ pub fn compress_output(stdout: &str, stderr: &str, max_lines: usize) -> (String,
     (compressed, saved)
 }
 
+/// Strips invisible Unicode TAG characters (U+E0000..=U+E007F) commonly abused
+/// for hidden prompt-injection smuggling, while preserving legitimate emoji
+/// subdivision flag sequences (U+1F3F4 followed by tag chars ending in U+E007F).
+pub fn sanitize_invisible_unicode(input: &str) -> String {
+    if !input.chars().any(|c| ('\u{E0000}'..='\u{E007F}').contains(&c)) {
+        return input.to_string();
+    }
+
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\u{1F3F4}' {
+            // Check for a valid emoji flag tag sequence: U+1F3F4 [U+E0030..=U+E0039 | U+E0061..=U+E007A]+ U+E007F
+            let mut j = i + 1;
+            while j < chars.len()
+                && (('\u{E0030}'..='\u{E0039}').contains(&chars[j])
+                    || ('\u{E0061}'..='\u{E007A}').contains(&chars[j]))
+            {
+                j += 1;
+            }
+            if j > i + 1 && j < chars.len() && chars[j] == '\u{E007F}' {
+                for &flag_ch in &chars[i..=j] {
+                    out.push(flag_ch);
+                }
+                i = j + 1;
+                continue;
+            }
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+
+        if ('\u{E0000}'..='\u{E007F}').contains(&ch) {
+            i += 1;
+            continue;
+        }
+
+        out.push(ch);
+        i += 1;
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,5 +727,23 @@ mod tests {
         )));
         assert!(is_airlock_internal_path(Path::new(".smart-tauri-hub")));
         assert!(!is_airlock_internal_path(Path::new("src/main.rs")));
+    }
+
+    #[test]
+    fn test_sanitize_invisible_unicode_strips_tags_preserves_flags() {
+        let smuggled = format!(
+            "Safe text{}hidden{}!",
+            '\u{E0049}',
+            '\u{E0047}'
+        );
+        assert_eq!(sanitize_invisible_unicode(&smuggled), "Safe texthidden!");
+
+        // Scotland flag emoji uses U+1F3F4 + tag sequence + U+E007F and must be preserved.
+        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        let mixed = format!("Flag {scotland} and \u{E0001}tag\u{E007F} clean");
+        assert_eq!(
+            sanitize_invisible_unicode(&mixed),
+            format!("Flag {scotland} and tag clean")
+        );
     }
 }

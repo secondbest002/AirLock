@@ -1053,6 +1053,9 @@ async fn test_mcp_hub_http_aggregation_end_to_end() {
         headers: HashMap::new(),
         plugin_id: None,
         enabled: true,
+        tools_include: Vec::new(),
+        tools_exclude: Vec::new(),
+        idle_timeout_secs: 0,
     };
     {
         let mut app_cfg = state.config.write().await;
@@ -1238,6 +1241,9 @@ async fn test_mcp_hub_http_session_id_and_404_reinit() {
         headers: HashMap::new(),
         plugin_id: None,
         enabled: true,
+        tools_include: Vec::new(),
+        tools_exclude: Vec::new(),
+        idle_timeout_secs: 0,
     };
     state.config.write().await.downstream_mcps.push(cfg.clone());
 

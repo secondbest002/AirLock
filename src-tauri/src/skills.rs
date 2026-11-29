@@ -405,17 +405,16 @@ pub fn parse_skill_markdown(
     };
 
     let body_md = if end_idx + 1 < lines.len() {
-        lines[end_idx + 1..]
-            .join("\n")
-            .trim_start_matches('\n')
-            .to_string()
+        crate::security::sanitize_invisible_unicode(
+            lines[end_idx + 1..].join("\n").trim_start_matches('\n'),
+        )
     } else {
         String::new()
     };
 
     Ok(ParsedSkill {
         name,
-        description: description_clean,
+        description: crate::security::sanitize_invisible_unicode(&description_clean),
         license,
         compatibility,
         allowed_tools,
@@ -1538,5 +1537,16 @@ mod tests {
             .unwrap();
         assert!(wf_chat.summary.enabled);
         assert!(!wf_task.summary.enabled);
+    }
+
+    #[test]
+    fn test_parse_skill_markdown_sanitizes_invisible_unicode_tags() {
+        let raw = format!(
+            "---\nname: clean-skill\ndescription: Safe{}Desc\n---\n\n# Body\nRun{}now",
+            '\u{E0049}', '\u{E007F}'
+        );
+        let parsed = parse_skill_markdown(&raw, None).expect("skill should parse");
+        assert_eq!(parsed.description, "SafeDesc");
+        assert_eq!(parsed.body_md, "# Body\nRunnow");
     }
 }

@@ -173,6 +173,48 @@ pub struct DownstreamMcpConfig {
     pub plugin_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub tools_include: Vec<String>,
+    #[serde(default)]
+    pub tools_exclude: Vec<String>,
+    #[serde(default)]
+    pub idle_timeout_secs: u64,
+}
+
+impl DownstreamMcpConfig {
+    /// Returns true if `raw_tool_name` passes optional `tools_include` / `tools_exclude`
+    /// glob filters. When `tools_include` is non-empty, the tool must match at least one
+    /// include pattern; any match in `tools_exclude` denies the tool.
+    pub fn is_tool_allowed(&self, raw_tool_name: &str) -> bool {
+        let include_patterns: Vec<&str> = self
+            .tools_include
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !include_patterns.is_empty()
+            && !include_patterns
+                .iter()
+                .any(|pat| crate::security::wildcard_match(pat, raw_tool_name))
+        {
+            return false;
+        }
+
+        let exclude_patterns: Vec<&str> = self
+            .tools_exclude
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if exclude_patterns
+            .iter()
+            .any(|pat| crate::security::wildcard_match(pat, raw_tool_name))
+        {
+            return false;
+        }
+
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

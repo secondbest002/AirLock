@@ -132,6 +132,11 @@ fn main() {
                         .lsp_manager
                         .reap_idle_servers(Duration::from_secs(300))
                         .await;
+                    let downstream_cfgs = state_for_idle.resolved_downstream_mcps().await;
+                    let _ = state_for_idle
+                        .mcp_hub
+                        .recycle_idle_servers(&downstream_cfgs)
+                        .await;
                     let timeout_mins = state_for_idle.idle_timeout_mins.load(Ordering::SeqCst);
                     if timeout_mins == 0 {
                         continue;

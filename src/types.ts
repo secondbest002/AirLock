@@ -354,6 +354,9 @@ export interface DownstreamMcpConfigInput {
   args: string[];
   env: Record<string, string>;
   enabled: boolean;
+  tools_include?: string[];
+  tools_exclude?: string[];
+  idle_timeout_secs?: number;
 }
 
 export interface DashboardSnapshot {

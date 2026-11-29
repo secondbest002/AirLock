@@ -1,7 +1,7 @@
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_tasks::McpTaskStatus;
 use crate::process_util::kill_pid_tree;
-use crate::security::compress_output;
+use crate::security::{compress_output, sanitize_invisible_unicode};
 use crate::state::{
     AppState, AuditEntry, DownstreamMcpSummary, ElicitationAction, ElicitationResponse,
     PendingElicitation,
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -284,6 +284,7 @@ pub struct DownstreamServerRuntime {
     pub last_error: Option<String>,
     pub http_session_id: Option<String>,
     pub stdio: Arc<Mutex<Option<StdioMcpProcess>>>,
+    pub last_used_at: Option<Instant>,
 }
 
 impl Default for DownstreamServerRuntime {
@@ -294,6 +295,7 @@ impl Default for DownstreamServerRuntime {
             last_error: None,
             http_session_id: None,
             stdio: Arc::new(Mutex::new(None)),
+            last_used_at: None,
         }
     }
 }
@@ -543,6 +545,7 @@ impl McpHubManager {
                 entry.tools = tools;
                 entry.last_error = None;
                 entry.http_session_id = session_id;
+                entry.last_used_at = Some(Instant::now());
                 Ok(count)
             }
             Err(err) => {
@@ -580,6 +583,54 @@ impl McpHubManager {
         }
     }
 
+    /// Recycles idle stdio downstream MCP processes whose `idle_timeout_secs` has elapsed.
+    /// Preserves cached tool schemas so tools remain registered and transparently respawn on next call.
+    pub async fn recycle_idle_servers(&self, configs: &[DownstreamMcpConfig]) -> usize {
+        let now = Instant::now();
+        let candidates: Vec<(String, Arc<Mutex<Option<StdioMcpProcess>>>)> = {
+            let rt_map = self.runtimes.read().await;
+            configs
+                .iter()
+                .filter(|cfg| {
+                    cfg.enabled
+                        && cfg.transport.eq_ignore_ascii_case("stdio")
+                        && cfg.idle_timeout_secs > 0
+                })
+                .filter_map(|cfg| {
+                    let rt = rt_map.get(&cfg.id)?;
+                    let last_used = rt.last_used_at?;
+                    if now.saturating_duration_since(last_used)
+                        >= Duration::from_secs(cfg.idle_timeout_secs)
+                    {
+                        Some((cfg.id.clone(), rt.stdio.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        let mut recycled_ids = Vec::new();
+        for (id, stdio_arc) in candidates {
+            if let Ok(mut guard) = stdio_arc.try_lock() {
+                if guard.take().is_some() {
+                    recycled_ids.push(id);
+                }
+            }
+        }
+
+        if !recycled_ids.is_empty() {
+            let mut rt_map = self.runtimes.write().await;
+            for id in &recycled_ids {
+                if let Some(rt) = rt_map.get_mut(id) {
+                    rt.status = "idle".to_string();
+                }
+            }
+        }
+
+        recycled_ids.len()
+    }
+
     pub async fn list_aggregated_tools(&self, configs: &[DownstreamMcpConfig]) -> Vec<Value> {
         let rt_map = self.runtimes.read().await;
         let mut out = Vec::new();
@@ -595,13 +646,17 @@ impl McpHubManager {
                 let Some(orig_name) = tool.get("name").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                if !cfg.is_tool_allowed(orig_name) {
+                    continue;
+                }
                 let orig_desc = tool
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let clean_desc = sanitize_invisible_unicode(orig_desc);
                 let mut cloned = tool.clone();
                 cloned["name"] = Value::String(format!("{ns}__{orig_name}"));
-                cloned["description"] = Value::String(format!("[{}] {}", cfg.name, orig_desc));
+                cloned["description"] = Value::String(format!("[{}] {}", cfg.name, clean_desc));
                 out.push(cloned);
             }
         }
@@ -640,7 +695,18 @@ impl McpHubManager {
                     args: cfg.args.clone(),
                     enabled: cfg.enabled,
                     status,
-                    tools_count: rt.map(|r| r.tools.len()).unwrap_or(0),
+                    tools_count: rt
+                        .map(|r| {
+                            r.tools
+                                .iter()
+                                .filter(|t| {
+                                    t.get("name")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|n| cfg.is_tool_allowed(n))
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0),
                     last_error: rt.and_then(|r| r.last_error.clone()),
                     plugin_id: cfg.plugin_id.clone(),
                 }
@@ -701,6 +767,15 @@ impl McpHubManager {
             };
         };
 
+        if !cfg.is_tool_allowed(raw_tool) {
+            return ToolOutput {
+                text: format!(
+                    "Tool downstream '{namespaced_name}' diblokir oleh filter tools_include/tools_exclude."
+                ),
+                is_error: true,
+            };
+        }
+
         let is_ro = self.is_tool_read_only(&configs, namespaced_name).await;
         if let Err(err) = enforce_guardrail_gate(state, source, namespaced_name, &args, is_ro).await
         {
@@ -718,6 +793,7 @@ impl McpHubManager {
                 entry.stdio.clone()
             };
             let mut guard = stdio_arc.lock().await;
+            let mut respawned = false;
             if guard.is_none() {
                 match StdioMcpProcess::spawn(&cfg).await {
                     Ok(mut p) => {
@@ -728,6 +804,7 @@ impl McpHubManager {
                             };
                         }
                         *guard = Some(p);
+                        respawned = true;
                     }
                     Err(e) => {
                         return ToolOutput {
@@ -735,6 +812,14 @@ impl McpHubManager {
                             is_error: true,
                         };
                     }
+                }
+            }
+            {
+                let mut rt_map = self.runtimes.write().await;
+                let entry = rt_map.entry(cfg.id.clone()).or_default();
+                entry.last_used_at = Some(Instant::now());
+                if respawned {
+                    entry.status = "connected".to_string();
                 }
             }
             let proc = guard.as_mut().expect("stdio proc initialized");
@@ -851,6 +936,7 @@ impl McpHubManager {
             serde_json::to_string_pretty(&rpc_val["result"]).unwrap_or_default()
         };
 
+        let raw_text = sanitize_invisible_unicode(&raw_text);
         let line_count = raw_text.lines().count();
         let (final_text, tokens_saved) = if line_count > 160 {
             let (compressed, saved_bytes) = compress_output(&raw_text, "", 120);
@@ -1088,6 +1174,9 @@ rl.on("line", (line) => {
             headers: HashMap::new(),
             enabled: true,
             plugin_id: None,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 0,
         };
         {
             let mut app_cfg = state.config.write().await;
@@ -1138,5 +1227,130 @@ rl.on("line", (line) => {
 
         state.mcp_hub.shutdown_all().await;
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_downstream_glob_filtering_and_unicode_sanitization() {
+        let hub = McpHubManager::default();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-filter".to_string(),
+            name: "CloudAPI".to_string(),
+            namespace: "cloud".to_string(),
+            transport: "http".to_string(),
+            url: "http://127.0.0.1:9999/mcp".to_string(),
+            bearer_token: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            enabled: true,
+            tools_include: vec!["*_issue*".to_string(), "list_*".to_string()],
+            tools_exclude: vec!["delete_*".to_string()],
+            idle_timeout_secs: 0,
+        };
+
+        {
+            let mut rt_map = hub.runtimes.write().await;
+            let entry = rt_map.entry(cfg.id.clone()).or_default();
+            entry.status = "connected".to_string();
+            entry.tools = vec![
+                json!({ "name": "create_issue", "description": "Create\u{E0041} issue" }),
+                json!({ "name": "delete_issue", "description": "Delete issue" }),
+                json!({ "name": "list_repos", "description": "List repos" }),
+                json!({ "name": "drop_database", "description": "Drop DB" }),
+            ];
+        }
+
+        let configs = vec![cfg.clone()];
+        let tools = hub.list_aggregated_tools(&configs).await;
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(names, vec!["cloud__create_issue", "cloud__list_repos"]);
+        assert_eq!(
+            tools[0].get("description").and_then(|v| v.as_str()),
+            Some("[CloudAPI] Create issue")
+        );
+
+        let summaries = hub.list_summaries(&configs).await;
+        assert_eq!(summaries[0].tools_count, 2);
+
+        let temp_dir = std::env::temp_dir().join("airlock_filter_call_test");
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+        state.config.write().await.downstream_mcps.push(cfg);
+        let blocked = hub
+            .call_downstream_tool(&state, "WebMCP", "cloud__delete_issue", json!({}))
+            .await;
+        assert!(blocked.is_error);
+        assert!(blocked.text.contains("diblokir oleh filter"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_stdio_idle_recycling_drops_process_and_preserves_tools() {
+        let mut child = if cfg!(target_os = "windows") {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut spawned = child
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy stdio process");
+        let stdin = BufWriter::new(spawned.stdin.take().unwrap());
+        let stdout_lines = BufReader::new(spawned.stdout.take().unwrap()).lines();
+        let proc = StdioMcpProcess {
+            child: spawned,
+            stdin,
+            stdout_lines,
+            next_id: 1,
+        };
+
+        let hub = McpHubManager::default();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-idle".to_string(),
+            name: "IdleStdio".to_string(),
+            namespace: "idlestdio".to_string(),
+            transport: "stdio".to_string(),
+            url: String::new(),
+            bearer_token: String::new(),
+            command: "dummy".to_string(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 60,
+        };
+
+        let stdio_arc = {
+            let mut rt_map = hub.runtimes.write().await;
+            let entry = rt_map.entry(cfg.id.clone()).or_default();
+            entry.status = "connected".to_string();
+            entry.tools = vec![json!({ "name": "ping", "description": "Ping tool" })];
+            entry.last_used_at = Some(Instant::now() - Duration::from_secs(120));
+            entry.stdio.clone()
+        };
+        *stdio_arc.lock().await = Some(proc);
+
+        let recycled = hub.recycle_idle_servers(&[cfg.clone()]).await;
+        assert_eq!(recycled, 1);
+        assert!(stdio_arc.lock().await.is_none());
+
+        let rt_map = hub.runtimes.read().await;
+        let rt = rt_map.get(&cfg.id).unwrap();
+        assert_eq!(rt.status, "idle");
+        assert_eq!(rt.tools.len(), 1, "tool schemas must stay cached after recycle");
     }
 }

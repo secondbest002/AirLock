@@ -1564,6 +1564,9 @@ mod tests {
             headers: HashMap::new(),
             plugin_id: None,
             enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 0,
         });
         legacy_cfg.save(&config_file).unwrap();
 
