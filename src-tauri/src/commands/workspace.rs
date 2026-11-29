@@ -13,7 +13,8 @@ use crate::workspace::{
 };
 use crate::{
     agent_manager, artifacts, chat_store, checkpoints, handoff, hooks, jobs, local_agent,
-    mcp_hub, mcp_server, oauth, plugins, providers, secrets, skills, tools, tunnel, updater,
+    mcp_hub, mcp_server, oauth, plugins, providers, secrets, security, skills, tools, tunnel,
+    updater,
 };
 use serde_json::Value;
 use std::collections::HashMap;
