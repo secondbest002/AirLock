@@ -1261,6 +1261,18 @@ export function initModals(
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
+    const parseGlobs = (raw: string): string[] =>
+      raw
+        ? raw
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const tools_include = parseGlobs(($("mcp-tools-include") as HTMLInputElement).value.trim());
+    const tools_exclude = parseGlobs(($("mcp-tools-exclude") as HTMLInputElement).value.trim());
+    const rawIdle = Number.parseInt(($("mcp-idle-timeout") as HTMLInputElement).value.trim(), 10);
+    const idle_timeout_secs =
+      transport === "stdio" && Number.isFinite(rawIdle) && rawIdle > 0 ? rawIdle : 0;
 
     const cfg: DownstreamMcpConfigInput = {
       id: "",
@@ -1273,6 +1285,9 @@ export function initModals(
       args,
       env: {},
       enabled: true,
+      tools_include,
+      tools_exclude,
+      idle_timeout_secs,
     };
 
     const submitBtn = $("btn-save-add-mcp") as HTMLButtonElement;

@@ -1696,6 +1696,18 @@
               <label for="mcp-args">Arguments (pisahkan spasi atau koma)</label>
               <input id="mcp-args" type="text" class="mono-input" placeholder="-y @modelcontextprotocol/server-filesystem C:\path" spellcheck="false" />
             </div>
+            <div class="form-group">
+              <label for="mcp-idle-timeout">Idle Auto-Recycle (detik, 0 = nonaktif)</label>
+              <input id="mcp-idle-timeout" type="number" min="0" step="30" value="0" class="mono-input" placeholder="0 (misal: 600 untuk 10 menit)" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="mcp-tools-include">Tools Include Glob (Opsional, pisahkan koma)</label>
+            <input id="mcp-tools-include" type="text" class="mono-input" placeholder="kosong = semua tool, misal: list_*, *_issue*" spellcheck="false" />
+          </div>
+          <div class="form-group">
+            <label for="mcp-tools-exclude">Tools Exclude Glob (Opsional, pisahkan koma)</label>
+            <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="misal: delete_*, drop_*" spellcheck="false" />
           </div>
         </div>
         <div class="modal-footer">
