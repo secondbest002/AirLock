@@ -624,7 +624,6 @@ pub async fn import_encrypted_vault(
     if !imported.auth_token.trim().is_empty() {
         *state.auth_token.write().await = imported.auth_token.clone();
     }
-    state.gemini_config.write().await.api_key = imported.gemini_api_key.clone();
     {
         let mut clients = state.oauth_clients.write().await;
         for (cid, sec) in &imported.oauth_client_secrets {
