@@ -1,19 +1,28 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 export type ToastKind = "info" | "warn" | "offline";
-export type AccentTheme = "blue" | "mint" | "amber" | "mono";
+export type AccentTheme = "amber" | "mint" | "cyan" | "rose" | "blue" | "mono";
 
-export const ACCENT_ORDER: readonly AccentTheme[] = ["blue", "mint", "amber", "mono"];
+export const ACCENT_ORDER: readonly AccentTheme[] = [
+  "amber",
+  "mint",
+  "cyan",
+  "rose",
+  "blue",
+  "mono",
+];
 
 export const ACCENT_LABELS: Record<AccentTheme, string> = {
-  blue: "Precision Blue",
-  mint: "Electric Mint",
   amber: "Solar Amber",
+  mint: "Electric Mint",
+  cyan: "Telemetry Cyan",
+  rose: "Crimson Rose",
+  blue: "Precision Blue",
   mono: "Carbon Mono",
 };
 
 export function nextAccentTheme(current?: string): AccentTheme {
-  const idx = ACCENT_ORDER.indexOf((current ?? "blue") as AccentTheme);
+  const idx = ACCENT_ORDER.indexOf((current ?? "amber") as AccentTheme);
   return ACCENT_ORDER[(idx + 1) % ACCENT_ORDER.length];
 }
 
@@ -232,10 +241,10 @@ export function setAccentTheme(accent: AccentTheme, announce = true): void {
   }
   const btn = document.getElementById("btn-toggle-accent");
   if (btn) {
-    btn.title = `Accent: ${display} — klik untuk ganti`;
+    btn.title = `Theme & Effects Studio · Accent: ${display}`;
   }
   if (announce) {
-    setToast(`Accent Obsidian Studio: ${display}`);
+    setToast(`Accent: ${display}`);
   }
 }
 
@@ -246,10 +255,9 @@ export function initAccentTheme(): AccentTheme {
   } catch {
     stored = null;
   }
-  const normalized = stored === "cyan" ? "blue" : stored;
-  const accent: AccentTheme = ACCENT_ORDER.includes(normalized as AccentTheme)
-    ? (normalized as AccentTheme)
-    : "blue";
+  const accent: AccentTheme = ACCENT_ORDER.includes(stored as AccentTheme)
+    ? (stored as AccentTheme)
+    : "amber";
   setAccentTheme(accent, false);
   return accent;
 }

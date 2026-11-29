@@ -54,20 +54,31 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
-[tabindex]:focus-visible {
+[tabindex="0"]:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 2px;
+}
+
+[tabindex="-1"]:focus,
+[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 /* =================================================================
    SHELL ARCHITECTURE: TOP BAR (40px) + LEFT RAIL (220px) + CANVAS
    ================================================================= */
 .app-shell {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-rows: 40px 1fr 26px;
   height: 100vh;
   overflow: hidden;
   background: var(--bg-canvas);
+}
+
+body.fx-aurora .app-shell {
+  background: transparent;
 }
 
 /* --- Top Command Bar (Frameless Native Titlebar) --- */
@@ -299,8 +310,8 @@ summary:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: var(--radius-pill);
   background: var(--seal-bg);
   border: 1px solid var(--seal-border);
@@ -345,6 +356,10 @@ summary:focus-visible,
   color: var(--text-primary);
 }
 
+.win-ctrl-btn:focus-visible {
+  outline-offset: -2px;
+}
+
 .win-ctrl-close:hover {
   background: #ef4444;
   color: #ffffff;
@@ -356,9 +371,10 @@ summary:focus-visible,
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   align-items: center;
+  height: 26px;
   padding: 2px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
 }
 
@@ -496,11 +512,12 @@ kbd {
   justify-content: flex-start;
   gap: 8px;
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-bento);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12.5px;
@@ -574,8 +591,22 @@ kbd {
 }
 
 .rail-btn.active {
+  position: relative;
   color: var(--text-primary);
   background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+.rail-btn.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in oklab, var(--accent) 65%, transparent);
 }
 
 .rail-btn.active svg {
@@ -743,12 +774,27 @@ kbd {
   gap: 7px;
 }
 
+@keyframes live-dot-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--status-ok) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+
 .live-dot {
   width: 6.5px;
   height: 6.5px;
   border-radius: 50%;
   background: var(--status-ok);
   flex-shrink: 0;
+}
+
+.live-dot.online {
+  animation: live-dot-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot.online {
+    animation: none;
+  }
 }
 
 .live-dot.offline {
@@ -794,6 +840,8 @@ kbd {
 }
 
 .view-panel {
+  position: relative;
+  z-index: 1;
   display: none;
   height: 100%;
   min-height: 0;
@@ -878,20 +926,35 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: 1px solid var(--border-subtle);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--bg-elevated) 55%, transparent);
+  border: 1px solid var(--border-soft);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 10px;
   cursor: pointer;
-  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
 
 .preview-pill:hover {
-  border-color: var(--border-strong);
+  border-color: var(--accent-border);
+  background: var(--bg-elevated);
   color: var(--text-primary);
+}
+
+.preview-pill:focus-visible {
+  outline: 1.5px solid var(--accent-border);
+  outline-offset: -1px;
+}
+
+.theme-pill-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in oklab, var(--accent) 65%, transparent);
+  flex-shrink: 0;
 }
 
 @media (max-width: 1060px) {

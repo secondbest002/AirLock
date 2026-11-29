@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id" data-accent="blue">
+<html lang="id" data-theme="obsidian" data-accent="amber">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
+    <div class="aurora-bg" aria-hidden="true"></div>
     <div id="app-shell" class="app-shell">
       <!-- TOP COMMAND BAR (40px — Native Frameless Titlebar) -->
       <header class="cmdbar" data-tauri-drag-region>
@@ -318,6 +319,8 @@
 
         <!-- MAIN VIEWPORT CANVAS -->
         <main class="main-canvas">
+          <div class="dot-matrix-layer" aria-hidden="true"></div>
+          <div class="film-grain-layer" aria-hidden="true"></div>
           <!-- VIEW 1: LOCAL AGENT (Linear Split + Collapsible Zed Inspector) -->
           <section id="panel-agent" role="tabpanel" aria-labelledby="tab-btn-agent" class="view-panel active">
             <div class="agent-subheader">
@@ -381,6 +384,7 @@
                   </div>
                 </div>
 
+                <div id="composer-shell" class="composer-shell">
                 <form id="chat-form" class="chat-composer">
                   <div class="prompt-chips" role="group" aria-label="Prompt templates">
                     <button type="button" class="prompt-chip" data-prompt="Lakukan project_overview pada workspace ini dan jelaskan arsitektur serta entry point utamanya secara ringkas.">Overview Proyek</button>
@@ -475,6 +479,7 @@
                     </div>
                   </div>
                 </form>
+                </div>
               </div>
 
               <!-- Docked Zed-Style Inspector Panel: Session Artifacts & Concurrent Runs -->
@@ -520,7 +525,7 @@
 
               <!-- Collapsible Right Drawer: Provider Config & Smart Tools -->
               <aside id="agent-drawer" class="agent-drawer" inert aria-label="Konfigurasi Agent dan Smart Tools">
-                <div class="card">
+                <div class="card fx-card">
                   <h2 id="agent-card-title" class="card-heading">Multi-Provider Agent (SSE)</h2>
                   <p class="card-desc" style="margin-bottom: 12px">
                     Streaming langsung di localhost ke Gemini, OpenAI-Compatible, atau Anthropic.
@@ -609,7 +614,7 @@
                   <button id="btn-save-agent" type="button" class="btn btn-primary" style="width: 100%">Save Config</button>
                 </div>
 
-                <div class="card">
+                <div class="card fx-card">
                   <h2 id="active-tools-heading" class="card-heading">Smart Tools Aktif (28)</h2>
                   <ul class="tool-list">
                     <li><code>list_workspaces</code> <span>Mounted repos</span></li>
@@ -1278,23 +1283,8 @@
                       <button id="btn-clear-finished-jobs" type="button" class="btn btn-secondary btn-xs">Clear Finished</button>
                     </div>
                   </div>
-                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Background command jobs">
-                    <table class="traffic-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">Job ID</th>
-                          <th scope="col">Label / Command</th>
-                          <th scope="col">Status</th>
-                          <th scope="col">Runtime</th>
-                          <th scope="col">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody id="jobs-body">
-                        <tr>
-                          <td colspan="5" class="traffic-empty">Belum ada background command job yang dijalankan.</td>
-                        </tr>
-                      </tbody>
-                    </table>
+                  <div id="jobs-body" class="jobs-card-list" role="region" aria-label="Background command jobs">
+                    <div class="traffic-empty">Belum ada background command job yang dijalankan.</div>
                   </div>
                 </section>
 
@@ -1389,8 +1379,17 @@
             <span class="live-dot warn" aria-hidden="true"></span>
             <span id="statusbar-jobs-text">0 jobs running</span>
           </button>
-          <button id="btn-toggle-accent" type="button" class="preview-pill" title="Ganti warna aksen Precision Studio">
-            Accent: <strong id="accent-name-label" style="color: var(--accent-fg)">Precision Blue</strong>
+          <button
+            id="btn-toggle-accent"
+            type="button"
+            class="preview-pill"
+            popovertarget="theme-studio-popover"
+            title="Buka Theme &amp; Effects Studio (Shift+Klik untuk ganti aksen cepat)"
+          >
+            <span class="theme-pill-dot" aria-hidden="true"></span>
+            <strong id="theme-name-label">Obsidian</strong>
+            <span aria-hidden="true">·</span>
+            <strong id="accent-name-label" style="color: var(--accent-fg)">Solar Amber</strong>
           </button>
           <span id="statusbar-meta" class="mono-muted">Port 9494 · Jailed FS · Token Guard Active</span>
         </div>
@@ -1399,6 +1398,9 @@
 
     <!-- Floating Toast Stack -->
     <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- Native Top-Layer Theme & Effects Studio Popover (Blueprint 11) -->
+    <div id="theme-studio-popover" class="theme-studio-popover" popover="auto" aria-label="Theme and Effects Studio"></div>
 
     <!-- OAuth Consent Approval Modal (Security critical: closedby="none") -->
     <dialog id="oauth-consent-dialog" closedby="none" class="modal-dialog" aria-labelledby="oauth-dialog-title">

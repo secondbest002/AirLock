@@ -625,13 +625,22 @@ function renderStatusbarJobs(jobs: JobSummary[]): void {
   }
 }
 
-function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
-  const tdId = tr.cells[0];
-  tdId.textContent = job.job_id;
+function patchJobCard(card: HTMLElement, job: JobSummary): void {
+  const idleSecs = job.idle_secs ?? 0;
+  const stallHint = job.stall_hint?.trim();
+  const isRunning = job.status === "running";
+  const isSilent = isRunning && (idleSecs >= 15 || Boolean(stallHint));
 
-  const tdCmd = tr.cells[1];
-  const cmdHeader = tdCmd.querySelector<HTMLElement>('[data-role="job-cmd-header"]');
-  const lastLineEl = tdCmd.querySelector<HTMLElement>('[data-role="job-last-line"]');
+  card.classList.toggle("is-running", isRunning);
+  card.classList.toggle("is-silent", isSilent);
+
+  const idEl = card.querySelector<HTMLElement>('[data-role="job-id"]');
+  if (idEl) {
+    idEl.textContent = job.job_id;
+  }
+
+  const cmdHeader = card.querySelector<HTMLElement>('[data-role="job-cmd-header"]');
+  const lastLineEl = card.querySelector<HTMLElement>('[data-role="job-last-line"]');
   if (cmdHeader) {
     cmdHeader.replaceChildren();
     const cmdText = job.label ? `${job.label} (${job.command})` : job.command;
@@ -641,18 +650,17 @@ function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
       taskBadge.textContent = "MCP Task";
       taskBadge.title = `MCP Task: ${job.mcp_task_id}`;
       cmdHeader.appendChild(taskBadge);
-      cmdHeader.appendChild(document.createTextNode(" "));
     }
     if (job.workspace_alias) {
       const wsPill = document.createElement("span");
       wsPill.className = "audit-ws-pill";
       wsPill.textContent = `@${job.workspace_alias}`;
       cmdHeader.appendChild(wsPill);
-      cmdHeader.appendChild(document.createTextNode(" "));
     }
     const titleSpan = document.createElement("span");
     titleSpan.className = "job-cmd-title";
     titleSpan.textContent = cmdText;
+    titleSpan.title = cmdText;
     cmdHeader.appendChild(titleSpan);
   }
   if (lastLineEl) {
@@ -662,30 +670,22 @@ function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
       lastLineEl.title = preview;
       lastLineEl.classList.remove("is-empty");
     } else {
-      lastLineEl.textContent =
-        job.status === "running" ? "↳ (menunggu output...)" : "↳ (tanpa output)";
+      lastLineEl.textContent = isRunning ? "↳ (menunggu output...)" : "↳ (tanpa output)";
       lastLineEl.title = "";
       lastLineEl.classList.add("is-empty");
     }
   }
 
-  const tdStatus = tr.cells[2];
-  const badge = tdStatus.querySelector<HTMLElement>('[data-role="job-status-badge"]');
-  const idleHint = tdStatus.querySelector<HTMLElement>('[data-role="job-idle-hint"]');
+  const badge = card.querySelector<HTMLElement>('[data-role="job-status-badge"]');
+  const idleHint = card.querySelector<HTMLElement>('[data-role="job-idle-hint"]');
   if (badge) {
     badge.className = `status-dot ${
-      job.status === "running"
-        ? "status-warn"
-        : job.status === "completed"
-          ? "status-online"
-          : "status-offline"
+      isRunning ? "status-warn" : job.status === "completed" ? "status-online" : "status-offline"
     }`;
     badge.textContent = job.exit_code !== null ? `${job.status} (${job.exit_code})` : job.status;
   }
-  const idleSecs = job.idle_secs ?? 0;
-  const stallHint = job.stall_hint?.trim();
   if (idleHint) {
-    if (job.status === "running") {
+    if (isRunning) {
       idleHint.hidden = false;
       if (stallHint && idleSecs < 15) {
         idleHint.textContent = "lock/prompt!";
@@ -712,10 +712,9 @@ function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
     }
   }
 
-  const tdRuntime = tr.cells[3];
-  const runtimeText = tdRuntime.querySelector<HTMLElement>('[data-role="job-runtime-text"]');
-  const progressTrack = tdRuntime.querySelector<HTMLElement>('[data-role="job-progress-track"]');
-  const progressFill = tdRuntime.querySelector<HTMLElement>('[data-role="job-progress-fill"]');
+  const runtimeText = card.querySelector<HTMLElement>('[data-role="job-runtime-text"]');
+  const progressTrack = card.querySelector<HTMLElement>('[data-role="job-progress-track"]');
+  const progressFill = card.querySelector<HTMLElement>('[data-role="job-progress-fill"]');
   const timeoutSecs = job.timeout_secs ?? 0;
   if (runtimeText) {
     const elapsedPart =
@@ -725,20 +724,19 @@ function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
     runtimeText.textContent = `${elapsedPart} · ${job.line_count} lines`;
   }
   if (progressTrack && progressFill) {
-    const pct =
-      job.status === "running"
-        ? timeoutSecs > 0
-          ? Math.min(100, Math.max(2, Math.round((job.elapsed_secs / timeoutSecs) * 100)))
-          : 0
-        : 100;
-    progressTrack.hidden = job.status === "running" && timeoutSecs <= 0;
+    const pct = isRunning
+      ? timeoutSecs > 0
+        ? Math.min(100, Math.max(2, Math.round((job.elapsed_secs / timeoutSecs) * 100)))
+        : 0
+      : 100;
+    progressTrack.hidden = isRunning && timeoutSecs <= 0;
     progressTrack.title =
       timeoutSecs > 0
         ? `Durasi: ${job.elapsed_secs}s dari batas timeout ${timeoutSecs}s`
         : `Durasi: ${job.elapsed_secs}s`;
     progressFill.style.width = `${pct}%`;
     progressFill.className = `job-progress-fill ${
-      job.status === "running"
+      isRunning
         ? idleSecs >= 15
           ? "is-silent"
           : ""
@@ -748,76 +746,70 @@ function patchJobRow(tr: HTMLTableRowElement, job: JobSummary): void {
     }`.trim();
   }
 
-  const tdAction = tr.cells[4];
-  const logsBtn = tdAction.querySelector<HTMLButtonElement>('[data-role="btn-job-logs"]');
-  const stopBtn = tdAction.querySelector<HTMLButtonElement>('[data-role="btn-job-stop"]');
+  const logsBtn = card.querySelector<HTMLButtonElement>('[data-role="btn-job-logs"]');
+  const stopBtn = card.querySelector<HTMLButtonElement>('[data-role="btn-job-stop"]');
   if (logsBtn) {
-    logsBtn.textContent = job.status === "running" ? "Live Logs" : "Logs";
+    logsBtn.textContent = isRunning ? "Live Logs" : "Logs";
   }
   if (stopBtn) {
-    stopBtn.hidden = job.status !== "running";
+    stopBtn.hidden = !isRunning;
   }
 }
 
-function buildJobRow(
+function buildJobCard(
   job: JobSummary,
   onSnapshot: (snap: DashboardSnapshot) => void
-): HTMLTableRowElement {
-  const tr = document.createElement("tr");
-  tr.dataset.jobId = job.job_id;
+): HTMLElement {
+  const card = document.createElement("article");
+  card.className = "job-card";
+  card.dataset.jobId = job.job_id;
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `Buka logs untuk ${job.job_id}`);
 
-  const tdId = document.createElement("td");
-  tdId.className = "mono-cell";
+  const openLogs = (): void => {
+    const latest = latestJobsById.get(job.job_id) ?? job;
+    void openJobLogsModal(latest);
+  };
 
-  const tdCmd = document.createElement("td");
-  tdCmd.className = "mono-cell";
-  const cmdHeader = document.createElement("div");
-  cmdHeader.dataset.role = "job-cmd-header";
-  const lastLineEl = document.createElement("span");
-  lastLineEl.className = "job-last-line";
-  lastLineEl.dataset.role = "job-last-line";
-  tdCmd.append(cmdHeader, lastLineEl);
+  card.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
+    openLogs();
+  });
+  card.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      if ((e.target as HTMLElement | null)?.closest("button")) return;
+      e.preventDefault();
+      openLogs();
+    }
+  });
 
-  const tdStatus = document.createElement("td");
-  const statusStack = document.createElement("div");
-  statusStack.className = "job-status-stack";
+  // Row 1: Status + Workspace + Command Title (left) | Live Logs + Stop (right)
+  const topRow = document.createElement("div");
+  topRow.className = "job-card-top";
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "job-card-title-row";
+
   const badge = document.createElement("span");
   badge.dataset.role = "job-status-badge";
-  const idleHint = document.createElement("span");
-  idleHint.className = "job-idle-hint";
-  idleHint.dataset.role = "job-idle-hint";
-  statusStack.append(badge, idleHint);
-  tdStatus.appendChild(statusStack);
 
-  const tdRuntime = document.createElement("td");
-  tdRuntime.className = "mono-cell";
-  const runtimeWrap = document.createElement("div");
-  runtimeWrap.className = "job-runtime-wrap";
-  const runtimeText = document.createElement("span");
-  runtimeText.className = "job-runtime-text";
-  runtimeText.dataset.role = "job-runtime-text";
-  const progressTrack = document.createElement("div");
-  progressTrack.className = "job-progress-track";
-  progressTrack.dataset.role = "job-progress-track";
-  progressTrack.setAttribute("aria-hidden", "true");
-  const progressFill = document.createElement("div");
-  progressFill.className = "job-progress-fill";
-  progressFill.dataset.role = "job-progress-fill";
-  progressTrack.appendChild(progressFill);
-  runtimeWrap.append(runtimeText, progressTrack);
-  tdRuntime.appendChild(runtimeWrap);
+  const cmdHeader = document.createElement("div");
+  cmdHeader.className = "job-cmd-header";
+  cmdHeader.dataset.role = "job-cmd-header";
 
-  const tdAction = document.createElement("td");
+  titleRow.append(badge, cmdHeader);
+
   const actWrap = document.createElement("div");
-  actWrap.className = "btn-row";
+  actWrap.className = "job-card-actions";
 
   const logsBtn = document.createElement("button");
   logsBtn.type = "button";
   logsBtn.className = "btn btn-secondary btn-xs";
   logsBtn.dataset.role = "btn-job-logs";
-  logsBtn.addEventListener("click", () => {
-    const latest = latestJobsById.get(job.job_id) ?? job;
-    void openJobLogsModal(latest);
+  logsBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openLogs();
   });
   actWrap.appendChild(logsBtn);
 
@@ -826,7 +818,8 @@ function buildJobRow(
   stopBtn.className = "btn btn-danger btn-xs";
   stopBtn.textContent = "Stop";
   stopBtn.dataset.role = "btn-job-stop";
-  stopBtn.addEventListener("click", async () => {
+  stopBtn.addEventListener("click", async (e) => {
+    e.stopPropagation();
     try {
       await invoke("stop_background_job", { jobId: job.job_id });
       const next = await invoke<DashboardSnapshot>("get_dashboard_state");
@@ -838,10 +831,50 @@ function buildJobRow(
   });
   actWrap.appendChild(stopBtn);
 
-  tdAction.appendChild(actWrap);
-  tr.append(tdId, tdCmd, tdStatus, tdRuntime, tdAction);
-  patchJobRow(tr, job);
-  return tr;
+  topRow.append(titleRow, actWrap);
+
+  // Row 2: Full-width timeout progress bar + runtime/idle telemetry
+  const midRow = document.createElement("div");
+  midRow.className = "job-card-mid";
+
+  const progressTrack = document.createElement("div");
+  progressTrack.className = "job-progress-track";
+  progressTrack.dataset.role = "job-progress-track";
+  progressTrack.setAttribute("aria-hidden", "true");
+  const progressFill = document.createElement("div");
+  progressFill.className = "job-progress-fill";
+  progressFill.dataset.role = "job-progress-fill";
+  progressTrack.appendChild(progressFill);
+
+  const telemetryMeta = document.createElement("div");
+  telemetryMeta.className = "job-telemetry-meta";
+  const runtimeText = document.createElement("span");
+  runtimeText.className = "job-runtime-text";
+  runtimeText.dataset.role = "job-runtime-text";
+  const idleHint = document.createElement("span");
+  idleHint.className = "job-idle-hint";
+  idleHint.dataset.role = "job-idle-hint";
+  telemetryMeta.append(runtimeText, idleHint);
+
+  midRow.append(progressTrack, telemetryMeta);
+
+  // Row 3: Recessed last-line preview + secondary job ID
+  const footRow = document.createElement("div");
+  footRow.className = "job-card-foot";
+
+  const lastLineEl = document.createElement("span");
+  lastLineEl.className = "job-last-line";
+  lastLineEl.dataset.role = "job-last-line";
+
+  const idEl = document.createElement("span");
+  idEl.className = "job-id-tag";
+  idEl.dataset.role = "job-id";
+
+  footRow.append(lastLineEl, idEl);
+
+  card.append(topRow, midRow, footRow);
+  patchJobCard(card, job);
+  return card;
 }
 
 function renderBackgroundJobs(
@@ -854,32 +887,37 @@ function renderBackgroundJobs(
   }
   renderStatusbarJobs(jobs);
 
-  const tbody = $("jobs-body") as HTMLTableSectionElement;
+  const host = $("jobs-body");
   if (jobs.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 5;
-    td.className = "traffic-empty";
-    td.textContent = "Belum ada background command job yang dijalankan.";
-    tr.appendChild(td);
-    tbody.replaceChildren(tr);
+    const empty = document.createElement("div");
+    empty.className = "traffic-empty";
+    empty.textContent = "Belum ada background command job yang dijalankan.";
+    host.replaceChildren(empty);
     return;
   }
 
-  const existingRows = Array.from(tbody.rows);
+  // Pin active/running jobs to the top while preserving relative order
+  const ordered = [
+    ...jobs.filter((j) => j.status === "running"),
+    ...jobs.filter((j) => j.status !== "running"),
+  ];
+
+  const existingCards = Array.from(host.children).filter((el): el is HTMLElement =>
+    el.classList.contains("job-card")
+  );
   const sameOrder =
-    existingRows.length === jobs.length &&
-    existingRows.every((row, idx) => row.dataset.jobId === jobs[idx].job_id);
+    existingCards.length === ordered.length &&
+    existingCards.every((el, idx) => el.dataset.jobId === ordered[idx].job_id);
 
   if (sameOrder) {
-    for (let i = 0; i < jobs.length; i++) {
-      patchJobRow(existingRows[i], jobs[i]);
+    for (let i = 0; i < ordered.length; i++) {
+      patchJobCard(existingCards[i], ordered[i]);
     }
     return;
   }
 
-  const nextRows = jobs.map((job) => buildJobRow(job, onSnapshot));
-  tbody.replaceChildren(...nextRows);
+  const nextCards = ordered.map((job) => buildJobCard(job, onSnapshot));
+  host.replaceChildren(...nextCards);
 }
 
 function renderActiveLspServers(

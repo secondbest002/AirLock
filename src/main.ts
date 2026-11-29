@@ -17,6 +17,14 @@ import {
   switchTab,
   syncRailIndicator,
 } from "./dom";
+import {
+  SURFACE_THEME_META,
+  SURFACE_THEME_ORDER,
+  applyQuickMix,
+  initEffectsEngine,
+  saveSurfaceTheme,
+  syncThemeStudioUI,
+} from "./effects";
 import type {
   AgentChunkV2Payload,
   AgentRunSummary,
@@ -241,28 +249,87 @@ function buildPaletteActions(): CommandPaletteAction[] {
       run: () => toggleRail(),
     },
     {
-      id: "accent-blue",
-      label: "Accent Theme: Precision Blue",
-      hint: "Precision Studio",
-      run: () => setAccentTheme("blue"),
+      id: "open-theme-studio",
+      label: "Buka Theme & Effects Studio",
+      hint: "5 Tema · 6 Aksen · 6 Efek",
+      run: () => {
+        const pop = document.getElementById("theme-studio-popover") as HTMLElement | null;
+        if (pop && "togglePopover" in pop) {
+          (pop as HTMLElement & { togglePopover: () => void }).togglePopover();
+        }
+      },
+    },
+    ...SURFACE_THEME_ORDER.map((themeKey) => ({
+      id: `surface-theme-${themeKey}`,
+      label: `Surface Theme: ${SURFACE_THEME_META[themeKey].label}`,
+      hint: SURFACE_THEME_META[themeKey].desc,
+      run: () => saveSurfaceTheme(themeKey),
+    })),
+    {
+      id: "quick-mix-balanced",
+      label: "Quick Mix: Balanced (GPU Friendly)",
+      hint: "Obsidian + Amber",
+      run: () => applyQuickMix("balanced"),
     },
     {
-      id: "accent-mint",
-      label: "Accent Theme: Electric Mint",
-      hint: "Precision Studio",
-      run: () => setAccentTheme("mint"),
+      id: "quick-mix-max",
+      label: "Quick Mix: Full Max Effects",
+      hint: "Liquid + All 6 FX",
+      run: () => applyQuickMix("max"),
     },
     {
       id: "accent-amber",
       label: "Accent Theme: Solar Amber",
-      hint: "Precision Studio",
-      run: () => setAccentTheme("amber"),
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("amber");
+        syncThemeStudioUI();
+      },
+    },
+    {
+      id: "accent-mint",
+      label: "Accent Theme: Electric Mint",
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("mint");
+        syncThemeStudioUI();
+      },
+    },
+    {
+      id: "accent-cyan",
+      label: "Accent Theme: Telemetry Cyan",
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("cyan");
+        syncThemeStudioUI();
+      },
+    },
+    {
+      id: "accent-rose",
+      label: "Accent Theme: Crimson Rose",
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("rose");
+        syncThemeStudioUI();
+      },
+    },
+    {
+      id: "accent-blue",
+      label: "Accent Theme: Precision Blue",
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("blue");
+        syncThemeStudioUI();
+      },
     },
     {
       id: "accent-mono",
       label: "Accent Theme: Carbon Monochrome",
-      hint: "Precision Studio",
-      run: () => setAccentTheme("mono"),
+      hint: "Theme Studio",
+      run: () => {
+        setAccentTheme("mono");
+        syncThemeStudioUI();
+      },
     },
     {
       id: "toggle-server",
@@ -591,6 +658,7 @@ function initFramelessWindowControls(): void {
 
 async function init(): Promise<void> {
   initAccentTheme();
+  initEffectsEngine();
   initFramelessWindowControls();
 
   try {
@@ -604,8 +672,12 @@ async function init(): Promise<void> {
 
   $("btn-toggle-rail").addEventListener("click", toggleRail);
 
-  $("btn-toggle-accent").addEventListener("click", () => {
-    setAccentTheme(nextAccentTheme(document.documentElement.dataset.accent));
+  $("btn-toggle-accent").addEventListener("click", (e) => {
+    if (e.shiftKey) {
+      e.preventDefault();
+      setAccentTheme(nextAccentTheme(document.documentElement.dataset.accent));
+      syncThemeStudioUI();
+    }
   });
 
   $("statusbar-jobs-pill").addEventListener("click", () => {

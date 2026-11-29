@@ -539,7 +539,7 @@ function renderChat(): void {
 
   for (const msg of chatHistory) {
     const card = document.createElement("div");
-    card.className = `msg-card ${msg.role === "user" ? "msg-user" : ""}`;
+    card.className = `msg-card fx-card ${msg.role === "user" ? "msg-user" : ""}`;
 
     const hdr = document.createElement("div");
     hdr.className = "msg-header";
@@ -913,7 +913,7 @@ function createStreamingCard(): void {
   if (emptyEl) emptyEl.remove();
 
   const card = document.createElement("div");
-  card.className = "msg-card msg-streaming";
+  card.className = "msg-card fx-card msg-streaming";
 
   const hdr = document.createElement("div");
   hdr.className = "msg-header";
@@ -1425,6 +1425,7 @@ export async function initAgentView(
     const discardBtn = $("btn-discard-checkpoint") as HTMLButtonElement;
     isTurnActive = true;
     document.getElementById("app-shell")?.setAttribute("data-agent-streaming", "true");
+    document.getElementById("composer-shell")?.classList.add("streaming");
     sendBtn.disabled = true;
     resumeBtn.disabled = true;
     discardBtn.disabled = true;
@@ -1491,6 +1492,7 @@ export async function initAgentView(
       lastStepStatus = "Error";
     } finally {
       document.getElementById("app-shell")?.removeAttribute("data-agent-streaming");
+      document.getElementById("composer-shell")?.classList.remove("streaming");
       if (turnTimerId !== null) {
         window.clearInterval(turnTimerId);
         turnTimerId = null;
