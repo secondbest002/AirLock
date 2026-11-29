@@ -1,0 +1,164 @@
+#![allow(unused_imports)]
+use crate::config::{AppConfig, DownstreamMcpConfig};
+use crate::local_agent::{
+    fetch_gemini_models as agent_fetch_models, resume_agent_turn_for_session,
+    run_agent_turn_with_options, AgentTurnResponse, GeminiModelInfo,
+};
+use crate::mcp_server::DiagnosticReport;
+use crate::providers::AgentAttachment;
+use crate::state::{AppState, DashboardSnapshot, OAuthDecision, ToolApprovalDecision};
+use crate::workspace::{
+    default_alias_for_path, ensure_unique_alias, normalize_clean_path, paths_equal,
+    resolve_workspace, valid_guardrail_value, WorkspaceProfile,
+};
+use crate::{
+    artifacts, chat_store, handoff, hooks, jobs, local_agent, mcp_server, oauth, plugins,
+    providers, secrets, skills, tools, tunnel, updater,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State};
+
+#[tauri::command]
+pub async fn list_skills(state: State<'_, Arc<AppState>>) -> Result<Vec<skills::SkillSummary>, String> {
+    let entries = state.refresh_skills().await;
+    Ok(entries.into_iter().map(|s| s.summary).collect())
+}
+
+#[tauri::command]
+pub async fn get_skill_detail(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<skills::SkillDetail, String> {
+    let trimmed = name.trim();
+    let entries = state.refresh_skills().await;
+    let entry = entries
+        .into_iter()
+        .find(|s| s.summary.name.eq_ignore_ascii_case(trimmed))
+        .ok_or_else(|| format!("Skill '{trimmed}' tidak ditemukan."))?;
+    Ok(skills::SkillDetail {
+        summary: entry.summary,
+        body_md: entry.body_md,
+        raw_md: entry.raw_md,
+    })
+}
+
+#[tauri::command]
+pub async fn toggle_skill_enabled(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    enabled: bool,
+) -> Result<DashboardSnapshot, String> {
+    let norm = name.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err("Nama skill tidak boleh kosong.".to_string());
+    }
+    {
+        let mut cfg = state.config.write().await;
+        cfg.disabled_skills
+            .retain(|existing| !existing.eq_ignore_ascii_case(&norm));
+        if !enabled {
+            cfg.disabled_skills.push(norm);
+        }
+    }
+    state.save_config_state().await;
+    let _ = state.refresh_skills().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn create_global_skill(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    description: String,
+    body_md: String,
+) -> Result<DashboardSnapshot, String> {
+    let global_dir = state
+        .global_skills_dir()
+        .ok_or_else(|| "Direktori global skills tidak tersedia.".to_string())?;
+    skills::create_global_skill_file(&global_dir, &name, &description, &body_md)?;
+    let _ = state.refresh_skills().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn rescan_skills(state: State<'_, Arc<AppState>>) -> Result<DashboardSnapshot, String> {
+    let _ = state.refresh_skills().await;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn inspect_plugin_source(
+    state: State<'_, Arc<AppState>>,
+    source_type: String,
+    location: String,
+    subdir: Option<String>,
+) -> Result<plugins::PluginInstallPreview, String> {
+    plugins::inspect_plugin_source(&state, &source_type, &location, subdir.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn cancel_plugin_staging(
+    state: State<'_, Arc<AppState>>,
+    staging_id: String,
+) -> Result<(), String> {
+    plugins::cancel_staging(&state, &staging_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn confirm_install_plugin(
+    state: State<'_, Arc<AppState>>,
+    staging_id: String,
+    enable_immediately: bool,
+    secrets: HashMap<String, String>,
+) -> Result<DashboardSnapshot, String> {
+    plugins::confirm_install_plugin(&state, &staging_id, enable_immediately, secrets).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn toggle_plugin(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    enabled: bool,
+) -> Result<DashboardSnapshot, String> {
+    plugins::toggle_plugin(&state, &plugin_id, enabled).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn update_plugin_secrets(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    secrets: HashMap<String, String>,
+) -> Result<DashboardSnapshot, String> {
+    plugins::update_plugin_secrets(&state, &plugin_id, secrets).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn uninstall_plugin(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+) -> Result<DashboardSnapshot, String> {
+    plugins::uninstall_plugin(&state, &plugin_id).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
