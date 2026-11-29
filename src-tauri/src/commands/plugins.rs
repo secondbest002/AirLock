@@ -12,14 +12,15 @@ use crate::workspace::{
     resolve_workspace, valid_guardrail_value, WorkspaceProfile,
 };
 use crate::{
-    artifacts, chat_store, handoff, hooks, jobs, local_agent, mcp_server, oauth, plugins,
-    providers, secrets, skills, tools, tunnel, updater,
+    agent_manager, artifacts, chat_store, checkpoints, handoff, hooks, jobs, local_agent,
+    mcp_hub, mcp_server, oauth, plugins, providers, secrets, skills, tools, tunnel, updater,
 };
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 
 #[tauri::command]
