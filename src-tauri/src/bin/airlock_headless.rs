@@ -146,6 +146,10 @@ async fn main() {
         AppConfig::default_path(),
     ));
 
+    // Headless mode has no desktop GUI to display OAuth consent popups;
+    // access is already gated by the secret /mcp/<token> endpoint.
+    state.require_oauth_consent.store(false, Ordering::SeqCst);
+
     // Apply CLI/env overrides cleanly
     if let Some(port) = cli.port {
         state.server_port.store(port, Ordering::SeqCst);
