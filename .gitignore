@@ -34,3 +34,7 @@ Thumbs.db
 
 # Design mockups / local assets
 .stitch/
+
+# Python
+__pycache__/
+*.py[cod]
