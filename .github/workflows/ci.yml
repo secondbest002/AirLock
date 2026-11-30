@@ -65,3 +65,19 @@ jobs:
       - name: Cargo clippy (advisory)
         continue-on-error: true
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+  plugin-agent-reach:
+    name: Agent Reach Plugin (Python Unit Tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Agent Reach MCP wrapper tests
+        run: python plugins/agent-reach/server/test_agent_reach_mcp.py -v

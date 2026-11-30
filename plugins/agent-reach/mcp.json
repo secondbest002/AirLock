@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "agent_reach": {
+      "transport": "stdio",
+      "command": "python",
+      "args": [
+        "${PLUGIN_DIR}/server/agent_reach_mcp.py"
+      ],
+      "lazy": true,
+      "idle_timeout_secs": 300,
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "GROQ_API_KEY": "${SECRET:GROQ_API_KEY}",
+        "HTTPS_PROXY": "${SECRET:HTTPS_PROXY}"
+      }
+    }
+  }
+}

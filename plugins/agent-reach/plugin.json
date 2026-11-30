@@ -1,0 +1,17 @@
+{
+  "name": "agent-reach",
+  "version": "0.1.0",
+  "description": "Read-only internet research plugin for Airlock wrapping Agent Reach CLI (YouTube, Web, Reddit, Bilibili, GitHub) via a lazy stdio MCP server and focused SKILL.md.",
+  "author": "Airlock (wrapping Panniantong/Agent-Reach, MIT)",
+  "homepage": "https://github.com/Panniantong/Agent-Reach",
+  "tags": [
+    "agent-reach",
+    "youtube",
+    "web",
+    "reddit",
+    "bilibili",
+    "github",
+    "mcp",
+    "research"
+  ]
+}

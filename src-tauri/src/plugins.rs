@@ -119,6 +119,10 @@ pub struct PluginMcpServerDef {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub lazy: bool,
+    #[serde(default)]
+    pub idle_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -329,6 +333,19 @@ pub fn interpolate_secret_str(raw: &str, secret_map: &HashMap<String, String>) -
     .to_string()
 }
 
+pub fn interpolate_plugin_vars(
+    raw: &str,
+    plugin_dir: &Path,
+    secret_map: &HashMap<String, String>,
+) -> String {
+    let root = clean_path_string(plugin_dir);
+    let root_trimmed = root.trim_end_matches(['/', '\\']);
+    let with_dir = raw
+        .replace("${PLUGIN_DIR}", root_trimmed)
+        .replace("${CLAUDE_PLUGIN_ROOT}", root_trimmed);
+    interpolate_secret_str(&with_dir, secret_map)
+}
+
 fn load_plugin_mcp_file(dir: &Path) -> Result<Option<PluginMcpFile>, String> {
     if let Some(mcp_path) = find_first_existing_rel(dir, PLUGIN_MCP_CANDIDATES) {
         let label = mcp_path
@@ -446,9 +463,13 @@ pub fn materialize_plugin_mcp_configs(
         let url_interp = def
             .url
             .as_deref()
-            .map(|u| interpolate_secret_str(u.trim(), secrets))
+            .map(|u| interpolate_plugin_vars(u.trim(), &dir, secrets))
             .unwrap_or_default();
-        let command_str = def.command.as_deref().unwrap_or("").trim().to_string();
+        let command_str = def
+            .command
+            .as_deref()
+            .map(|c| interpolate_plugin_vars(c.trim(), &dir, secrets))
+            .unwrap_or_default();
         let transport = match def.transport.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
             Some(t) if t == "http" || t == "streamable-http" || t == "sse" => "http".to_string(),
             Some(t) if t == "stdio" => "stdio".to_string(),
@@ -475,13 +496,13 @@ pub fn materialize_plugin_mcp_configs(
 
         let mut env = HashMap::with_capacity(def.env.len());
         for (k, v) in def.env {
-            env.insert(k, interpolate_secret_str(&v, secrets));
+            env.insert(k, interpolate_plugin_vars(&v, &dir, secrets));
         }
 
         let mut headers = HashMap::new();
         let mut bearer_token = String::new();
         for (k, v) in def.headers {
-            let interp = interpolate_secret_str(&v, secrets);
+            let interp = interpolate_plugin_vars(&v, &dir, secrets);
             if k.trim().eq_ignore_ascii_case("authorization") {
                 if let Some(tok) = interp
                     .trim()
@@ -498,7 +519,7 @@ pub fn materialize_plugin_mcp_configs(
         let args = def
             .args
             .into_iter()
-            .map(|a| interpolate_secret_str(&a, secrets))
+            .map(|a| interpolate_plugin_vars(&a, &dir, secrets))
             .collect();
 
         out.push(DownstreamMcpConfig {
@@ -516,8 +537,8 @@ pub fn materialize_plugin_mcp_configs(
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
-            idle_timeout_secs: 0,
-            lazy: false,
+            idle_timeout_secs: def.idle_timeout_secs,
+            lazy: def.lazy,
         });
     }
 
@@ -1470,6 +1491,76 @@ mod tests {
             "http://127.0.0.1:59997/mcp"
         );
         cancel_staging(&state, &claude_preview.staging_id).await;
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_plugin_dir_vars_and_lazy_idle_timeout_materialization() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_plugin_vars_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "agent_reach": {
+                  "transport": "stdio",
+                  "command": "python",
+                  "args": ["${PLUGIN_DIR}/server/agent_reach_mcp.py"],
+                  "lazy": true,
+                  "idle_timeout_secs": 300,
+                  "env": {
+                    "ROOT_COPY": "${CLAUDE_PLUGIN_ROOT}",
+                    "GROQ_API_KEY": "${SECRET:GROQ_API_KEY}"
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let record = InstalledPluginRecord {
+            id: "plg_agent_reach_test".to_string(),
+            name: "agent-reach".to_string(),
+            version: "0.1.0".to_string(),
+            description: "test".to_string(),
+            source: "local".to_string(),
+            install_dir: clean_path_string(&base),
+            enabled: true,
+            trusted: true,
+            manifest_sha256: "abc".to_string(),
+            mcp_server_ids: vec!["plg_agent_reach_test::agent_reach".to_string()],
+            required_secrets: vec!["GROQ_API_KEY".to_string()],
+            installed_at: "2026-11-30 00:00:00".to_string(),
+        };
+
+        let mut secrets = HashMap::new();
+        secrets.insert("GROQ_API_KEY".to_string(), "gsk_test_123".to_string());
+        let mut used_ns = HashSet::new();
+        let configs = materialize_plugin_mcp_configs(&record, Some(&secrets), &mut used_ns);
+
+        assert_eq!(configs.len(), 1);
+        let cfg = &configs[0];
+        assert!(cfg.lazy);
+        assert_eq!(cfg.idle_timeout_secs, 300);
+        let expected_dir = clean_path_string(&base);
+        let expected_trimmed = expected_dir.trim_end_matches(['/', '\\']);
+        assert_eq!(
+            cfg.args,
+            vec![format!("{expected_trimmed}/server/agent_reach_mcp.py")]
+        );
+        assert_eq!(
+            cfg.env.get("ROOT_COPY").map(String::as_str),
+            Some(expected_trimmed)
+        );
+        assert_eq!(
+            cfg.env.get("GROQ_API_KEY").map(String::as_str),
+            Some("gsk_test_123")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
