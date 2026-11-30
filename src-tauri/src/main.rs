@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use tauri_mcp_hub::{
-    acp_server, commands, config::AppConfig, mcp_server, oauth, process_util, snapshots,
-    state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
+    acp_server, commands, config::AppConfig, jobs, mcp_server, oauth, plugins, process_util,
+    snapshots, state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
