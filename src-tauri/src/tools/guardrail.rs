@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use crate::tauri_compat::{Emitter, Manager};
 use tokio::sync::oneshot;
 
 pub async fn resolve_tool_approval(

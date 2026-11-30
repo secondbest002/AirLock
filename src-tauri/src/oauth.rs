@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use crate::tauri_compat::{Emitter, Manager};
 use tokio::sync::oneshot;
 
 fn build_protected_resource_url(base: &str, suffix: Option<&str>, raw_query: Option<&str>) -> String {

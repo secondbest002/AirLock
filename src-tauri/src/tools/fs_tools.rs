@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::Emitter;
+use crate::tauri_compat::Emitter;
 use tokio::task::JoinSet;
 
 #[derive(Debug, Deserialize)]

@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use crate::tauri_compat::{AppHandle, Emitter};
 use tokio::sync::{watch, RwLock, Semaphore};
 use tokio::task::JoinSet;
 
@@ -193,7 +193,7 @@ async fn latest_tokens_saved(state: &AppState, tool_name: &str) -> usize {
 }
 
 pub fn emit_stream_thought(
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     run_ctx: &RunContext,
     delta: &str,
 ) {
@@ -224,7 +224,7 @@ pub fn emit_stream_thought(
 }
 
 pub fn emit_stream_chunk(
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     run_ctx: &RunContext,
     delta: &str,
 ) {
@@ -255,7 +255,7 @@ pub fn emit_stream_chunk(
 }
 
 pub async fn emit_stream_step(
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     state: &AppState,
     run_ctx: &RunContext,
     step: usize,
@@ -337,7 +337,7 @@ pub async fn execute_tool_calls_hybrid(
     cancel_rx: &mut watch::Receiver<bool>,
     turn_start: Instant,
     turn_budget_secs: u64,
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     run_ctx: Option<&RunContext>,
 ) -> Result<Vec<ExecutedToolCall>, WatchdogInterrupt> {
     if calls.is_empty() {

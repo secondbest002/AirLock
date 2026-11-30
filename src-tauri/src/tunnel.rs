@@ -1,6 +1,6 @@
 use crate::process_util::kill_pid_tree;
 use crate::state::AppState;
-use tauri::Emitter;
+use crate::tauri_compat::Emitter;
 use regex::Regex;
 use serde_json::Value;
 use std::path::PathBuf;

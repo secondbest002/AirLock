@@ -81,3 +81,31 @@ jobs:
 
       - name: Run Agent Reach MCP wrapper tests
         run: python plugins/agent-reach/server/test_agent_reach_mcp.py -v
+
+  headless-linux:
+    name: Airlock Headless (Linux x86_64 Build & Artifact)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Build airlock-headless (no GUI dependencies)
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast --bin airlock-headless
+
+      - name: Smoke test --help
+        run: ./src-tauri/target/release/airlock-headless --help
+
+      - name: Upload Linux headless binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: airlock-headless-linux-x86_64
+          path: src-tauri/target/release/airlock-headless

@@ -5,14 +5,27 @@ description = "Airlock — Token-Efficient Desktop MCP Bridge, Aggregator & Loca
 authors = ["SmartMCP"]
 edition = "2021"
 
+[lib]
+name = "tauri_mcp_hub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tauri-mcp-hub"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "airlock-headless"
+path = "src/bin/airlock_headless.rs"
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-clipboard-manager = "2"
-tauri-plugin-single-instance = "2"
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-clipboard-manager = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 argon2 = "0.5"
 aes-gcm = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -39,7 +52,14 @@ tree-sitter-python = { version = "0.25", optional = true }
 tree-sitter-go = { version = "0.25", optional = true }
 
 [features]
-default = ["semantic-ast"]
+default = ["desktop", "semantic-ast"]
+desktop = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-single-instance",
+]
 semantic-ast = [
     "dep:tree-sitter",
     "dep:tree-sitter-rust",

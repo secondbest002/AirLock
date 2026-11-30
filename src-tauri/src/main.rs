@@ -1,42 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod acp_server;
-mod agent_manager;
-mod artifacts;
-mod chat_store;
-mod checkpoints;
-mod commands;
-mod config;
-mod handoff;
-mod hooks;
-mod jobs;
-mod local_agent;
-mod lsp_bridge;
-mod mcp_hub;
-mod mcp_resources;
-mod mcp_server;
-mod mcp_tasks;
-mod oauth;
-mod plugins;
-mod process_util;
-mod providers;
-mod secrets;
-mod security;
-mod semantic;
-mod skills;
-mod snapshots;
-mod state;
-mod stdio_bridge;
-mod tools;
-mod tools_extra;
-mod tunnel;
-mod updater;
-mod webmcp_benchmark;
-mod webmcp_harness;
-mod workspace;
-
-use crate::config::AppConfig;
-use crate::state::AppState;
+use tauri_mcp_hub::{
+    acp_server, commands, config::AppConfig, mcp_server, oauth, process_util, snapshots,
+    state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
+};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

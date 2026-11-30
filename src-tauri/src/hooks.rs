@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::Emitter;
+use crate::tauri_compat::Emitter;
 
 const MAX_WORKFLOW_BYTES: u64 = 64 * 1024;
 const MAX_HOOKS_JSON_BYTES: u64 = 64 * 1024;

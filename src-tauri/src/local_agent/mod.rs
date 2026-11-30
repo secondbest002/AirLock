@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use crate::tauri_compat::{AppHandle, Emitter};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize)]
@@ -320,7 +320,7 @@ pub async fn fetch_gemini_models(
 fn process_sse_raw_line(
     step_acc: &mut StreamStepAccumulator,
     raw_line: &[u8],
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     run_ctx: &RunContext,
 ) {
     let line_str = String::from_utf8_lossy(raw_line);
@@ -366,7 +366,7 @@ pub fn filter_subagent_read_only_tools(tools: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-pub async fn emit_runs_updated(app_handle: &Option<tauri::AppHandle>, state: &AppState) {
+pub async fn emit_runs_updated(app_handle: &Option<AppHandle>, state: &AppState) {
     if let Some(app) = app_handle {
         let runs = state.agent_manager.list_runs().await;
         let _ = app.emit("agent-runs-updated", &runs);
@@ -988,7 +988,7 @@ async fn run_gemini_turn(
     attachments: Vec<AgentAttachment>,
     system_prompt: String,
     tools: Vec<Value>,
-    app_handle: Option<tauri::AppHandle>,
+    app_handle: Option<AppHandle>,
     mut cancel_rx: watch::Receiver<bool>,
     is_resume: bool,
     run_ctx: RunContext,

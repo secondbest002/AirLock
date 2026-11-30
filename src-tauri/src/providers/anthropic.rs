@@ -7,6 +7,7 @@ use super::common::{
 use crate::agent_manager::RunContext;
 use crate::local_agent::{GeminiModelInfo, TokenUsage, ToolStepTrace};
 use crate::state::AppState;
+use crate::tauri_compat::AppHandle;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -186,7 +187,7 @@ pub fn process_anthropic_sse_data_line(
 fn process_anthropic_sse_raw_line(
     acc: &mut AnthropicSseAccumulator,
     raw_line: &[u8],
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     run_ctx: &RunContext,
 ) {
     let line_str = String::from_utf8_lossy(raw_line);
@@ -236,7 +237,7 @@ pub async fn run_anthropic_turn(
     attachments: Vec<AgentAttachment>,
     system_prompt: String,
     tools: Vec<Value>,
-    app_handle: Option<tauri::AppHandle>,
+    app_handle: Option<AppHandle>,
     mut cancel_rx: watch::Receiver<bool>,
     is_resume: bool,
     run_ctx: RunContext,

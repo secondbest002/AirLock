@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use crate::tauri_compat::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{oneshot, watch, RwLock};
 
@@ -255,7 +255,7 @@ async fn append_job_log_line(
 }
 
 fn spawn_job_tick_emitter(
-    app_handle: &Option<tauri::AppHandle>,
+    app_handle: &Option<AppHandle>,
     jobs_map: Arc<RwLock<HashMap<String, ManagedJob>>>,
     job_id: String,
     mut done_tick: watch::Receiver<bool>,
