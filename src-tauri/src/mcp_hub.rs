@@ -1331,7 +1331,10 @@ rl.on("line", (line) => {
         });
 
         let mut captured_req: Option<PendingElicitation> = None;
-        for _ in 0..100 {
+        for _ in 0..400 {
+            if call_handle.is_finished() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
             let snap = state.snapshot().await;
             if let Some(first) = snap.pending_elicitations.first().cloned() {
