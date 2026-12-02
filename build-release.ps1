@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Bundle,
     [switch]$Portable
 )
@@ -44,7 +44,7 @@ npm run build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Set-Location "$PSScriptRoot\src-tauri"
-cargo build --release --features custom-protocol
+cargo build --release --features custom-protocol --bin tauri-mcp-hub
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $releaseDir = "$PSScriptRoot\src-tauri\target\release"
