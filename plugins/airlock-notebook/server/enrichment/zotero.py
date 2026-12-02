@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
 
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b", re.IGNORECASE)
@@ -39,6 +39,10 @@ def _normalize_doi(raw: str | None) -> str | None:
 
 def _normalize_path(raw: str) -> str:
     return raw.strip().replace("\\", "/").lower()
+
+
+def _posix_path(raw: str) -> PurePosixPath:
+    return PurePosixPath(raw.strip().replace("\\", "/"))
 
 
 def _normalize_text(raw: str | None) -> str:
@@ -746,12 +750,12 @@ def _load_documents_for_linking(conn: sqlite3.Connection) -> list[dict[str, Any]
         rec = dict(zip([p.split(" AS ")[-1] for p in select_parts], row))
         doc_path = str(rec.get("doc_path") or "")
         doc_title = str(rec.get("doc_title") or "")
-        stem = Path(doc_path).stem if doc_path else Path(doc_title).stem
+        stem = _posix_path(doc_path).stem if doc_path else _posix_path(doc_title).stem
         docs.append(
             {
                 "id": int(rec["id"]),
                 "file_path": doc_path,
-                "filename": Path(doc_path).name if doc_path else doc_title,
+                "filename": _posix_path(doc_path).name if doc_path else doc_title,
                 "stem": stem,
                 "title": doc_title or stem,
             }
@@ -881,7 +885,7 @@ def link_documents_to_bibliography(conn: sqlite3.Connection) -> list[dict[str, A
         for ap in attach_paths:
             norm_ap = _normalize_path(ap)
             path_index[norm_ap] = bib_id
-            stem_norm = _normalize_text(Path(ap).stem)
+            stem_norm = _normalize_text(_posix_path(ap).stem)
             if stem_norm:
                 filename_index[stem_norm] = bib_id
 
