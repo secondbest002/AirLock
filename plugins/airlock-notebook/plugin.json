@@ -1,0 +1,16 @@
+{
+  "name": "airlock-notebook",
+  "version": "0.1.0",
+  "description": "Local research notebook MCP server for indexing, searching, outlining, reading, and rendering PDF, DOCX, Markdown, and CSV documents inside Airlock workspaces.",
+  "author": "Airlock",
+  "tags": [
+    "notebook",
+    "pdf",
+    "docx",
+    "research",
+    "fts5",
+    "zotero",
+    "mcp",
+    "rag"
+  ]
+}

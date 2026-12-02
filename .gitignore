@@ -38,6 +38,8 @@ Thumbs.db
 # Python
 __pycache__/
 *.py[cod]
+.venv/
+.pytest_cache/
 
 # Airlock local state
 .airlock/

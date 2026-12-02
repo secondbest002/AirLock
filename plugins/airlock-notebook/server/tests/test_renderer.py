@@ -1,0 +1,107 @@
+"""Tests for bounded-DPI PDF page & crop renderer and 250 MB LRU cache eviction."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import fitz
+import pytest
+
+SERVER_DIR = Path(__file__).resolve().parents[1]
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from renderer import MAX_DIM_PX, MAX_DPI, RenderError, evict_lru_cache, render_pdf_page
+
+
+def _make_pdf(path: Path, *, width: float = 595, height: float = 842) -> None:
+    doc = fitz.open()
+    page = doc.new_page(width=width, height=height)
+    page.insert_text((72, 100), "Rendered PDF Test Page 1")
+    doc.save(str(path))
+    doc.close()
+
+
+def test_render_page_clamps_dpi_and_caches(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    pdf = ws / "paper.pdf"
+    _make_pdf(pdf)
+
+    res1 = render_pdf_page(
+        pdf,
+        1,
+        workspace_root=ws,
+        sha256="abcdef1234567890",
+        dpi=300,  # should clamp to <= 150
+    )
+    assert res1["cached"] is False
+    assert res1["dpi"] <= MAX_DPI
+    assert max(res1["width"], res1["height"]) <= MAX_DIM_PX
+    assert Path(res1["abs_path"]).is_file()
+    assert res1["image_path"].startswith(".airlock/cache/pages/abcdef123456_p1.")
+
+    # Second call hits cache
+    res2 = render_pdf_page(
+        pdf,
+        1,
+        workspace_root=ws,
+        sha256="abcdef1234567890",
+        dpi=150,
+    )
+    assert res2["cached"] is True
+    assert res2["abs_path"] == res1["abs_path"]
+
+
+def test_render_large_page_clamps_max_dim_px(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    pdf = ws / "poster.pdf"
+    # 2000pt x 1500pt at 150 DPI would be > 4000px without clamping
+    _make_pdf(pdf, width=2000, height=1500)
+
+    res = render_pdf_page(pdf, 1, workspace_root=ws, sha256="112233445566", dpi=150)
+    assert max(res["width"], res["height"]) <= MAX_DIM_PX
+
+
+def test_render_crop_norm_and_validation(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    pdf = ws / "paper.pdf"
+    _make_pdf(pdf)
+
+    res = render_pdf_page(
+        pdf,
+        1,
+        workspace_root=ws,
+        sha256="deadbeefcafe",
+        crop_norm=[0.1, 0.1, 0.5, 0.5],
+    )
+    assert "_crop_" in res["image_path"]
+    assert res["width"] > 0 and res["height"] > 0
+
+    with pytest.raises(RenderError):
+        render_pdf_page(pdf, 1, workspace_root=ws, crop_norm=[0.8, 0.1, 0.2, 0.5])
+
+    with pytest.raises(RenderError):
+        render_pdf_page(pdf, 99, workspace_root=ws)
+
+
+def test_lru_cache_eviction(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "pages"
+    cache_dir.mkdir(parents=True)
+
+    f1 = cache_dir / "old.webp"
+    f2 = cache_dir / "mid.webp"
+    f3 = cache_dir / "new.webp"
+    for idx, f in enumerate((f1, f2, f3), start=1):
+        f.write_bytes(b"x" * 1000)
+        os.utime(f, (1000 * idx, 1000 * idx))
+
+    evicted = evict_lru_cache(cache_dir, max_bytes=2000)
+    assert evicted == 1
+    assert not f1.exists()
+    assert f2.exists()
+    assert f3.exists()

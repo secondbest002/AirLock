@@ -82,6 +82,25 @@ jobs:
       - name: Run Agent Reach MCP wrapper tests
         run: python plugins/agent-reach/server/test_agent_reach_mcp.py -v
 
+  plugin-airlock-notebook:
+    name: Airlock Notebook Plugin (Python Unit Tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Run Airlock Notebook unit tests
+        run: uv run --frozen --directory plugins/airlock-notebook pytest -v
+
   headless-linux:
     name: Airlock Headless (Linux x86_64 Build & Artifact)
     runs-on: ubuntu-latest

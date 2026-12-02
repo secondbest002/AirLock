@@ -836,7 +836,18 @@ fn copy_plugin_tree_recursive(
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if name == ".git" || name == "node_modules" || name == ".airlock-meta.json" {
+        if matches!(
+            name,
+            ".git"
+                | "node_modules"
+                | ".airlock-meta.json"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+        ) {
             continue;
         }
         let Ok(sym_meta) = fs::symlink_metadata(&path) else {
@@ -1561,6 +1572,44 @@ mod tests {
             cfg.env.get("GROQ_API_KEY").map(String::as_str),
             Some("gsk_test_123")
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_copy_plugin_tree_skips_python_venv_and_caches() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_plugin_copy_skip_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        fs::create_dir_all(src.join("server/__pycache__")).unwrap();
+        fs::create_dir_all(src.join(".venv/Lib")).unwrap();
+        fs::create_dir_all(src.join("venv/bin")).unwrap();
+        fs::create_dir_all(src.join(".pytest_cache")).unwrap();
+        fs::create_dir_all(src.join("node_modules/pkg")).unwrap();
+        fs::write(src.join("server/ok.py"), "print('ok')\n").unwrap();
+        fs::write(src.join("server/__pycache__/ok.cpython-312.pyc"), "bin").unwrap();
+        fs::write(src.join(".venv/Lib/site.py"), "venv").unwrap();
+        fs::write(src.join("venv/bin/python"), "venv").unwrap();
+        fs::write(src.join(".pytest_cache/README.md"), "cache").unwrap();
+        fs::write(src.join("node_modules/pkg/index.js"), "js").unwrap();
+
+        let canon_src = fs::canonicalize(&src).unwrap();
+        let mut file_count = 0usize;
+        let mut total_bytes = 0u64;
+        copy_plugin_tree_recursive(&canon_src, &canon_src, &dst, &mut file_count, &mut total_bytes)
+            .unwrap();
+
+        assert_eq!(file_count, 1);
+        assert!(dst.join("server/ok.py").is_file());
+        assert!(!dst.join(".venv").exists());
+        assert!(!dst.join("venv").exists());
+        assert!(!dst.join("server/__pycache__").exists());
+        assert!(!dst.join(".pytest_cache").exists());
+        assert!(!dst.join("node_modules").exists());
 
         let _ = fs::remove_dir_all(&base);
     }
