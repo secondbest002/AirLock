@@ -1874,3 +1874,133 @@ async fn test_webmcp_output_guard_applies_task_mode_floor() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_to_mcp_content_json_and_webmcp_image_guard() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_webmcp_image_guard_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let png_bytes = vec![
+        0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB, 0xCC, 0xDD,
+    ];
+    let png_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes);
+
+    let sample_out = ToolOutput::multimodal(
+        "Screenshot captured",
+        vec![
+            ToolContentBlock::Image {
+                data: png_b64.clone(),
+                mime_type: "image/png".to_string(),
+                cached_path: Some("internal_ignored".to_string()),
+                byte_len: png_bytes.len(),
+            },
+            ToolContentBlock::ResourceLink {
+                uri: "file:///tmp/report.html".to_string(),
+                name: "report.html".to_string(),
+                description: Some("HTML report".to_string()),
+                mime_type: Some("text/html".to_string()),
+            },
+        ],
+        false,
+    );
+
+    // 1. to_mcp_content_json serializes text + image + resource_link and omits internal fields
+    let content_json = sample_out.to_mcp_content_json();
+    assert_eq!(content_json.len(), 3);
+    assert_eq!(content_json[0]["type"], "text");
+    assert_eq!(content_json[1]["type"], "image");
+    assert_eq!(content_json[1]["mimeType"], "image/png");
+    assert_eq!(content_json[1]["data"], png_b64);
+    assert!(content_json[1].get("cached_path").is_none());
+    assert!(content_json[1].get("byte_len").is_none());
+    assert_eq!(content_json[2]["type"], "resource_link");
+    assert_eq!(content_json[2]["uri"], "file:///tmp/report.html");
+
+    // 2. Non-WebMCP source passes Image & ResourceLink through untouched
+    let stdio_out = apply_webmcp_output_guard(
+        &state,
+        "StdioMCP",
+        "browser__screenshot",
+        crate::config::WebMcpExecutionMode::Chat,
+        sample_out.clone(),
+    )
+    .await;
+    assert_eq!(stdio_out.extra_content.len(), 2);
+
+    // 3. WebMCP with webmcp_allow_image_content=false strips Image, caches to .airlock/cache/,
+    // keeps ResourceLink, appends delegate_local_agent hint, and credits saved tokens
+    let fresh_out = ToolOutput::multimodal(
+        "Screenshot captured",
+        vec![
+            ToolContentBlock::Image {
+                data: png_b64.clone(),
+                mime_type: "image/png".to_string(),
+                cached_path: None,
+                byte_len: png_bytes.len(),
+            },
+            ToolContentBlock::ResourceLink {
+                uri: "file:///tmp/report.html".to_string(),
+                name: "report.html".to_string(),
+                description: None,
+                mime_type: None,
+            },
+        ],
+        false,
+    );
+    let guarded = apply_webmcp_output_guard(
+        &state,
+        "WebMCP",
+        "browser__screenshot",
+        crate::config::WebMcpExecutionMode::Chat,
+        fresh_out,
+    )
+    .await;
+    assert_eq!(guarded.extra_content.len(), 1);
+    assert!(matches!(
+        guarded.extra_content[0],
+        ToolContentBlock::ResourceLink { .. }
+    ));
+    assert!(guarded.text.contains("delegate_local_agent"));
+    assert!(guarded.text.contains(".airlock/cache/img_"));
+    assert!(state.metrics.read().await.tokens_saved_total > 0);
+
+    let cache_dir = temp_dir.join(".airlock").join("cache");
+    let cached_files: Vec<_> = fs::read_dir(&cache_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(cached_files.len(), 1);
+    assert_eq!(fs::read(cached_files[0].path()).unwrap(), png_bytes);
+
+    // 4. WebMCP with webmcp_allow_image_content=true preserves base64 Image even when text is compressed
+    state.config.write().await.webmcp_allow_image_content = true;
+    let long_text = "line\n".repeat(2500);
+    let allow_img_out = ToolOutput::multimodal(
+        long_text,
+        vec![ToolContentBlock::Image {
+            data: png_b64.clone(),
+            mime_type: "image/png".to_string(),
+            cached_path: None,
+            byte_len: png_bytes.len(),
+        }],
+        false,
+    );
+    let passed = apply_webmcp_output_guard(
+        &state,
+        "WebMCP",
+        "browser__screenshot",
+        crate::config::WebMcpExecutionMode::Chat,
+        allow_img_out,
+    )
+    .await;
+    assert!(passed.text.contains("WebMCP Output Guard"));
+    assert_eq!(passed.extra_content.len(), 1);
+    match &passed.extra_content[0] {
+        ToolContentBlock::Image { data, .. } => assert_eq!(data, &png_b64),
+        other => panic!("Expected Image block preserved, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

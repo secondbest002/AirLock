@@ -579,6 +579,9 @@ export function renderBridgeView(
   );
   ($("toggle-webmcp-auto-handoff") as HTMLInputElement).checked =
     snap.webmcp_auto_handoff_dir ?? true;
+  ($("toggle-webmcp-allow-image") as HTMLInputElement).checked = Boolean(
+    snap.webmcp_allow_image_content
+  );
 
   const btnServer = $("btn-toggle-server");
   btnServer.textContent = snap.server_running ? "Stop Server" : "Start Server";
@@ -962,6 +965,15 @@ export function initBridgeView(
         : "Auto-Export .airlock/HANDOFF.md dinonaktifkan."
     );
   });
+  $("toggle-webmcp-allow-image").addEventListener("change", async (e) => {
+    const enabled = (e.target as HTMLInputElement).checked;
+    await saveWebmcpSettings(
+      { webmcpAllowImageContent: enabled },
+      enabled
+        ? "Inline Image Content pada WebMCP diaktifkan."
+        : "Inline Image Content pada WebMCP dinonaktifkan (cache ke .airlock)."
+    );
+  });
 
   $("btn-save-webmcp").addEventListener("click", async () => {
     const profile = ($("webmcp-profile-select") as HTMLSelectElement).value;
@@ -984,6 +996,7 @@ export function initBridgeView(
         webmcpSessionHarness: ($("toggle-webmcp-session-harness") as HTMLInputElement).checked,
         webmcpAutoVerifyOnEdit: ($("toggle-webmcp-auto-verify-edit") as HTMLInputElement).checked,
         webmcpAutoHandoffDir: ($("toggle-webmcp-auto-handoff") as HTMLInputElement).checked,
+        webmcpAllowImageContent: ($("toggle-webmcp-allow-image") as HTMLInputElement).checked,
       },
       "Pengaturan WebMCP Optimization disimpan."
     );

@@ -303,6 +303,7 @@ pub struct DashboardSnapshot {
     pub webmcp_session_harness: bool,
     pub webmcp_auto_verify_on_edit: bool,
     pub webmcp_auto_handoff_dir: bool,
+    pub webmcp_allow_image_content: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1206,6 +1207,7 @@ impl AppState {
             webmcp_session_harness,
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
+            webmcp_allow_image_content,
         ) = {
             let cfg = self.config.read().await;
             (
@@ -1237,6 +1239,7 @@ impl AppState {
                 cfg.webmcp_session_harness,
                 cfg.webmcp_auto_verify_on_edit,
                 cfg.webmcp_auto_handoff_dir,
+                cfg.webmcp_allow_image_content,
             )
         };
         let state_default_id = self.default_workspace_id.read().await.clone();
@@ -1459,6 +1462,7 @@ impl AppState {
             webmcp_session_harness,
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
+            webmcp_allow_image_content,
         }
     }
 

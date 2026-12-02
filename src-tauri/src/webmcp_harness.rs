@@ -573,6 +573,7 @@ mod tests {
             let mut out = ToolOutput {
                 text: format!("ok_{i}"),
                 is_error: false,
+                extra_content: Vec::new(),
             };
             mgr.after_tool_call(
                 &state,
@@ -592,6 +593,7 @@ mod tests {
         let mut twelfth = ToolOutput {
             text: "ok_12".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -611,6 +613,7 @@ mod tests {
         let mut cp_save = ToolOutput {
             text: "CHECKPOINT_SAVED".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -625,6 +628,7 @@ mod tests {
         let mut post_save = ToolOutput {
             text: "ok_after".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -656,6 +660,7 @@ mod tests {
         let mut bp_out = ToolOutput {
             text: "Wrote .gemini/Blueprints/09-feature.md (120 bytes)".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -692,6 +697,7 @@ mod tests {
         let mut code_out = ToolOutput {
             text: "Applied atomic multi_surgical_edit".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -714,6 +720,7 @@ mod tests {
         let mut plan_out = ToolOutput {
             text: "Applied atomic multi_surgical_edit".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -738,6 +745,7 @@ mod tests {
         let mut err_out = ToolOutput {
             text: "Error writing blueprint".to_string(),
             is_error: true,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -824,6 +832,7 @@ mod tests {
         let mut meta_out = ToolOutput {
             text: "Mounted enabled workspaces (2)".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -840,6 +849,7 @@ mod tests {
         let mut beta_out = ToolOutput {
             text: "ok beta".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -860,6 +870,7 @@ mod tests {
         let mut alpha_out = ToolOutput {
             text: "ok alpha".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -900,6 +911,7 @@ mod tests {
         let mut first_out = ToolOutput {
             text: "=== OVERVIEW ===\nok".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -921,6 +933,7 @@ mod tests {
         let mut second_out = ToolOutput {
             text: "=== SEARCHES ===\nok".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call(
             &state,
@@ -956,6 +969,7 @@ mod tests {
             let mut out = ToolOutput {
                 text: format!("ok_{i}"),
                 is_error: false,
+                extra_content: Vec::new(),
             };
             mgr.after_tool_call_with_mode(
                 &state,
@@ -976,6 +990,7 @@ mod tests {
         let mut thirtieth = ToolOutput {
             text: "ok_30".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -992,6 +1007,7 @@ mod tests {
         let mut bp_out = ToolOutput {
             text: "Wrote .gemini/blueprints/01-task.md".to_string(),
             is_error: false,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1027,6 +1043,7 @@ mod tests {
             let mut r_out = ToolOutput {
                 text: "fn main() {}".to_string(),
                 is_error: false,
+                extra_content: Vec::new(),
             };
             mgr.after_tool_call_with_mode(
                 &state,
@@ -1047,6 +1064,7 @@ mod tests {
         let mut e1 = ToolOutput {
             text: "error[E0425]: cannot find value".to_string(),
             is_error: true,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1061,6 +1079,7 @@ mod tests {
         let mut e2 = ToolOutput {
             text: "error[E0425]: cannot find value".to_string(),
             is_error: true,
+            extra_content: Vec::new(),
         };
         mgr.after_tool_call_with_mode(
             &state,

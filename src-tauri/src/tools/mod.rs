@@ -24,10 +24,82 @@ pub(crate) use schemas::is_known_builtin_tool;
 #[allow(unused_imports)]
 pub(crate) use shell::run_shell_raw;
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing, default)]
+        cached_path: Option<String>,
+        #[serde(skip_serializing, default)]
+        byte_len: usize,
+    },
+    ResourceLink {
+        uri: String,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub text: String,
     pub is_error: bool,
+    pub extra_content: Vec<ToolContentBlock>,
+}
+
+impl ToolOutput {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+            extra_content: Vec::new(),
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+            extra_content: Vec::new(),
+        }
+    }
+
+    pub fn multimodal(
+        text: impl Into<String>,
+        extra_content: Vec<ToolContentBlock>,
+        is_error: bool,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            is_error,
+            extra_content,
+        }
+    }
+
+    pub fn to_mcp_content_json(&self) -> Vec<Value> {
+        let mut items = Vec::with_capacity(1 + self.extra_content.len());
+        if !self.text.is_empty() || self.extra_content.is_empty() {
+            items.push(serde_json::json!({
+                "type": "text",
+                "text": self.text
+            }));
+        }
+        for block in &self.extra_content {
+            if let Ok(val) = serde_json::to_value(block) {
+                items.push(val);
+            }
+        }
+        items
+    }
 }
 
 async fn record_tool_error(
@@ -215,6 +287,7 @@ fn is_webmcp_control_line(trimmed: &str) -> bool {
         "WEBMCP_NEXT_SESSION_PROMPT:",
         "ANTIGRAVITY_HANDOFF_PROMPT:",
         "[HARNESS_HINT:",
+        "[WebMCP Image Guard:",
     ];
     PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
@@ -378,7 +451,17 @@ pub(crate) fn compress_for_webmcp_budget(tool_name: &str, text: &str, max_chars:
     }
 }
 
-async fn apply_webmcp_output_guard(
+fn mime_to_image_ext(mime_type: &str) -> &'static str {
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}
+
+pub(crate) async fn apply_webmcp_output_guard(
     state: &AppState,
     source: &str,
     tool_name: &str,
@@ -388,22 +471,114 @@ async fn apply_webmcp_output_guard(
     if source != "WebMCP" {
         return out;
     }
-    let max_chars = state
-        .config
-        .read()
-        .await
-        .effective_webmcp_max_output_chars_for_mode(execution_mode);
-    let orig_chars = out.text.chars().count();
-    if orig_chars <= max_chars {
-        return out;
-    }
-    let compressed = compress_for_webmcp_budget(tool_name, &out.text, max_chars);
-    let new_chars = compressed.chars().count();
-    let extra_tokens_saved = orig_chars.saturating_sub(new_chars) / 4;
-    out.text = compressed;
 
-    if extra_tokens_saved > 0 {
-        state.metrics.write().await.tokens_saved_total += extra_tokens_saved;
+    let (max_chars, allow_images) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.effective_webmcp_max_output_chars_for_mode(execution_mode),
+            cfg.webmcp_allow_image_content,
+        )
+    };
+
+    let mut total_tokens_saved = 0usize;
+
+    // 1. Compress only `out.text` (never touch base64 image data or ResourceLink URIs).
+    let orig_chars = out.text.chars().count();
+    if orig_chars > max_chars {
+        let compressed = compress_for_webmcp_budget(tool_name, &out.text, max_chars);
+        let new_chars = compressed.chars().count();
+        total_tokens_saved =
+            total_tokens_saved.saturating_add(orig_chars.saturating_sub(new_chars) / 4);
+        out.text = compressed;
+    }
+
+    // 2. Strip Image blocks on WebMCP when `webmcp_allow_image_content` is false,
+    // caching decoded images to `<workspace>/.airlock/cache/img_<sha12>.<ext>`.
+    if !allow_images && !out.extra_content.is_empty() {
+        let has_images = out
+            .extra_content
+            .iter()
+            .any(|b| matches!(b, ToolContentBlock::Image { .. }));
+        if has_images {
+            let cache_ws = resolve_workspace(state, None, None).await.ok();
+            let mut kept_blocks = Vec::with_capacity(out.extra_content.len());
+            let mut stripped_count = 0usize;
+            let mut stripped_bytes = 0usize;
+            let mut cached_rel_paths: Vec<String> = Vec::new();
+
+            for block in out.extra_content.drain(..) {
+                match block {
+                    ToolContentBlock::Image {
+                        data,
+                        mime_type,
+                        cached_path,
+                        byte_len,
+                    } => {
+                        stripped_count += 1;
+                        total_tokens_saved = total_tokens_saved.saturating_add(data.len() / 4);
+
+                        if let Some(existing) = cached_path.filter(|s| !s.trim().is_empty()) {
+                            stripped_bytes = stripped_bytes
+                                .saturating_add(byte_len.max((data.len() * 3) / 4));
+                            cached_rel_paths.push(existing);
+                        } else if let Ok(decoded) = base64::Engine::decode(
+                            &base64::engine::general_purpose::STANDARD,
+                            data.trim(),
+                        ) {
+                            stripped_bytes = stripped_bytes.saturating_add(decoded.len());
+                            if let Some(ref ws) = cache_ws {
+                                let hash = sha256_hex(&decoded);
+                                let sha12 = &hash[..12.min(hash.len())];
+                                let ext = mime_to_image_ext(&mime_type);
+                                let rel_path = format!(".airlock/cache/img_{sha12}.{ext}");
+                                let cache_dir = ws.canon_root.join(".airlock").join("cache");
+                                if std::fs::create_dir_all(&cache_dir).is_ok() {
+                                    let full_path = cache_dir.join(format!("img_{sha12}.{ext}"));
+                                    if std::fs::write(&full_path, &decoded).is_ok() {
+                                        cached_rel_paths.push(rel_path);
+                                    }
+                                }
+                            }
+                        } else {
+                            stripped_bytes = stripped_bytes
+                                .saturating_add(byte_len.max((data.len() * 3) / 4));
+                        }
+                    }
+                    other => kept_blocks.push(other),
+                }
+            }
+
+            out.extra_content = kept_blocks;
+
+            if stripped_count > 0 {
+                let kb = (stripped_bytes + 1023) / 1024;
+                let hint = if !cached_rel_paths.is_empty() {
+                    let quoted: Vec<String> = cached_rel_paths
+                        .iter()
+                        .map(|p| format!("\"{p}\""))
+                        .collect();
+                    format!(
+                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Cached at: {}. Inspect via delegate_local_agent(action=\"start\", goal=\"...\", image_paths=[{}]).]",
+                        cached_rel_paths.join(", "),
+                        quoted.join(", ")
+                    )
+                } else {
+                    format!(
+                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Mount a workspace to cache images for delegate_local_agent(image_paths=[...]) or enable webmcp_allow_image_content.]"
+                    )
+                };
+                if out.text.is_empty() {
+                    out.text = hint;
+                } else {
+                    out.text.push('\n');
+                    out.text.push_str(&hint);
+                }
+            }
+        }
+    }
+
+    if total_tokens_saved > 0 {
+        state.metrics.write().await.tokens_saved_total += total_tokens_saved;
         let mut logs = state.audit_logs.write().await;
         if let Some(entry) = logs
             .iter_mut()
@@ -411,7 +586,7 @@ async fn apply_webmcp_output_guard(
             .take(8)
             .find(|e| e.source == source && e.tool_name == tool_name)
         {
-            entry.tokens_saved = entry.tokens_saved.saturating_add(extra_tokens_saved);
+            entry.tokens_saved = entry.tokens_saved.saturating_add(total_tokens_saved);
             state.snapshot_store.save_audit_entries(&logs);
         }
     }
@@ -651,20 +826,14 @@ async fn execute_tool_core_inner(
     if !is_known_builtin_tool(tool_name) {
         let err = format!("Tool tidak dikenal: {tool_name}");
         record_tool_error(state, source, tool_name, &args, None, &err).await;
-        return ToolOutput {
-            text: err,
-            is_error: true,
-        };
+        return ToolOutput::error(err);
     }
 
     let is_ro = is_tool_read_only(tool_name, &args);
 
     if let Err(err) = guardrail::enforce_run_mode_gate(state, run_ctx, tool_name, is_ro).await {
         record_tool_error(state, source, tool_name, &args, None, &err).await;
-        return ToolOutput {
-            text: err,
-            is_error: true,
-        };
+        return ToolOutput::error(err);
     }
 
     if tool_name == "spawn_subagent" {
@@ -672,47 +841,29 @@ async fn execute_tool_core_inner(
             let err = "spawn_subagent hanya dapat dijalankan dari dalam Local Agent run."
                 .to_string();
             record_tool_error(state, source, tool_name, &args, None, &err).await;
-            return ToolOutput {
-                text: err,
-                is_error: true,
-            };
+            return ToolOutput::error(err);
         };
         let Some(ctx) = run_ctx else {
             let err = "spawn_subagent memerlukan RunContext aktif.".to_string();
             record_tool_error(state, source, tool_name, &args, None, &err).await;
-            return ToolOutput {
-                text: err,
-                is_error: true,
-            };
+            return ToolOutput::error(err);
         };
         let res = crate::local_agent::run_subagent_turn(arc_st, ctx, &args).await;
         return match res {
-            Ok(text) => ToolOutput {
-                text,
-                is_error: false,
-            },
+            Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;
-                ToolOutput {
-                    text: err,
-                    is_error: true,
-                }
+                ToolOutput::error(err)
             }
         };
     }
 
     if tool_name == "list_workspaces" {
         return match fs_tools::exec_list_workspaces(state, source, pinned_ws).await {
-            Ok(text) => ToolOutput {
-                text,
-                is_error: false,
-            },
+            Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;
-                ToolOutput {
-                    text: err,
-                    is_error: true,
-                }
+                ToolOutput::error(err)
             }
         };
     }
@@ -726,10 +877,7 @@ async fn execute_tool_core_inner(
                 Ok(w) => Some(w),
                 Err(err) => {
                     record_tool_error(state, source, tool_name, &args, None, &err).await;
-                    return ToolOutput {
-                        text: err,
-                        is_error: true,
-                    };
+                    return ToolOutput::error(err);
                 }
             },
             None => None,
@@ -757,10 +905,7 @@ async fn execute_tool_core_inner(
             },
         };
         return match result {
-            Ok(text) => ToolOutput {
-                text,
-                is_error: false,
-            },
+            Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(
                     state,
@@ -771,10 +916,7 @@ async fn execute_tool_core_inner(
                     &err,
                 )
                 .await;
-                ToolOutput {
-                    text: err,
-                    is_error: true,
-                }
+                ToolOutput::error(err)
             }
         };
     }
@@ -802,10 +944,7 @@ async fn execute_tool_core_inner(
                 Ok(w) => Some(w),
                 Err(err) => {
                     record_tool_error(state, source, tool_name, &args, None, &err).await;
-                    return ToolOutput {
-                        text: err,
-                        is_error: true,
-                    };
+                    return ToolOutput::error(err);
                 }
             },
             None => None,
@@ -857,10 +996,7 @@ async fn execute_tool_core_inner(
             },
         };
         return match result {
-            Ok(text) => ToolOutput {
-                text,
-                is_error: false,
-            },
+            Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(
                     state,
@@ -871,10 +1007,7 @@ async fn execute_tool_core_inner(
                     &err,
                 )
                 .await;
-                ToolOutput {
-                    text: err,
-                    is_error: true,
-                }
+                ToolOutput::error(err)
             }
         };
     }
@@ -887,10 +1020,7 @@ async fn execute_tool_core_inner(
         Ok(w) => w,
         Err(err) => {
             record_tool_error(state, source, tool_name, &args, None, &err).await;
-            return ToolOutput {
-                text: err,
-                is_error: true,
-            };
+            return ToolOutput::error(err);
         }
     };
 
@@ -1016,16 +1146,10 @@ async fn execute_tool_core_inner(
     };
 
     match result {
-        Ok(text) => ToolOutput {
-            text,
-            is_error: false,
-        },
+        Ok(text) => ToolOutput::text(text),
         Err(err) => {
             record_tool_error(state, source, tool_name, &args, Some(&ws), &err).await;
-            ToolOutput {
-                text: err,
-                is_error: true,
-            }
+            ToolOutput::error(err)
         }
     }
 }

@@ -6,7 +6,7 @@ use crate::state::{
     AppState, AuditEntry, DownstreamMcpSummary, ElicitationAction, ElicitationResponse,
     PendingElicitation,
 };
-use crate::tools::{enforce_guardrail_gate, ToolOutput};
+use crate::tools::{enforce_guardrail_gate, ToolContentBlock, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -817,10 +817,7 @@ impl McpHubManager {
         args: Value,
     ) -> ToolOutput {
         let Some((ns, raw_tool)) = namespaced_name.split_once("__") else {
-            return ToolOutput {
-                text: format!("Format tool aggregator tidak valid: {namespaced_name}"),
-                is_error: true,
-            };
+            return ToolOutput::error(format!("Format tool aggregator tidak valid: {namespaced_name}"));
         };
 
         let configs = state.resolved_downstream_mcps().await;
@@ -829,28 +826,21 @@ impl McpHubManager {
             .find(|c| c.enabled && sanitize_namespace(&c.namespace) == ns)
             .cloned()
         else {
-            return ToolOutput {
-                text: format!("Downstream MCP server untuk namespace '{ns}' tidak ditemukan atau nonaktif."),
-                is_error: true,
-            };
+            return ToolOutput::error(format!(
+                "Downstream MCP server untuk namespace '{ns}' tidak ditemukan atau nonaktif."
+            ));
         };
 
         if !cfg.is_tool_allowed(raw_tool) {
-            return ToolOutput {
-                text: format!(
-                    "Tool downstream '{namespaced_name}' diblokir oleh filter tools_include/tools_exclude."
-                ),
-                is_error: true,
-            };
+            return ToolOutput::error(format!(
+                "Tool downstream '{namespaced_name}' diblokir oleh filter tools_include/tools_exclude."
+            ));
         }
 
         let is_ro = self.is_tool_read_only(&configs, namespaced_name).await;
         if let Err(err) = enforce_guardrail_gate(state, source, namespaced_name, &args, is_ro).await
         {
-            return ToolOutput {
-                text: err,
-                is_error: true,
-            };
+            return ToolOutput::error(err);
         }
 
         let timeout_secs = if source == "WebMCP" { 20 } else { 45 };
@@ -866,19 +856,13 @@ impl McpHubManager {
                 match StdioMcpProcess::spawn(&cfg).await {
                     Ok(mut p) => {
                         if let Err(e) = p.handshake_and_list_tools().await {
-                            return ToolOutput {
-                                text: e,
-                                is_error: true,
-                            };
+                            return ToolOutput::error(e);
                         }
                         *guard = Some(p);
                         respawned = true;
                     }
                     Err(e) => {
-                        return ToolOutput {
-                            text: e,
-                            is_error: true,
-                        };
+                        return ToolOutput::error(e);
                     }
                 }
             }
@@ -978,40 +962,16 @@ impl McpHubManager {
         let rpc_val = match rpc_res {
             Ok(v) => v,
             Err(err) => {
-                return ToolOutput {
-                    text: err,
-                    is_error: true,
-                };
+                return ToolOutput::error(err);
             }
         };
 
         if let Some(err) = rpc_val.get("error") {
-            return ToolOutput {
-                text: format!("Downstream error: {err}"),
-                is_error: true,
-            };
+            return ToolOutput::error(format!("Downstream error: {err}"));
         }
 
         let is_error = rpc_val["result"]["isError"].as_bool().unwrap_or(false);
-        let raw_text = if let Some(arr) = rpc_val["result"]["content"].as_array() {
-            let chunks: Vec<String> = arr
-                .iter()
-                .filter_map(|item| {
-                    if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
-                        Some(txt.to_string())
-                    } else {
-                        serde_json::to_string(item).ok()
-                    }
-                })
-                .collect();
-            if chunks.is_empty() {
-                "(no output)".to_string()
-            } else {
-                chunks.join("\n")
-            }
-        } else {
-            serde_json::to_string_pretty(&rpc_val["result"]).unwrap_or_default()
-        };
+        let (raw_text, extra_content) = parse_downstream_content(&rpc_val["result"]);
 
         let raw_text = sanitize_invisible_unicode(&raw_text);
         let line_count = raw_text.lines().count();
@@ -1022,6 +982,8 @@ impl McpHubManager {
             (raw_text, 0)
         };
 
+        let audit_diff = format_downstream_audit_diff(&final_text, &extra_content);
+
         state
             .record_audit(
                 AuditEntry {
@@ -1031,7 +993,7 @@ impl McpHubManager {
                     tool_name: namespaced_name.to_string(),
                     target_path: None,
                     summary: format!("[{}] {}", cfg.name, raw_tool),
-                    diff_text: Some(final_text.chars().take(1500).collect()),
+                    diff_text: Some(audit_diff),
                     can_revert: false,
                     reverted: false,
                     tokens_saved,
@@ -1049,11 +1011,110 @@ impl McpHubManager {
             )
             .await;
 
-        ToolOutput {
-            text: final_text,
-            is_error,
-        }
+        ToolOutput::multimodal(final_text, extra_content, is_error)
     }
+}
+
+pub(crate) fn parse_downstream_content(result_val: &Value) -> (String, Vec<ToolContentBlock>) {
+    if let Some(arr) = result_val.get("content").and_then(|v| v.as_array()) {
+        let mut text_chunks: Vec<String> = Vec::new();
+        let mut extra_content: Vec<ToolContentBlock> = Vec::new();
+
+        for item in arr {
+            let block_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if block_type == "image" {
+                let data = item
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mime_type = item
+                    .get("mimeType")
+                    .or_else(|| item.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("image/png")
+                    .to_string();
+                let byte_len = (data.len() * 3) / 4;
+                extra_content.push(ToolContentBlock::Image {
+                    data,
+                    mime_type,
+                    cached_path: None,
+                    byte_len,
+                });
+            } else if block_type == "resource_link" {
+                let uri = item
+                    .get("uri")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&uri)
+                    .to_string();
+                let description = item
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let mime_type = item
+                    .get("mimeType")
+                    .or_else(|| item.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                extra_content.push(ToolContentBlock::ResourceLink {
+                    uri,
+                    name,
+                    description,
+                    mime_type,
+                });
+            } else if let Some(txt) = item.get("text").and_then(|v| v.as_str()) {
+                text_chunks.push(txt.to_string());
+            } else if let Ok(serialized) = serde_json::to_string(item) {
+                text_chunks.push(serialized);
+            }
+        }
+
+        let raw_text = if text_chunks.is_empty() && extra_content.is_empty() {
+            "(no output)".to_string()
+        } else {
+            text_chunks.join("\n")
+        };
+        (raw_text, extra_content)
+    } else {
+        (
+            serde_json::to_string_pretty(result_val).unwrap_or_default(),
+            Vec::new(),
+        )
+    }
+}
+
+pub(crate) fn format_downstream_audit_diff(
+    final_text: &str,
+    extra_content: &[ToolContentBlock],
+) -> String {
+    let mut diff: String = final_text.chars().take(1500).collect();
+    let img_count = extra_content
+        .iter()
+        .filter(|b| matches!(b, ToolContentBlock::Image { .. }))
+        .count();
+    let link_count = extra_content
+        .iter()
+        .filter(|b| matches!(b, ToolContentBlock::ResourceLink { .. }))
+        .count();
+    let mut tags: Vec<String> = Vec::new();
+    if img_count > 0 {
+        tags.push(format!("[{img_count} image block(s)]"));
+    }
+    if link_count > 0 {
+        tags.push(format!("[{link_count} resource_link block(s)]"));
+    }
+    if !tags.is_empty() {
+        if !diff.is_empty() {
+            diff.push(' ');
+        }
+        diff.push_str(&tags.join(" "));
+    }
+    diff
 }
 
 pub async fn resolve_mcp_elicitation(
@@ -1487,5 +1548,36 @@ rl.on("line", (line) => {
         assert!(rt.stdio.lock().await.is_none());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_downstream_content_preserves_multimodal_and_scrubs_audit_base64() {
+        let fake_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let result_val = json!({
+            "content": [
+                { "type": "text", "text": "Captured screenshot of login page" },
+                { "type": "image", "data": fake_b64, "mimeType": "image/png" },
+                { "type": "resource_link", "uri": "file:///tmp/trace.zip", "name": "trace.zip", "mimeType": "application/zip" }
+            ],
+            "isError": false
+        });
+
+        let (text, extra) = parse_downstream_content(&result_val);
+        assert_eq!(text, "Captured screenshot of login page");
+        assert!(!text.contains(fake_b64));
+        assert_eq!(extra.len(), 2);
+        assert!(matches!(
+            &extra[0],
+            ToolContentBlock::Image { data, mime_type, .. } if data == fake_b64 && mime_type == "image/png"
+        ));
+        assert!(matches!(
+            &extra[1],
+            ToolContentBlock::ResourceLink { uri, name, .. } if uri == "file:///tmp/trace.zip" && name == "trace.zip"
+        ));
+
+        let audit_diff = format_downstream_audit_diff(&text, &extra);
+        assert!(audit_diff.contains("[1 image block(s)]"));
+        assert!(audit_diff.contains("[1 resource_link block(s)]"));
+        assert!(!audit_diff.contains(fake_b64));
     }
 }

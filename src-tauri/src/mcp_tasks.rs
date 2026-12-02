@@ -142,10 +142,22 @@ impl McpTaskManager {
             let scoped = with_task_scope(tid.clone(), async move {
                 let exec_fut = async {
                     if tool_name.contains("__") {
-                        state_bg
+                        let raw = state_bg
                             .mcp_hub
                             .call_downstream_tool(&state_bg, &source, &tool_name, args)
-                            .await
+                            .await;
+                        let exec_mode = crate::config::WebMcpExecutionMode::parse(
+                            &state_bg.config.read().await.webmcp_execution_mode,
+                        )
+                        .unwrap_or(crate::config::WebMcpExecutionMode::Chat);
+                        crate::tools::apply_webmcp_output_guard(
+                            &state_bg,
+                            &source,
+                            &tool_name,
+                            exec_mode,
+                            raw,
+                        )
+                        .await
                     } else {
                         crate::tools::execute_tool_with_context(
                             &state_bg,
@@ -161,10 +173,10 @@ impl McpTaskManager {
                 let mut output = match tokio::time::timeout(Duration::from_secs(600), exec_fut).await
                 {
                     Ok(out) => out,
-                    Err(_) => crate::tools::ToolOutput {
-                        text: format!("MCP task timeout (600s) executing '{}'.", tool_name),
-                        is_error: true,
-                    },
+                    Err(_) => crate::tools::ToolOutput::error(format!(
+                        "MCP task timeout (600s) executing '{}'.",
+                        tool_name
+                    )),
                 };
 
                 // If start_command_job succeeded, wait for the linked background job so task status tracks real process completion.
@@ -214,6 +226,7 @@ impl McpTaskManager {
                             output = crate::tools::ToolOutput {
                                 text,
                                 is_error: is_err,
+                                extra_content: Vec::new(),
                             };
                         }
                     }
@@ -225,7 +238,7 @@ impl McpTaskManager {
                     McpTaskStatus::Completed
                 };
                 let result_json = json!({
-                    "content": [{ "type": "text", "text": output.text }],
+                    "content": output.to_mcp_content_json(),
                     "isError": output.is_error,
                     "_meta": {
                         "io.modelcontextprotocol/related-task": {

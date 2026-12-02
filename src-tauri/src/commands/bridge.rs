@@ -206,6 +206,7 @@ pub async fn update_webmcp_settings(
     webmcp_session_harness: Option<bool>,
     webmcp_auto_verify_on_edit: Option<bool>,
     webmcp_auto_handoff_dir: Option<bool>,
+    webmcp_allow_image_content: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
     {
         let mut cfg = state.config.write().await;
@@ -256,6 +257,9 @@ pub async fn update_webmcp_settings(
         }
         if let Some(val) = webmcp_auto_handoff_dir {
             cfg.webmcp_auto_handoff_dir = val;
+        }
+        if let Some(val) = webmcp_allow_image_content {
+            cfg.webmcp_allow_image_content = val;
         }
     }
     state.save_config_state().await;

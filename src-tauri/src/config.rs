@@ -321,6 +321,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub webmcp_auto_handoff_dir: bool,
     #[serde(default)]
+    pub webmcp_allow_image_content: bool,
+    #[serde(default)]
     pub schema_version: u32,
 }
 
@@ -375,6 +377,7 @@ impl Default for AppConfig {
             webmcp_session_harness: true,
             webmcp_auto_verify_on_edit: false,
             webmcp_auto_handoff_dir: default_true(),
+            webmcp_allow_image_content: false,
             schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
         }
     }
@@ -646,5 +649,18 @@ mod tests {
         assert!(cfg_path.with_extension("json.bak").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_webmcp_allow_image_content_defaults_false() {
+        let default_cfg = AppConfig::default();
+        assert!(!default_cfg.webmcp_allow_image_content);
+
+        let legacy: AppConfig = serde_json::from_str(r#"{"server_port": 9494}"#).unwrap();
+        assert!(!legacy.webmcp_allow_image_content);
+
+        let enabled: AppConfig =
+            serde_json::from_str(r#"{"webmcp_allow_image_content": true}"#).unwrap();
+        assert!(enabled.webmcp_allow_image_content);
     }
 }

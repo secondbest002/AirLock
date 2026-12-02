@@ -792,7 +792,7 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "delegate_local_agent",
-            "description": "Delegates multi-step research (mode='read_only') or opt-in code edits (mode='execute') to Airlock's configured Local Agent with a bounded step budget. action='list_models' discovers models available to the configured API key (cached 10m); action='start' auto-selects the best available model for the task (or honors model/model_tier) and waits up to 18s on WebMCP before handing off to run_id; action='poll' long-polls up to 22s (never run sleep); action='cancel' aborts.",
+            "description": "Delegates multi-step research (mode='read_only'), multimodal image/screenshot inspection (via image_paths), or opt-in code edits (mode='execute') to Airlock's configured Local Agent with a bounded step budget. action='list_models' discovers models available to the configured API key (cached 10m); action='start' auto-selects the best available (and vision-capable when image_paths is provided) model for the task (or honors model/model_tier) and waits up to 18s on WebMCP before handing off to run_id; action='poll' long-polls up to 22s (never run sleep); action='cancel' aborts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -819,6 +819,12 @@ pub fn mcp_tools_list() -> Value {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Optional relative file paths to inspect first"
+                    },
+                    "image_paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 6,
+                        "description": "Optional relative workspace image paths (max 6, PNG/JPEG/WebP, <=4MB each, <=16MB total) for vision inspection by the Local Agent"
                     },
                     "max_steps": { "type": "integer", "description": "Bounded step limit (1-20, default 12)" },
                     "wait_secs": { "type": "integer", "description": "Sync wait window for start/poll (seconds)" },

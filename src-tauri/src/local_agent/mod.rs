@@ -1799,6 +1799,105 @@ pub async fn exec_delegate_local_agent_poll_or_cancel(
     }
 }
 
+const MAX_DELEGATED_IMAGES: usize = 6;
+const MAX_DELEGATED_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DELEGATED_IMAGES_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn load_delegated_image_attachments(
+    ws: &ResolvedWorkspace,
+    image_paths: &[String],
+    sensitive_patterns: &[String],
+    allow_sensitive_reads: bool,
+) -> Result<Vec<AgentAttachment>, String> {
+    if image_paths.len() > MAX_DELEGATED_IMAGES {
+        return Err(format!(
+            "Terlalu banyak gambar di 'image_paths' ({} > batas maksimal {}).",
+            image_paths.len(),
+            MAX_DELEGATED_IMAGES
+        ));
+    }
+
+    let mut attachments = Vec::with_capacity(image_paths.len());
+    let mut total_bytes = 0usize;
+
+    for raw in image_paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resolved = crate::security::resolve_jailed_path(&ws.canon_root, trimmed)?;
+        if crate::security::is_airlock_internal_path(&resolved) {
+            return Err(format!(
+                "Akses ditolak: path gambar '{trimmed}' berada di direktori internal Airlock."
+            ));
+        }
+        if !allow_sensitive_reads {
+            if let Some(pat) = crate::security::is_sensitive_path(&resolved, sensitive_patterns) {
+                return Err(format!(
+                    "Akses ditolak: path gambar '{trimmed}' cocok dengan pola file sensitif ('{pat}')."
+                ));
+            }
+        }
+        let meta = std::fs::metadata(&resolved)
+            .map_err(|e| format!("Gagal membaca metadata gambar '{trimmed}': {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("Path gambar '{trimmed}' bukan file reguler."));
+        }
+        if meta.len() as usize > MAX_DELEGATED_IMAGE_BYTES {
+            return Err(format!(
+                "Ukuran gambar '{trimmed}' melebihi batas 4 MB ({} bytes).",
+                meta.len()
+            ));
+        }
+        let bytes = std::fs::read(&resolved)
+            .map_err(|e| format!("Gagal membaca file gambar '{trimmed}': {e}"))?;
+        if bytes.len() > MAX_DELEGATED_IMAGE_BYTES {
+            return Err(format!(
+                "Ukuran gambar '{trimmed}' melebihi batas 4 MB ({} bytes).",
+                bytes.len()
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_DELEGATED_IMAGES_TOTAL_BYTES {
+            return Err(format!(
+                "Total ukuran gambar di 'image_paths' melebihi batas 16 MB ({total_bytes} bytes)."
+            ));
+        }
+        let mime = detect_image_mime(&bytes).ok_or_else(|| {
+            format!("Format gambar tidak didukung untuk '{trimmed}' (hanya PNG, JPEG, atau WebP).")
+        })?;
+        let data_base64 =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        let name = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(trimmed)
+            .to_string();
+        attachments.push(AgentAttachment {
+            kind: "image".to_string(),
+            name,
+            workspace: Some(ws.alias.clone()),
+            path: Some(trimmed.to_string()),
+            mime_type: Some(mime.to_string()),
+            data_base64: Some(data_base64),
+        });
+    }
+
+    Ok(attachments)
+}
+
 pub fn exec_delegate_local_agent_start<'a>(
     state: Arc<AppState>,
     source: &'a str,
@@ -1826,12 +1925,14 @@ pub fn exec_delegate_local_agent_start<'a>(
             ));
         }
 
-        let (allow_write_del, auto_promote_secs, default_poll_wait) = {
+        let (allow_write_del, auto_promote_secs, default_poll_wait, sensitive_patterns, allow_sensitive_reads) = {
             let cfg = state.config.read().await;
             (
                 cfg.webmcp_allow_write_delegation,
                 cfg.effective_webmcp_auto_promote_secs(),
                 cfg.effective_webmcp_poll_wait_secs(),
+                ws.effective_sensitive_patterns.clone(),
+                ws.effective_allow_sensitive,
             )
         };
 
@@ -1850,6 +1951,29 @@ pub fn exec_delegate_local_agent_start<'a>(
             }
         }
 
+        let image_paths: Vec<String> = args
+            .get("image_paths")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let attachments = if image_paths.is_empty() {
+            Vec::new()
+        } else {
+            load_delegated_image_attachments(
+                ws,
+                &image_paths,
+                &sensitive_patterns,
+                allow_sensitive_reads,
+            )?
+        };
+        let requires_vision = !attachments.is_empty();
+
         let (provider, default_model) = validate_active_delegation_provider(&state).await?;
         let requested_model = args
             .get("model")
@@ -1863,6 +1987,11 @@ pub fn exec_delegate_local_agent_start<'a>(
             .filter(|s| !s.is_empty());
 
         let (model, model_selection_reason) = if let Some(explicit) = requested_model {
+            if requires_vision && !providers::is_vision_capable_model(&provider, explicit) {
+                return Err(format!(
+                    "Model '{explicit}' tidak mendukung input gambar (vision) untuk provider '{provider}'. Pilih model vision-capable atau hapus parameter 'model' untuk auto-select."
+                ));
+            }
             (explicit.to_string(), "explicit".to_string())
         } else {
             let available =
@@ -1870,7 +1999,7 @@ pub fn exec_delegate_local_agent_start<'a>(
                     Ok((_, list, _)) => list,
                     Err(_) => Vec::new(),
                 };
-            providers::select_best_model_for_task(
+            let (selected, reason) = providers::select_best_model_for_task_with_vision(
                 &provider,
                 &available,
                 None,
@@ -1878,7 +2007,14 @@ pub fn exec_delegate_local_agent_start<'a>(
                 &mode,
                 goal,
                 &default_model,
-            )
+                requires_vision,
+            );
+            if requires_vision && !providers::is_vision_capable_model(&provider, &selected) {
+                return Err(format!(
+                    "Tidak ada model vision-capable yang tersedia untuk provider '{provider}' (model terpilih '{selected}' tidak mendukung gambar)."
+                ));
+            }
+            (selected, reason)
         };
         let max_steps = args
             .get("max_steps")
@@ -1962,9 +2098,14 @@ pub fn exec_delegate_local_agent_start<'a>(
         } else {
             format!("\nFocus paths to inspect first: {}", focus_paths.join(", "))
         };
+        let image_note = if image_paths.is_empty() {
+            String::new()
+        } else {
+            format!("\nAttached images ({}): {}", image_paths.len(), image_paths.join(", "))
+        };
         let agent_prompt = format!(
-            "Delegated task for workspace @{} ({}):\nGoal: {}{}\n\nKeep tool calls concise and finish with a structured summary citing exact file paths and verification results.",
-            ws.alias, ws.clean_path, goal, focus_note
+            "Delegated task for workspace @{} ({}):\nGoal: {}{}{}\n\nKeep tool calls concise and finish with a structured summary citing exact file paths and verification results.",
+            ws.alias, ws.clean_path, goal, focus_note, image_note
         );
 
         let run_ctx = RunContext {
@@ -1994,7 +2135,7 @@ pub fn exec_delegate_local_agent_start<'a>(
             let outcome_res = run_agent_turn_inner(
                 Arc::clone(&state_bg),
                 agent_prompt,
-                Vec::new(),
+                attachments,
                 cancel_rx,
                 false,
                 &ws_bg.canon_root,
@@ -2102,5 +2243,123 @@ pub fn exec_delegate_local_agent_start<'a>(
         let res = state.agent_manager.poll_delegated_run(&run_id, wait_secs).await?;
         Ok(format_delegated_run_result(&res, default_poll_wait))
     })
+}
+
+#[cfg(test)]
+mod vision_tests {
+    use super::*;
+
+    fn make_test_ws(dir: &std::path::Path) -> ResolvedWorkspace {
+        let canon = std::fs::canonicalize(dir).unwrap();
+        ResolvedWorkspace {
+            id: "ws-test".to_string(),
+            alias: "test".to_string(),
+            canon_root: canon.clone(),
+            clean_path: clean_path_string(&canon),
+            effective_guardrail: "safe_edit".to_string(),
+            effective_allow_sensitive: false,
+            effective_sensitive_patterns: crate::config::AppConfig::default()
+                .sensitive_deny_patterns,
+        }
+    }
+
+    #[test]
+    fn test_detect_image_mime_magic_bytes() {
+        assert_eq!(
+            detect_image_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]),
+            Some("image/png")
+        );
+        assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(
+            detect_image_mime(b"RIFF\x24\x00\x00\x00WEBPVP8 "),
+            Some("image/webp")
+        );
+        assert_eq!(detect_image_mime(b"<html>not an image</html>"), None);
+    }
+
+    #[test]
+    fn test_load_delegated_image_attachments_validation_and_caching_path() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_delegated_images_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let cache_dir = temp_dir.join(".airlock").join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let png_bytes = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+        let jpg_bytes = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        let webp_bytes = b"RIFF\x24\x00\x00\x00WEBPVP8 \x00\x00";
+
+        std::fs::write(cache_dir.join("img_abc123.png"), png_bytes).unwrap();
+        std::fs::write(temp_dir.join("photo.jpg"), jpg_bytes).unwrap();
+        std::fs::write(temp_dir.join("clip.webp"), webp_bytes).unwrap();
+        std::fs::write(temp_dir.join("fake.png"), b"not actually a png").unwrap();
+        std::fs::write(temp_dir.join(".env"), png_bytes).unwrap();
+
+        let ws = make_test_ws(&temp_dir);
+        let patterns = crate::config::AppConfig::default().sensitive_deny_patterns;
+
+        // 1. Valid PNG (inside .airlock/cache/), JPEG, and WebP succeed
+        let loaded = load_delegated_image_attachments(
+            &ws,
+            &[
+                ".airlock/cache/img_abc123.png".to_string(),
+                "photo.jpg".to_string(),
+                "clip.webp".to_string(),
+            ],
+            &patterns,
+            false,
+        )
+        .unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].kind, "image");
+        assert_eq!(loaded[0].mime_type.as_deref(), Some("image/png"));
+        assert_eq!(loaded[1].mime_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(loaded[2].mime_type.as_deref(), Some("image/webp"));
+        assert!(loaded[0].data_base64.as_deref().unwrap_or("").len() > 8);
+
+        // 2. Rejects > 6 images
+        let seven: Vec<String> = (0..7).map(|_| "photo.jpg".to_string()).collect();
+        assert!(load_delegated_image_attachments(&ws, &seven, &patterns, false).is_err());
+
+        // 3. Rejects invalid magic bytes
+        assert!(load_delegated_image_attachments(
+            &ws,
+            &["fake.png".to_string()],
+            &patterns,
+            false
+        )
+        .is_err());
+
+        // 4. Rejects sensitive path (.env)
+        assert!(load_delegated_image_attachments(
+            &ws,
+            &[".env".to_string()],
+            &patterns,
+            false
+        )
+        .is_err());
+
+        // 5. Rejects path traversal
+        assert!(load_delegated_image_attachments(
+            &ws,
+            &["../outside.png".to_string()],
+            &patterns,
+            false
+        )
+        .is_err());
+
+        // 6. Rejects > 4 MB single image
+        let mut oversized = vec![0u8; MAX_DELEGATED_IMAGE_BYTES + 16];
+        oversized[..8].copy_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        std::fs::write(temp_dir.join("huge.png"), &oversized).unwrap();
+        assert!(load_delegated_image_attachments(
+            &ws,
+            &["huge.png".to_string()],
+            &patterns,
+            false
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }
 

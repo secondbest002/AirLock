@@ -555,10 +555,18 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     .effective_webmcp_rpc_timeout_secs();
                 let fut = async {
                     if tool_name.contains("__") {
-                        state
+                        let raw = state
                             .mcp_hub
                             .call_downstream_tool(state, ctx.source, tool_name, args)
-                            .await
+                            .await;
+                        crate::tools::apply_webmcp_output_guard(
+                            state,
+                            ctx.source,
+                            tool_name,
+                            ctx.execution_mode,
+                            raw,
+                        )
+                        .await
                     } else {
                         crate::tools::execute_tool_with_webmcp_context(
                             Arc::clone(state),
@@ -574,12 +582,11 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     }
                 };
                 tokio::pin!(fut);
-                let timeout_err = || crate::tools::ToolOutput {
-                    text: format!(
+                let timeout_err = || {
+                    crate::tools::ToolOutput::error(format!(
                         "Anti-hang timeout ({rpc_timeout_secs}s): tool '{tool_name}' memakan waktu terlalu lama. \
                         Persempit parameter 'path' ke subfolder spesifik atau gunakan start_command_job + poll_command_job untuk build/test panjang."
-                    ),
-                    is_error: true,
+                    ))
                 };
                 let output =
                     match tokio::time::timeout(Duration::from_secs(rpc_timeout_secs), &mut fut)
@@ -598,7 +605,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     "jsonrpc": "2.0",
                     "id": rpc_id,
                     "result": {
-                        "content": [{ "type": "text", "text": output.text }],
+                        "content": output.to_mcp_content_json(),
                         "isError": output.is_error
                     }
                 })

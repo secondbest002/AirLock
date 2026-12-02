@@ -975,6 +975,60 @@ fn goal_looks_complex(goal: &str) -> bool {
     COMPLEX_HINTS.iter().any(|kw| lower.contains(kw))
 }
 
+/// Returns true if `model_id` supports image/vision input for the given provider.
+pub fn is_vision_capable_model(provider: &str, model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty() || !is_agent_tool_capable_model(provider, &lower) {
+        return false;
+    }
+    match provider.trim() {
+        "gemini" => {
+            lower.contains("gemini-1.5")
+                || lower.contains("gemini-2")
+                || lower.contains("gemini-3")
+                || lower.contains("vision")
+        }
+        "anthropic" => {
+            lower.contains("claude-3")
+                || lower.contains("claude-4")
+                || lower.contains("claude-sonnet-4")
+                || lower.contains("claude-opus-4")
+                || lower.contains("claude-haiku-4")
+        }
+        _ => {
+            if lower.contains("o1-mini") || lower.contains("o1-preview") {
+                return false;
+            }
+            const VISION_HINTS: &[&str] = &[
+                "gpt-4o",
+                "gpt-4.1",
+                "gpt-4.5",
+                "gpt-5",
+                "gpt-4-turbo",
+                "gpt-4-vision",
+                "o1",
+                "o3",
+                "o4",
+                "claude-3",
+                "claude-4",
+                "claude-sonnet-4",
+                "claude-opus-4",
+                "claude-haiku-4",
+                "gemini-1.5",
+                "gemini-2",
+                "gemini-3",
+                "vision",
+                "-vl",
+                "llava",
+                "pixtral",
+                "internvl",
+                "minicpm-v",
+            ];
+            VISION_HINTS.iter().any(|tok| lower.contains(tok))
+        }
+    }
+}
+
 /// Deterministically selects the best available model for a delegated task.
 /// Priority: explicit `requested_model` -> `requested_tier` -> auto (`mode` + `goal`) -> `configured_default`.
 pub fn select_best_model_for_task(
@@ -986,13 +1040,41 @@ pub fn select_best_model_for_task(
     goal: &str,
     configured_default: &str,
 ) -> (String, String) {
+    select_best_model_for_task_with_vision(
+        provider,
+        available_models,
+        requested_model,
+        requested_tier,
+        mode,
+        goal,
+        configured_default,
+        false,
+    )
+}
+
+/// Deterministically selects the best available model for a delegated task,
+/// optionally requiring vision capability (`requires_vision = true`).
+#[allow(clippy::too_many_arguments)]
+pub fn select_best_model_for_task_with_vision(
+    provider: &str,
+    available_models: &[crate::local_agent::GeminiModelInfo],
+    requested_model: Option<&str>,
+    requested_tier: Option<&str>,
+    mode: &str,
+    goal: &str,
+    configured_default: &str,
+    requires_vision: bool,
+) -> (String, String) {
     if let Some(explicit) = requested_model.map(str::trim).filter(|s| !s.is_empty()) {
         return (explicit.to_string(), "explicit".to_string());
     }
 
     let eligible: Vec<&crate::local_agent::GeminiModelInfo> = available_models
         .iter()
-        .filter(|m| is_agent_tool_capable_model(provider, &m.id))
+        .filter(|m| {
+            is_agent_tool_capable_model(provider, &m.id)
+                && (!requires_vision || is_vision_capable_model(provider, &m.id))
+        })
         .collect();
 
     if eligible.is_empty() {
@@ -1025,7 +1107,14 @@ pub fn select_best_model_for_task(
     });
 
     match best {
-        Some(m) => (m.id.clone(), format!("auto-{target_tier}")),
+        Some(m) => (
+            m.id.clone(),
+            if requires_vision {
+                format!("auto-{target_tier}-vision")
+            } else {
+                format!("auto-{target_tier}")
+            },
+        ),
         None => (
             configured_default.trim().to_string(),
             "config-fallback".to_string(),
@@ -1138,10 +1227,7 @@ pub async fn execute_any_tool(
         let cfgs = state.resolved_downstream_mcps().await;
         let is_ro = state.mcp_hub.is_tool_read_only(&cfgs, name).await;
         if let Err(err) = enforce_run_mode_gate(&state, run_ctx, name, is_ro).await {
-            return ToolOutput {
-                text: err,
-                is_error: true,
-            };
+            return ToolOutput::error(err);
         }
         state
             .mcp_hub

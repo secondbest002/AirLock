@@ -727,6 +727,15 @@ mod tests {
         )));
         assert!(is_airlock_internal_path(Path::new(".smart-tauri-hub")));
         assert!(!is_airlock_internal_path(Path::new("src/main.rs")));
+        // Workspace-scoped .airlock/cache/ image cache must be allowed for delegated vision reads
+        assert!(!is_airlock_internal_path(Path::new(
+            ".airlock/cache/img_abcdef123456.png"
+        )));
+        assert!(is_sensitive_path(
+            Path::new(".airlock/cache/img_abcdef123456.png"),
+            &crate::config::AppConfig::default().sensitive_deny_patterns
+        )
+        .is_none());
     }
 
     #[test]

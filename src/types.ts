@@ -429,6 +429,7 @@ export interface DashboardSnapshot {
   webmcp_session_harness: boolean;
   webmcp_auto_verify_on_edit: boolean;
   webmcp_auto_handoff_dir: boolean;
+  webmcp_allow_image_content: boolean;
 }
 
 export interface ToolStepTrace {

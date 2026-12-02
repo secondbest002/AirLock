@@ -305,3 +305,62 @@ fn test_model_router_filters_non_agent_models_and_selects_by_task() {
     assert_eq!(m_fb, "gemini-2.5-flash");
     assert_eq!(r_fb, "config-fallback");
 }
+
+#[test]
+fn test_vision_capable_model_and_selection_with_vision() {
+    assert!(is_vision_capable_model("gemini", "gemini-2.5-flash"));
+    assert!(is_vision_capable_model("gemini", "gemini-2.5-pro"));
+    assert!(!is_vision_capable_model("gemini", "text-embedding-004"));
+    assert!(!is_vision_capable_model("gemini", "gemini-1.0-pro"));
+
+    assert!(is_vision_capable_model("anthropic", "claude-sonnet-4-20250514"));
+    assert!(is_vision_capable_model("anthropic", "claude-3-5-sonnet-20241022"));
+    assert!(!is_vision_capable_model("anthropic", "claude-2.1"));
+
+    assert!(is_vision_capable_model("openai_compat", "gpt-4o"));
+    assert!(is_vision_capable_model("openai_compat", "qwen2.5-vl-72b"));
+    assert!(!is_vision_capable_model("openai_compat", "deepseek-reasoner"));
+    assert!(!is_vision_capable_model("openai_compat", "o1-mini"));
+
+    let openai_catalog = vec![
+        crate::local_agent::GeminiModelInfo {
+            id: "deepseek-reasoner".to_string(),
+            display_name: "DeepSeek R1".to_string(),
+            description: String::new(),
+            input_token_limit: 128_000,
+        },
+        crate::local_agent::GeminiModelInfo {
+            id: "gpt-4o".to_string(),
+            display_name: "GPT-4o".to_string(),
+            description: String::new(),
+            input_token_limit: 128_000,
+        },
+    ];
+
+    // Without vision requirement, reasoning task picks deepseek-reasoner
+    let (m_text, _) = select_best_model_for_task_with_vision(
+        "openai_compat",
+        &openai_catalog,
+        None,
+        Some("reasoning"),
+        "read_only",
+        "Deep audit",
+        "gpt-4o",
+        false,
+    );
+    assert_eq!(m_text, "deepseek-reasoner");
+
+    // With vision requirement, text-only deepseek-reasoner is filtered out in favor of gpt-4o
+    let (m_vis, r_vis) = select_best_model_for_task_with_vision(
+        "openai_compat",
+        &openai_catalog,
+        None,
+        Some("reasoning"),
+        "read_only",
+        "Inspect UI screenshot",
+        "deepseek-reasoner",
+        true,
+    );
+    assert_eq!(m_vis, "gpt-4o");
+    assert_eq!(r_vis, "auto-reasoning-vision");
+}
