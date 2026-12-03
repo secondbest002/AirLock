@@ -581,26 +581,24 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         .await
                     }
                 };
-                tokio::pin!(fut);
                 let timeout_err = || {
                     crate::tools::ToolOutput::error(format!(
                         "Anti-hang timeout ({rpc_timeout_secs}s): tool '{tool_name}' memakan waktu terlalu lama. \
                         Persempit parameter 'path' ke subfolder spesifik atau gunakan start_command_job + poll_command_job untuk build/test panjang."
                     ))
                 };
-                let output =
-                    match tokio::time::timeout(Duration::from_secs(rpc_timeout_secs), &mut fut)
-                        .await
-                    {
-                        Ok(out) => out,
-                        Err(_) if !state.pending_tool_approvals.read().await.is_empty() => {
-                            match tokio::time::timeout(Duration::from_secs(70), &mut fut).await {
-                                Ok(out) => out,
-                                Err(_) => timeout_err(),
-                            }
-                        }
-                        Err(_) => timeout_err(),
-                    };
+                let output = match await_tool_call_with_hitl_extension(
+                    state,
+                    fut,
+                    Duration::from_secs(rpc_timeout_secs),
+                    Duration::from_secs(70),
+                    2,
+                )
+                .await
+                {
+                    Ok(out) => out,
+                    Err(()) => timeout_err(),
+                };
                 json!({
                     "jsonrpc": "2.0",
                     "id": rpc_id,
@@ -669,6 +667,36 @@ pub(crate) async fn handle_single_rpc_with_request_context(
         }),
     };
     Some(result_body)
+}
+
+async fn has_active_hitl(state: &AppState) -> bool {
+    !state.pending_tool_approvals.read().await.is_empty()
+        || !state.pending_elicitations.read().await.is_empty()
+}
+
+async fn await_tool_call_with_hitl_extension<F>(
+    state: &AppState,
+    fut: F,
+    base_timeout: Duration,
+    extension_window: Duration,
+    max_extensions: usize,
+) -> Result<crate::tools::ToolOutput, ()>
+where
+    F: std::future::Future<Output = crate::tools::ToolOutput>,
+{
+    tokio::pin!(fut);
+    if let Ok(out) = tokio::time::timeout(base_timeout, &mut fut).await {
+        return Ok(out);
+    }
+    for _ in 0..max_extensions {
+        if !has_active_hitl(state).await {
+            return Err(());
+        }
+        if let Ok(out) = tokio::time::timeout(extension_window, &mut fut).await {
+            return Ok(out);
+        }
+    }
+    Err(())
 }
 
 #[cfg(test)]
@@ -741,6 +769,63 @@ mod init_instructions_tests {
             "Task instructions exceeded 1200 chars ({}):\n{task_instr}",
             task_instr.chars().count()
         );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_tool_call_timeout_extends_when_elicitation_is_pending() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_rpc_elicitation_ext_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+
+        let state = AppState::new(base_dir.clone());
+
+        // 1. Without pending approvals or elicitations, exceeding base_timeout returns Err(())
+        let no_hitl = await_tool_call_with_hitl_extension(
+            &state,
+            async {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                crate::tools::ToolOutput::ok("too late")
+            },
+            Duration::from_millis(30),
+            Duration::from_millis(150),
+            2,
+        )
+        .await;
+        assert!(no_hitl.is_err(), "must time out when no HITL is active");
+
+        // 2. With an active pending_elicitation, base_timeout extends and resolves cleanly
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        state.pending_elicitations.write().await.insert(
+            "elic-1".to_string(),
+            (
+                crate::state::PendingElicitation {
+                    request_id: "elic-1".to_string(),
+                    server_id: "srv-1".to_string(),
+                    server_name: "Demo MCP".to_string(),
+                    message: "Provide confirmation".to_string(),
+                    requested_schema: None,
+                    created_at: "12:00:00".to_string(),
+                },
+                tx,
+            ),
+        );
+
+        let with_elic = await_tool_call_with_hitl_extension(
+            &state,
+            async {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                crate::tools::ToolOutput::ok("elicitation resolved")
+            },
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+            2,
+        )
+        .await;
+        let out = with_elic.expect("must extend timeout while elicitation is pending");
+        assert!(!out.is_error);
+        assert_eq!(out.content, "elicitation resolved");
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

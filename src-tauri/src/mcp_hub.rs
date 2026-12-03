@@ -40,6 +40,7 @@ pub struct StdioMcpProcess {
     stdin: BufWriter<ChildStdin>,
     stdout_lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
+    stream_dirty: bool,
 }
 
 impl Drop for StdioMcpProcess {
@@ -99,6 +100,7 @@ impl StdioMcpProcess {
             stdin: BufWriter::new(stdin),
             stdout_lines: BufReader::new(stdout).lines(),
             next_id: 1,
+            stream_dirty: false,
         })
     }
 
@@ -129,9 +131,10 @@ impl StdioMcpProcess {
             "method": method,
             "params": params
         });
+        self.stream_dirty = true;
         self.send_line(&payload).await?;
 
-        tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
             while let Ok(Some(line)) = self.stdout_lines.next_line().await {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -146,7 +149,11 @@ impl StdioMcpProcess {
             Err("Stdio MCP menutup stdout sebelum merespons.".to_string())
         })
         .await
-        .map_err(|_| format!("Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'."))?
+        .map_err(|_| format!("Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'."))?;
+        if res.is_ok() {
+            self.stream_dirty = false;
+        }
+        res
     }
 
     async fn request_with_elicitation(
@@ -166,6 +173,7 @@ impl StdioMcpProcess {
             "method": method,
             "params": params
         });
+        self.stream_dirty = true;
         self.send_line(&payload).await?;
 
         loop {
@@ -193,6 +201,7 @@ impl StdioMcpProcess {
             };
 
             if val.get("id").and_then(|v| v.as_u64()) == Some(id) && val.get("method").is_none() {
+                self.stream_dirty = false;
                 return Ok(val);
             }
 
@@ -852,6 +861,10 @@ impl McpHubManager {
             };
             let mut guard = stdio_arc.lock().await;
             let mut respawned = false;
+            if guard.as_ref().map(|p| p.stream_dirty).unwrap_or(false) {
+                // Previous request was cancelled/timed out mid-frame; drop old child to force clean respawn
+                *guard = None;
+            }
             if guard.is_none() {
                 match StdioMcpProcess::spawn(&cfg).await {
                     Ok(mut p) => {
