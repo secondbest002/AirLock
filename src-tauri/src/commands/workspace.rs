@@ -375,6 +375,56 @@ pub async fn toggle_pin_workspace(
     Ok(snap)
 }
 
+#[cfg(target_os = "windows")]
+fn resolve_vscode_from_bin_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let direct_exe = dir.join("Code.exe");
+    if direct_exe.is_file() {
+        return Some(direct_exe);
+    }
+    let code_cmd = dir.join("code.cmd");
+    if code_cmd.is_file() {
+        if let Some(parent_exe) = dir.parent().map(|p| p.join("Code.exe")) {
+            if parent_exe.is_file() {
+                return Some(parent_exe);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_vscode_executable() -> Option<std::path::PathBuf> {
+    let mut standard_candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        standard_candidates.push(
+            std::path::PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("Microsoft VS Code")
+                .join("Code.exe"),
+        );
+    }
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(pf) = std::env::var_os(env_key) {
+            standard_candidates.push(
+                std::path::PathBuf::from(pf)
+                    .join("Microsoft VS Code")
+                    .join("Code.exe"),
+            );
+        }
+    }
+    if let Some(found) = standard_candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if let Some(found) = resolve_vscode_from_bin_dir(&dir) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn open_in_editor(
     state: State<'_, Arc<AppState>>,
@@ -412,11 +462,15 @@ pub async fn open_in_editor(
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
-                std::process::Command::new("cmd.exe")
-                    .args(["/C", "code", "-g", &clean_path])
+                let code_exe = resolve_vscode_executable().ok_or_else(|| {
+                    "VS Code (Code.exe) tidak ditemukan di lokasi instalasi standar atau PATH."
+                        .to_string()
+                })?;
+                std::process::Command::new(&code_exe)
+                    .args(["-g", &clean_path])
                     .creation_flags(0x08000000)
                     .spawn()
-                    .map_err(|e| format!("Gagal membuka VS Code: {e}"))?;
+                    .map_err(|e| format!("Gagal membuka VS Code ({}): {e}", code_exe.display()))?;
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -500,4 +554,25 @@ pub async fn trust_workspace_hooks(
     let status = hooks::trust_workspace_hooks(&state, &ws, &expected_sha256).await?;
     state.emit_dashboard().await;
     Ok(status)
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_vscode_from_bin_dir_prefers_direct_code_exe_without_cmd() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_vscode_resolve_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let bin_dir = temp_dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let code_exe = temp_dir.join("Code.exe");
+        std::fs::write(&code_exe, b"stub").unwrap();
+        std::fs::write(bin_dir.join("code.cmd"), b"@echo off").unwrap();
+
+        let resolved = resolve_vscode_from_bin_dir(&bin_dir);
+        assert_eq!(resolved.as_deref(), Some(code_exe.as_path()));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

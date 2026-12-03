@@ -122,18 +122,27 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             header::WWW_AUTHENTICATE,
         ]);
 
-    let register_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
-        10,
-        Duration::from_secs(60),
-    ));
-    let token_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
-        30,
-        Duration::from_secs(60),
-    ));
-    let authorize_limiter = Arc::new(rate_limit::SlidingWindowLimiter::new(
-        30,
-        Duration::from_secs(60),
-    ));
+    let register_limiter = rate_limit::RateLimitLayerState {
+        limiter: Arc::new(rate_limit::SlidingWindowLimiter::new(
+            10,
+            Duration::from_secs(60),
+        )),
+        app_state: state.clone(),
+    };
+    let token_limiter = rate_limit::RateLimitLayerState {
+        limiter: Arc::new(rate_limit::SlidingWindowLimiter::new(
+            30,
+            Duration::from_secs(60),
+        )),
+        app_state: state.clone(),
+    };
+    let authorize_limiter = rate_limit::RateLimitLayerState {
+        limiter: Arc::new(rate_limit::SlidingWindowLimiter::new(
+            30,
+            Duration::from_secs(60),
+        )),
+        app_state: state.clone(),
+    };
 
     Router::new()
         .route("/health", get(handle_health))
@@ -225,11 +234,14 @@ pub async fn start_server(state: Arc<AppState>) -> Result<(), String> {
     let state_for_task = state.clone();
 
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = rx.await;
+        })
+        .await;
         state_for_task.server_running.store(false, Ordering::SeqCst);
         state_for_task.emit_dashboard().await;
     });

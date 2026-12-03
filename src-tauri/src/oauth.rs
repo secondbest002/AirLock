@@ -144,6 +144,11 @@ fn redirect_oauth_error(
     resp
 }
 
+pub const MAX_OAUTH_CLIENTS: usize = 128;
+pub const MAX_REDIRECT_URIS_PER_CLIENT: usize = 10;
+pub const MAX_CLIENT_NAME_CHARS: usize = 128;
+pub const MAX_REDIRECT_URI_CHARS: usize = 512;
+
 pub async fn handle_oauth_register(
     State(state): State<Arc<AppState>>,
     Json(meta): Json<Value>,
@@ -157,6 +162,28 @@ pub async fn handle_oauth_register(
                 .collect()
         })
         .unwrap_or_default();
+
+    if raw_uris.len() > MAX_REDIRECT_URIS_PER_CLIENT {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_redirect_uri",
+                "error_description": format!("Maximum {MAX_REDIRECT_URIS_PER_CLIENT} redirect_uris allowed per client")
+            })),
+        )
+            .into_response();
+    }
+
+    if raw_uris.iter().any(|u| u.len() > MAX_REDIRECT_URI_CHARS) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_redirect_uri",
+                "error_description": format!("Each redirect_uri must be at most {MAX_REDIRECT_URI_CHARS} bytes")
+            })),
+        )
+            .into_response();
+    }
 
     let redirect_uris: Vec<String> = raw_uris
         .iter()
@@ -178,7 +205,15 @@ pub async fn handle_oauth_register(
     let client_name = meta
         .get("client_name")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(MAX_CLIENT_NAME_CHARS)
+                .collect::<String>()
+        })
         .filter(|s| !s.is_empty());
 
     let requested_method = meta
@@ -198,8 +233,32 @@ pub async fn handle_oauth_register(
     };
     let now = AppState::now_epoch_secs();
 
+    prune_stale_oauth_clients(&state, STALE_OAUTH_CLIENT_MAX_AGE_SECS).await;
+
+    let mut evicted_id: Option<String> = None;
     {
         let mut clients = state.oauth_clients.write().await;
+        if clients.len() >= MAX_OAUTH_CLIENTS {
+            let oldest_untrusted = clients
+                .values()
+                .filter(|c| !c.trusted)
+                .min_by_key(|c| c.last_used_epoch.unwrap_or(c.created_at_epoch))
+                .map(|c| c.client_id.clone());
+
+            if let Some(old_id) = oldest_untrusted {
+                clients.remove(&old_id);
+                evicted_id = Some(old_id);
+            } else {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({
+                        "error": "client_limit_reached",
+                        "error_description": format!("Maximum {MAX_OAUTH_CLIENTS} trusted OAuth clients reached. Revoke unused clients first.")
+                    })),
+                )
+                    .into_response();
+            }
+        }
         clients.insert(
             client_id.clone(),
             OAuthClient {
@@ -213,6 +272,29 @@ pub async fn handle_oauth_register(
                 last_used_epoch: None,
             },
         );
+    }
+    if let Some(old_id) = evicted_id {
+        state
+            .oauth_access_tokens
+            .write()
+            .await
+            .retain(|_, rec| rec.client_id != old_id);
+        state
+            .oauth_refresh_tokens
+            .write()
+            .await
+            .retain(|_, rec| rec.client_id != old_id);
+        state
+            .oauth_codes
+            .write()
+            .await
+            .retain(|_, code| code.client_id != old_id);
+        state
+            .provider_secrets
+            .write()
+            .await
+            .oauth_client_secrets
+            .remove(&old_id);
     }
     state.save_auth_state().await;
     state.emit_dashboard().await;
@@ -913,4 +995,90 @@ pub async fn prune_stale_oauth_clients(state: &AppState, max_age_secs: u64) -> u
     state.save_auth_state().await;
     state.emit_dashboard().await;
     stale_ids.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_oauth_register_enforces_redirect_uri_and_client_caps() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_caps_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+
+        // 1. > MAX_REDIRECT_URIS_PER_CLIENT rejected with 400
+        let too_many_uris: Vec<String> = (0..=MAX_REDIRECT_URIS_PER_CLIENT)
+            .map(|i| format!("https://example.com/cb/{i}"))
+            .collect();
+        let resp = handle_oauth_register(
+            State(state.clone()),
+            Json(json!({
+                "client_name": "ExcessiveURIs",
+                "redirect_uris": too_many_uris
+            })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Fill with MAX_OAUTH_CLIENTS untrusted clients, then register one more -> evicts oldest untrusted
+        let now = AppState::now_epoch_secs();
+        {
+            let mut clients = state.oauth_clients.write().await;
+            for i in 0..MAX_OAUTH_CLIENTS {
+                let cid = format!("mcp_seed_{i}");
+                clients.insert(
+                    cid.clone(),
+                    OAuthClient {
+                        client_id: cid,
+                        client_secret: String::new(),
+                        auth_method: "none".to_string(),
+                        client_name: Some(format!("Seed {i}")),
+                        redirect_uris: vec!["https://example.com/cb".to_string()],
+                        trusted: false,
+                        created_at_epoch: now - (MAX_OAUTH_CLIENTS as u64 - i as u64),
+                        last_used_epoch: None,
+                    },
+                );
+            }
+        }
+
+        let resp_evict = handle_oauth_register(
+            State(state.clone()),
+            Json(json!({
+                "client_name": "  New\x07Client  ",
+                "redirect_uris": ["https://example.com/cb"]
+            })),
+        )
+        .await;
+        assert_eq!(resp_evict.status(), StatusCode::CREATED);
+        {
+            let clients = state.oauth_clients.read().await;
+            assert_eq!(clients.len(), MAX_OAUTH_CLIENTS);
+            assert!(
+                !clients.contains_key("mcp_seed_0"),
+                "oldest untrusted client should have been evicted"
+            );
+        }
+
+        // 3. When all MAX_OAUTH_CLIENTS are trusted, reject with 429
+        {
+            let mut clients = state.oauth_clients.write().await;
+            for c in clients.values_mut() {
+                c.trusted = true;
+            }
+        }
+        let resp_full = handle_oauth_register(
+            State(state.clone()),
+            Json(json!({
+                "client_name": "BlockedByTrustedCap",
+                "redirect_uris": ["https://example.com/cb"]
+            })),
+        )
+        .await;
+        assert_eq!(resp_full.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

@@ -76,19 +76,31 @@ mod win_dpapi {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretsLoadOutcome {
+    Loaded(ProviderSecrets),
+    NotFound,
+    Corrupted { error: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct SecretsStore {
     pub path: Option<PathBuf>,
+    load_corrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SecretsStore {
     pub fn new_none() -> Self {
-        Self { path: None }
+        Self {
+            path: None,
+            load_corrupted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 
     pub fn new_persistent(data_dir: PathBuf) -> Self {
         Self {
             path: Some(data_dir.join("secrets.dpapi")),
+            load_corrupted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -209,6 +221,21 @@ impl SecretsStore {
         #[cfg(not(target_os = "windows"))]
         let payload = json_str;
 
+        if self.load_corrupted.load(std::sync::atomic::Ordering::SeqCst) && path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let backup_path = path.with_extension(format!("dpapi.bak-{ts}"));
+            std::fs::copy(path, &backup_path).map_err(|e| {
+                format!(
+                    "Gagal mencadangkan file secrets.dpapi lama sebelum menulis ulang (penulisan dibatalkan demi keamanan): {e}"
+                )
+            })?;
+            self.load_corrupted
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
         let tmp = path.with_extension("dpapi.tmp");
         std::fs::write(&tmp, &payload)
             .map_err(|e| format!("Gagal menulis tmp secrets: {e}"))?;
@@ -230,23 +257,64 @@ impl SecretsStore {
         Ok(())
     }
 
-    pub fn load(&self) -> ProviderSecrets {
+    pub fn load_checked(&self) -> SecretsLoadOutcome {
         let Some(path) = &self.path else {
-            return ProviderSecrets::default();
+            return SecretsLoadOutcome::NotFound;
         };
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return ProviderSecrets::default();
+        let raw = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return SecretsLoadOutcome::NotFound;
+            }
+            Err(e) => {
+                self.load_corrupted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return SecretsLoadOutcome::Corrupted {
+                    error: format!("Gagal membaca secrets file: {e}"),
+                };
+            }
         };
         if raw.trim().is_empty() {
-            return ProviderSecrets::default();
+            return SecretsLoadOutcome::NotFound;
         }
 
         #[cfg(target_os = "windows")]
-        let decoded = Self::dpapi_decrypt(&raw).unwrap_or_default();
+        let decoded = match Self::dpapi_decrypt(&raw) {
+            Ok(plain) => plain,
+            Err(e) => {
+                self.load_corrupted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return SecretsLoadOutcome::Corrupted {
+                    error: format!("Dekripsi DPAPI gagal: {e}"),
+                };
+            }
+        };
         #[cfg(not(target_os = "windows"))]
         let decoded = raw;
 
-        serde_json::from_str::<ProviderSecrets>(&decoded).unwrap_or_default()
+        match serde_json::from_str::<ProviderSecrets>(&decoded) {
+            Ok(secrets) => {
+                self.load_corrupted
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                SecretsLoadOutcome::Loaded(secrets)
+            }
+            Err(e) => {
+                self.load_corrupted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                SecretsLoadOutcome::Corrupted {
+                    error: format!("Format JSON secrets rusak: {e}"),
+                }
+            }
+        }
+    }
+
+    pub fn load(&self) -> ProviderSecrets {
+        match self.load_checked() {
+            SecretsLoadOutcome::Loaded(secrets) => secrets,
+            SecretsLoadOutcome::NotFound | SecretsLoadOutcome::Corrupted { .. } => {
+                ProviderSecrets::default()
+            }
+        }
     }
 }
 
@@ -435,5 +503,48 @@ mod tests {
 
         let short = export_encrypted_vault(&secrets, "short");
         assert!(short.is_err());
+    }
+
+    #[test]
+    fn test_corrupted_secrets_file_returns_corrupted_and_backs_up_before_save() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_secrets_corrupt_backup_test");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let store = SecretsStore::new_persistent(temp_dir.clone());
+        let secrets_path = temp_dir.join("secrets.dpapi");
+        let corrupt_bytes = "NOT_VALID_DPAPI_OR_JSON_PAYLOAD_12345";
+        fs::write(&secrets_path, corrupt_bytes).unwrap();
+
+        match store.load_checked() {
+            SecretsLoadOutcome::Corrupted { .. } => {}
+            other => panic!("expected Corrupted outcome, got {other:?}"),
+        }
+
+        let mut fresh = ProviderSecrets::default();
+        fresh.gemini_api_key = "AIzaFreshAfterRecovery".to_string();
+        store.save(&fresh).unwrap();
+
+        let backups: Vec<_> = fs::read_dir(&temp_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("secrets.dpapi.bak-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "must create a .bak-* backup before overwriting corrupted secrets");
+        assert_eq!(
+            fs::read_to_string(backups[0].path()).unwrap(),
+            corrupt_bytes
+        );
+
+        match store.load_checked() {
+            SecretsLoadOutcome::Loaded(loaded) => assert_eq!(loaded, fresh),
+            other => panic!("expected Loaded after save, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

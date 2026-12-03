@@ -2710,11 +2710,18 @@ async fn test_oauth_register_body_limit_and_rate_limit() {
     fs::create_dir_all(&temp_dir).unwrap();
 
     let state = Arc::new(AppState::new(temp_dir.clone()));
+    state
+        .tunnel_running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = build_router(state.clone());
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     let client = reqwest::Client::new();
