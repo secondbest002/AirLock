@@ -34,7 +34,17 @@ export function $(id: string): HTMLElement {
   return el;
 }
 
-export function setToast(msg: string, kind: ToastKind = "info"): void {
+export interface ToastActionOptions {
+  actionLabel: string;
+  onAction: () => void | Promise<void>;
+  timeoutMs?: number;
+}
+
+export function setToast(
+  msg: string,
+  kind: ToastKind = "info",
+  options?: ToastActionOptions
+): void {
   $("toast-region").textContent = msg;
   const stack = document.getElementById("toast-stack");
   if (!stack || !msg.trim()) return;
@@ -54,11 +64,23 @@ export function setToast(msg: string, kind: ToastKind = "info"): void {
   text.textContent = msg;
 
   item.append(dot, text);
+  if (options?.actionLabel) {
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "btn-chip";
+    actionBtn.textContent = options.actionLabel;
+    actionBtn.addEventListener("click", () => {
+      item.remove();
+      void options.onAction();
+    });
+    item.appendChild(actionBtn);
+  }
   stack.appendChild(item);
 
+  const duration = options?.timeoutMs ?? (options?.actionLabel ? 12000 : 3400);
   window.setTimeout(() => {
     item.remove();
-  }, 3400);
+  }, duration);
 }
 
 export async function copyToClipboard(text: string, label: string): Promise<void> {

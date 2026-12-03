@@ -270,6 +270,7 @@ pub async fn handle_oauth_register(
                 trusted: false,
                 created_at_epoch: now,
                 last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
             },
         );
     }
@@ -869,6 +870,27 @@ pub async fn resolve_oauth_consent(
     Ok(())
 }
 
+pub async fn update_oauth_client_policy(
+    state: &AppState,
+    client_id: &str,
+    policy: crate::state::ClientScopePolicy,
+) -> Result<(), String> {
+    let cid = client_id.trim();
+    if cid.is_empty() {
+        return Err("client_id tidak boleh kosong.".to_string());
+    }
+    {
+        let mut clients = state.oauth_clients.write().await;
+        let client = clients
+            .get_mut(cid)
+            .ok_or_else(|| format!("OAuth client '{cid}' tidak ditemukan."))?;
+        client.policy = policy;
+    }
+    state.save_auth_state().await;
+    state.emit_dashboard().await;
+    Ok(())
+}
+
 pub async fn revoke_oauth_client(state: &AppState, client_id: &str) -> Result<String, String> {
     let removed = {
         let mut clients = state.oauth_clients.write().await;
@@ -1039,6 +1061,7 @@ mod tests {
                         trusted: false,
                         created_at_epoch: now - (MAX_OAUTH_CLIENTS as u64 - i as u64),
                         last_used_epoch: None,
+                        policy: crate::state::ClientScopePolicy::default(),
                     },
                 );
             }

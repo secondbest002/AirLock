@@ -1,4 +1,4 @@
-use super::auth::{McpToolProfile, WebMcpExecutionMode};
+use super::auth::{AuthPrincipal, McpToolProfile, WebMcpExecutionMode};
 use crate::state::AppState;
 use crate::tools::mcp_tools_list_for_profile;
 use crate::workspace::{build_workspace_summaries, clean_path_string, default_alias_for_path};
@@ -13,6 +13,32 @@ pub(crate) struct RpcRequestContext<'a> {
     pub execution_mode: WebMcpExecutionMode,
     pub source: &'a str,
     pub session_id: Option<&'a str>,
+    pub principal: Option<&'a AuthPrincipal>,
+}
+
+fn is_mutating_tool_call(tool_name: &str, args: Option<&Value>) -> bool {
+    match tool_name {
+        "write_file_jailed"
+        | "multi_surgical_edit"
+        | "surgical_edit"
+        | "patch_and_verify"
+        | "file_ops"
+        | "run_command"
+        | "run_command_compressed"
+        | "start_command_job"
+        | "stop_command_job" => true,
+        "git_ops" => args
+            .and_then(|a| a.get("op"))
+            .and_then(|v| v.as_str())
+            .map(|op| matches!(op, "add" | "commit"))
+            .unwrap_or(false),
+        "delegate_local_agent" => args
+            .and_then(|a| a.get("mode"))
+            .and_then(|v| v.as_str())
+            .map(|m| m.eq_ignore_ascii_case("execute"))
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 async fn build_mcp_initialize_instructions(
@@ -186,6 +212,7 @@ pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Opt
             execution_mode: WebMcpExecutionMode::Chat,
             source: "Stdio",
             session_id: None,
+            principal: None,
         },
     )
     .await
@@ -206,6 +233,7 @@ pub(crate) async fn handle_single_rpc_with_context(
             execution_mode: WebMcpExecutionMode::Chat,
             source: "WebMCP",
             session_id: None,
+            principal: None,
         },
     )
     .await
@@ -371,6 +399,14 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             let cfgs = state.resolved_downstream_mcps().await;
             let agg = state.mcp_hub.list_aggregated_tools(&cfgs).await;
             merged_tools.extend(agg);
+            if let Some(AuthPrincipal::OAuthClient { policy, .. }) = ctx.principal {
+                merged_tools.retain(|tool| {
+                    let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    policy
+                        .is_tool_allowed(name, is_mutating_tool_call(name, None))
+                        .is_ok()
+                });
+            }
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -516,6 +552,47 @@ pub(crate) async fn handle_single_rpc_with_request_context(
         "tools/call" => {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if let Some(AuthPrincipal::OAuthClient { policy, .. }) = ctx.principal {
+                if let Err(reason) =
+                    policy.is_tool_allowed(tool_name, is_mutating_tool_call(tool_name, Some(&args)))
+                {
+                    let denied = crate::tools::ToolOutput::error(reason);
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "content": denied.to_mcp_content_json(),
+                            "isError": true
+                        }
+                    }));
+                }
+                if !policy.allowed_workspaces.is_empty() {
+                    let requested_ws = args
+                        .get("workspace")
+                        .and_then(|v| v.as_str())
+                        .or(pinned_ws);
+                    let effective_alias = if let Some(req_ws) = requested_ws {
+                        req_ws.to_string()
+                    } else {
+                        let root = state.workspace_root.read().await.clone();
+                        default_alias_for_path(&root)
+                    };
+                    if !policy.is_workspace_allowed(&effective_alias) {
+                        let denied = crate::tools::ToolOutput::error(format!(
+                            "OAuth client policy membatasi akses workspace; workspace '@{}' tidak diizinkan.",
+                            effective_alias.trim_start_matches('@')
+                        ));
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "content": denied.to_mcp_content_json(),
+                                "isError": true
+                            }
+                        }));
+                    }
+                }
+            }
             if let Some(task_cfg) = params.get("task").and_then(|v| v.as_object()) {
                 if tool_name.trim().is_empty() {
                     json!({
@@ -826,6 +903,89 @@ mod init_instructions_tests {
         let out = with_elic.expect("must extend timeout while elicitation is pending");
         assert!(!out.is_error);
         assert_eq!(out.text, "elicitation resolved");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_oauth_client_scope_policy_enforces_workspace_readonly_and_tool_lists() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_oauth_scope_policy_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+
+        let state = Arc::new(AppState::new(base_dir.clone()));
+        let policy = crate::state::ClientScopePolicy {
+            allowed_workspaces: vec!["@docs".to_string()],
+            force_read_only: true,
+            tool_allowlist: vec!["batch_inspect".to_string(), "write_file_jailed".to_string()],
+            tool_denylist: vec!["run_command".to_string()],
+        };
+        let principal = AuthPrincipal::OAuthClient {
+            client_id: "cid_scoped".to_string(),
+            policy,
+        };
+        let ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Chat,
+            source: "WebMCP",
+            session_id: None,
+            principal: Some(&principal),
+        };
+
+        // 1. tools/list hides mutating write_file_jailed and keeps batch_inspect
+        let list_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+            ctx,
+        )
+        .await
+        .unwrap();
+        let names: Vec<String> = list_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(names.contains(&"batch_inspect".to_string()));
+        assert!(!names.contains(&"write_file_jailed".to_string()));
+        assert!(!names.contains(&"run_command".to_string()));
+
+        // 2. tools/call rejects mutating write_file_jailed due to force_read_only
+        let write_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "write_file_jailed",
+                    "arguments": { "workspace": "@docs", "path": "a.txt", "content": "x" }
+                }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(write_resp["result"]["isError"], Value::Bool(true));
+
+        // 3. tools/call rejects disallowed workspace @prod
+        let ws_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "batch_inspect",
+                    "arguments": { "workspace": "@prod", "include_overview": true }
+                }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws_resp["result"]["isError"], Value::Bool(true));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

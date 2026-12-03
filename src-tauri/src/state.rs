@@ -20,6 +20,62 @@ use crate::tauri_compat::{AppHandle, Emitter};
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientScopePolicy {
+    #[serde(default)]
+    pub allowed_workspaces: Vec<String>,
+    #[serde(default)]
+    pub force_read_only: bool,
+    #[serde(default)]
+    pub tool_allowlist: Vec<String>,
+    #[serde(default)]
+    pub tool_denylist: Vec<String>,
+}
+
+impl ClientScopePolicy {
+    pub fn is_workspace_allowed(&self, alias: &str) -> bool {
+        if self.allowed_workspaces.is_empty() {
+            return true;
+        }
+        let target = alias.trim().trim_start_matches('@');
+        self.allowed_workspaces.iter().any(|allowed| {
+            allowed
+                .trim()
+                .trim_start_matches('@')
+                .eq_ignore_ascii_case(target)
+        })
+    }
+
+    pub fn is_tool_allowed(&self, tool_name: &str, is_mutating: bool) -> Result<(), String> {
+        let name = tool_name.trim();
+        if self.force_read_only && is_mutating {
+            return Err(format!(
+                "OAuth client policy membatasi akses ke mode read_only; tool '{name}' ditolak."
+            ));
+        }
+        if self
+            .tool_denylist
+            .iter()
+            .any(|d| d.trim().eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "Tool '{name}' diblokir oleh denylist pada OAuth client policy."
+            ));
+        }
+        if !self.tool_allowlist.is_empty()
+            && !self
+                .tool_allowlist
+                .iter()
+                .any(|a| a.trim().eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "Tool '{name}' tidak termasuk dalam allowlist OAuth client policy."
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthClient {
     #[serde(default)]
@@ -37,6 +93,8 @@ pub struct OAuthClient {
     pub created_at_epoch: u64,
     #[serde(default)]
     pub last_used_epoch: Option<u64>,
+    #[serde(default)]
+    pub policy: ClientScopePolicy,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +183,7 @@ pub struct OAuthClientSummary {
     pub active_refresh_tokens: usize,
     pub created_at_epoch: u64,
     pub last_used_epoch: Option<u64>,
+    pub policy: ClientScopePolicy,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1322,6 +1381,7 @@ impl AppState {
                     active_refresh_tokens,
                     created_at_epoch: client.created_at_epoch,
                     last_used_epoch: client.last_used_epoch,
+                    policy: client.policy.clone(),
                 }
             })
             .collect();
@@ -1613,6 +1673,7 @@ mod tests {
                 trusted: true,
                 created_at_epoch: 1000,
                 last_used_epoch: None,
+                policy: ClientScopePolicy::default(),
             },
         );
         let mut legacy_access = HashMap::new();

@@ -112,16 +112,25 @@ pub(super) fn sanitize_preview(raw: &str, auth_token: &str, max_chars: usize) ->
     truncate_chars(&redacted, max_chars)
 }
 
-pub(super) async fn check_auth(
+#[derive(Debug, Clone)]
+pub(crate) enum AuthPrincipal {
+    MasterToken,
+    OAuthClient {
+        client_id: String,
+        policy: crate::state::ClientScopePolicy,
+    },
+}
+
+pub(super) async fn authenticate_request(
     state: &AppState,
     headers: &HeaderMap,
     query: &TokenQuery,
     path_token: Option<&str>,
-) -> bool {
+) -> Option<AuthPrincipal> {
     let expected = state.auth_token.read().await;
     if let Some(pt) = path_token {
         if secure_token_eq(pt.trim(), expected.as_str()) {
-            return true;
+            return Some(AuthPrincipal::MasterToken);
         }
     }
     let mut bearer_candidate: Option<String> = None;
@@ -135,7 +144,7 @@ pub(super) async fn check_auth(
             .unwrap_or(auth_val)
             .trim();
         if secure_token_eq(token_part, expected.as_str()) {
-            return true;
+            return Some(AuthPrincipal::MasterToken);
         }
         if !token_part.is_empty() {
             bearer_candidate = Some(token_part.to_string());
@@ -154,23 +163,39 @@ pub(super) async fn check_auth(
                 .map(|rec| rec.client_id.clone())
         };
         if let Some(cid) = matched_cid {
+            let mut policy = crate::state::ClientScopePolicy::default();
             if !cid.is_empty() {
                 let mut clients = state.oauth_clients.write().await;
                 if let Some(client) = clients.get_mut(&cid) {
                     client.last_used_epoch = Some(now);
+                    policy = client.policy.clone();
                 }
             }
-            return true;
+            return Some(AuthPrincipal::OAuthClient {
+                client_id: cid,
+                policy,
+            });
         }
     }
 
     if let Some(q) = &query.token {
         let expected = state.auth_token.read().await;
         if secure_token_eq(q.trim(), expected.as_str()) {
-            return true;
+            return Some(AuthPrincipal::MasterToken);
         }
     }
-    false
+    None
+}
+
+pub(super) async fn check_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &TokenQuery,
+    path_token: Option<&str>,
+) -> bool {
+    authenticate_request(state, headers, query, path_token)
+        .await
+        .is_some()
 }
 
 fn build_safe_resource_query(query: &TokenQuery) -> Option<String> {

@@ -1469,6 +1469,7 @@ rl.on("line", (line) => {
             stdin,
             stdout_lines,
             next_id: 1,
+            stream_dirty: false,
         };
 
         let hub = McpHubManager::default();

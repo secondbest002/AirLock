@@ -1,7 +1,7 @@
 use super::auth::{
-    check_auth, compute_base_url, extract_execution_mode, extract_pinned_workspace,
-    extract_tool_profile, sanitize_preview, unauthorized_response, McpToolProfile, TokenQuery,
-    WebMcpExecutionMode,
+    authenticate_request, check_auth, compute_base_url, extract_execution_mode,
+    extract_pinned_workspace, extract_tool_profile, sanitize_preview, unauthorized_response,
+    AuthPrincipal, McpToolProfile, TokenQuery, WebMcpExecutionMode,
 };
 use super::rpc::{handle_single_rpc_with_request_context, RpcRequestContext};
 use super::total_tools_count;
@@ -57,6 +57,7 @@ async fn execute_rpc_batch_hybrid(
     execution_mode: WebMcpExecutionMode,
     source: &'static str,
     session_id: Option<String>,
+    principal: Option<AuthPrincipal>,
 ) -> Vec<Value> {
     let len = messages.len();
     let mut results: Vec<Option<Value>> = vec![None; len];
@@ -75,6 +76,7 @@ async fn execute_rpc_batch_hybrid(
                     execution_mode,
                     source,
                     session_id: session_id.as_deref(),
+                    principal: principal.as_ref(),
                 };
                 results[idx] =
                     handle_single_rpc_with_request_context(&state, &messages[idx], ctx).await;
@@ -85,6 +87,7 @@ async fn execute_rpc_batch_hybrid(
                     let msg_owned = messages[pos].clone();
                     let pin_owned = pinned_ws.clone();
                     let sid_owned = session_id.clone();
+                    let principal_owned = principal.clone();
                     set.spawn(async move {
                         let ctx = RpcRequestContext {
                             pinned_ws: pin_owned.as_deref(),
@@ -92,6 +95,7 @@ async fn execute_rpc_batch_hybrid(
                             execution_mode,
                             source,
                             session_id: sid_owned.as_deref(),
+                            principal: principal_owned.as_ref(),
                         };
                         let out =
                             handle_single_rpc_with_request_context(&st, &msg_owned, ctx).await;
@@ -112,6 +116,7 @@ async fn execute_rpc_batch_hybrid(
                 execution_mode,
                 source,
                 session_id: session_id.as_deref(),
+                principal: principal.as_ref(),
             };
             results[idx] =
                 handle_single_rpc_with_request_context(&state, &messages[idx], ctx).await;
@@ -243,7 +248,7 @@ async fn process_mcp_post(
         .ok()
         .map(|raw| sanitize_preview(&raw, &auth_token, 3000));
 
-    if !check_auth(&state, &headers, &query, path_token.as_deref()).await {
+    let Some(principal) = authenticate_request(&state, &headers, &query, path_token.as_deref()).await else {
         let base = compute_base_url(&state, &headers).await;
         state
             .record_http_traffic(HttpTrafficEntry {
@@ -259,7 +264,7 @@ async fn process_mcp_post(
             })
             .await;
         return unauthorized_response(&base, Some(&query));
-    }
+    };
 
     let is_batch = payload.is_array();
     let messages = match payload {
@@ -362,6 +367,7 @@ async fn process_mcp_post(
         let msgs_bg = messages;
         let pin_bg = pinned_ws.clone();
         let sid_bg = session_id.clone();
+        let principal_bg = Some(principal.clone());
         tokio::spawn(async move {
             let res = execute_rpc_batch_hybrid(
                 st_bg,
@@ -371,6 +377,7 @@ async fn process_mcp_post(
                 execution_mode,
                 "WebMCP",
                 sid_bg,
+                principal_bg,
             )
             .await;
             let _ = tx.send(res);
@@ -454,6 +461,7 @@ async fn process_mcp_post(
             execution_mode,
             "WebMCP",
             session_id.clone(),
+            Some(principal),
         )
         .await
     };

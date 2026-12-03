@@ -932,15 +932,52 @@ async function init(): Promise<void> {
       latest_version: string;
       update_available: boolean;
       release_url: string;
+      asset_name: string | null;
+      asset_download_url: string | null;
+      checksums_download_url: string | null;
       portable_mode: boolean;
     }>("check_for_updates")
       .then((res) => {
         if (res.update_available) {
           const edition = res.portable_mode ? "Portable" : "Installer";
-          setToast(
-            `AirLock v${res.latest_version} tersedia (${edition}). Cek GitHub Releases untuk update.`,
-            "info"
-          );
+          if (res.asset_name && res.asset_download_url && res.checksums_download_url) {
+            setToast(
+              `AirLock v${res.latest_version} tersedia (${edition}). Klik tombol di bawah untuk unduh & verifikasi SHA-256.`,
+              "info",
+              {
+                actionLabel: "Download & Verify Update",
+                onAction: async () => {
+                  setToast(`Mengunduh & memverifikasi ${res.asset_name}...`, "info");
+                  try {
+                    const dl = await invoke<{
+                      asset_name: string;
+                      saved_path: string;
+                      sha256_hex: string;
+                      verified: boolean;
+                      portable_mode: boolean;
+                    }>("download_and_verify_update", {
+                      assetName: res.asset_name,
+                      assetUrl: res.asset_download_url,
+                      checksumsUrl: res.checksums_download_url,
+                      portableMode: res.portable_mode,
+                    });
+                    const msg = await invoke<string>("launch_verified_update", {
+                      savedPath: dl.saved_path,
+                      portableMode: dl.portable_mode,
+                    });
+                    setToast(`SHA-256 terverifikasi (${dl.sha256_hex.slice(0, 12)}...). ${msg}`, "info");
+                  } catch (err) {
+                    setToast(`Gagal update terverifikasi: ${String(err)}`, "warn");
+                  }
+                },
+              }
+            );
+          } else {
+            setToast(
+              `AirLock v${res.latest_version} tersedia (${edition}). Cek GitHub Releases untuk update.`,
+              "info"
+            );
+          }
         }
       })
       .catch(() => {

@@ -133,6 +133,16 @@ pub async fn resolve_oauth_consent(
 }
 
 #[tauri::command]
+pub async fn update_oauth_client_policy(
+    state: State<'_, Arc<AppState>>,
+    client_id: String,
+    policy: crate::state::ClientScopePolicy,
+) -> Result<DashboardSnapshot, String> {
+    oauth::update_oauth_client_policy(&state, &client_id, policy).await?;
+    Ok(state.snapshot().await)
+}
+
+#[tauri::command]
 pub async fn revoke_oauth_client(
     state: State<'_, Arc<AppState>>,
     client_id: String,
@@ -603,6 +613,32 @@ pub async fn check_for_updates(
     state: State<'_, Arc<AppState>>,
 ) -> Result<updater::UpdateCheckResult, String> {
     updater::check_for_updates(&state).await
+}
+
+#[tauri::command]
+pub async fn download_and_verify_update(
+    state: State<'_, Arc<AppState>>,
+    asset_name: String,
+    asset_url: String,
+    checksums_url: String,
+    portable_mode: bool,
+) -> Result<updater::UpdateDownloadResult, String> {
+    updater::download_and_verify_update(
+        &state,
+        &asset_name,
+        &asset_url,
+        &checksums_url,
+        portable_mode,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn launch_verified_update(
+    saved_path: String,
+    portable_mode: bool,
+) -> Result<String, String> {
+    updater::launch_verified_update(&saved_path, portable_mode)
 }
 
 #[tauri::command]

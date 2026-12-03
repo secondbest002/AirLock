@@ -2804,6 +2804,7 @@ async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
                 trusted: false,
                 created_at_epoch: now.saturating_sub(forty_days),
                 last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
             },
         );
         clients.insert(
@@ -2817,6 +2818,7 @@ async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
                 trusted: true,
                 created_at_epoch: now.saturating_sub(forty_days),
                 last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
             },
         );
         clients.insert(
@@ -2830,6 +2832,7 @@ async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
                 trusted: false,
                 created_at_epoch: now.saturating_sub(one_day),
                 last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
             },
         );
     }
