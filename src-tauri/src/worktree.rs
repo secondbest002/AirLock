@@ -299,7 +299,9 @@ mod tests {
         // Merge alpha atomically into base repo
         merge_worktree_as_patch(&wt_a).unwrap();
         assert_eq!(
-            std::fs::read_to_string(temp_dir.join("alpha.txt")).unwrap(),
+            std::fs::read_to_string(temp_dir.join("alpha.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "hello from alpha\n"
         );
         assert!(!wt_a.worktree_path.exists());
