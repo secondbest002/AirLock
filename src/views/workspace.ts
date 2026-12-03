@@ -320,6 +320,18 @@ function renderWorkspaceDropdown(
   }
 }
 
+let pendingDropdownSnap: DashboardSnapshot | null = null;
+let pendingDropdownOnSnapshot: ((snap: DashboardSnapshot) => void) | null = null;
+
+export function shouldDeferWorkspaceDropdownRender(
+  dropdownEl: HTMLElement,
+  activeEl: Element | null
+): boolean {
+  if (!activeEl || !dropdownEl.contains(activeEl)) return false;
+  const tag = activeEl.tagName.toUpperCase();
+  return tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA";
+}
+
 export function renderWorkspaceView(
   snap: DashboardSnapshot,
   onSnapshot: (snap: DashboardSnapshot) => void
@@ -365,10 +377,13 @@ export function renderWorkspaceView(
     starSvg.setAttribute("fill", isPinned ? "currentColor" : "none");
   }
 
-  if (
-    !$("workspace-dropdown").contains(document.activeElement) ||
-    document.activeElement?.tagName !== "SELECT"
-  ) {
+  const dropdownEl = $("workspace-dropdown");
+  if (shouldDeferWorkspaceDropdownRender(dropdownEl, document.activeElement)) {
+    pendingDropdownSnap = snap;
+    pendingDropdownOnSnapshot = onSnapshot;
+  } else {
+    pendingDropdownSnap = null;
+    pendingDropdownOnSnapshot = null;
     renderWorkspaceDropdown(snap, onSnapshot);
   }
 }
@@ -430,6 +445,20 @@ export function initWorkspaceView(
   const dropdown = $("workspace-dropdown");
   dropdown.addEventListener("click", (e) => {
     e.stopPropagation();
+  });
+  dropdown.addEventListener("focusout", (e) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (
+      pendingDropdownSnap &&
+      pendingDropdownOnSnapshot &&
+      (!nextTarget || !dropdown.contains(nextTarget))
+    ) {
+      const snapToFlush = pendingDropdownSnap;
+      const cbToFlush = pendingDropdownOnSnapshot;
+      pendingDropdownSnap = null;
+      pendingDropdownOnSnapshot = null;
+      renderWorkspaceDropdown(snapToFlush, cbToFlush);
+    }
   });
 
   const toggleBtn = $("btn-recent-workspaces");

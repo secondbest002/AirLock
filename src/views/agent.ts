@@ -136,6 +136,7 @@ const pendingAttachments: AgentAttachment[] = [];
 
 let lastSnap: DashboardSnapshot | null = null;
 let loadedWorkspaceForSessions: string | null = null;
+let workspaceLoadSeq = 0;
 let workspaceSessions: ChatSession[] = [];
 let workspaceWorkflows: WorkflowSummary[] = [];
 let currentSessionId: string = generateSessionId();
@@ -152,6 +153,7 @@ let runTurnFlowRef:
   | null = null;
 
 let activeStreamState: {
+  sessionId: string;
   thoughtText: string;
   bodyText: string;
   thoughtBox: HTMLDetailsElement;
@@ -208,7 +210,17 @@ export function updateAgentStepStatus(text: string): void {
   renderElapsedRunStatus();
 }
 
+export function shouldAcceptStreamEvent(
+  payloadSessionId: string,
+  activeViewSessionId: string,
+  streamSessionId: string | null
+): boolean {
+  if (!streamSessionId) return false;
+  return payloadSessionId === activeViewSessionId && streamSessionId === activeViewSessionId;
+}
+
 export function updateAgentStepStatusV2(payload: AgentStepV2Payload): void {
+  if (payload.session_id !== currentSessionId) return;
   if (activeTurnSessionId && payload.session_id !== activeTurnSessionId) return;
   if (!activeTurnRunId && payload.run_id) {
     activeTurnRunId = payload.run_id;
@@ -218,7 +230,9 @@ export function updateAgentStepStatusV2(payload: AgentStepV2Payload): void {
 
 export function appendAgentThoughtChunkV2(payload: AgentThoughtV2Payload): void {
   if (!activeStreamState || !payload.delta) return;
-  if (activeTurnSessionId && payload.session_id !== activeTurnSessionId) return;
+  if (!shouldAcceptStreamEvent(payload.session_id, currentSessionId, activeStreamState.sessionId)) {
+    return;
+  }
   activeStreamState.thoughtText += payload.delta;
   activeStreamState.thoughtBox.hidden = false;
   activeStreamState.thoughtPre.textContent = activeStreamState.thoughtText;
@@ -227,7 +241,9 @@ export function appendAgentThoughtChunkV2(payload: AgentThoughtV2Payload): void 
 
 export function appendAgentTextChunkV2(payload: AgentChunkV2Payload): void {
   if (!activeStreamState || !payload.delta) return;
-  if (activeTurnSessionId && payload.session_id !== activeTurnSessionId) return;
+  if (!shouldAcceptStreamEvent(payload.session_id, currentSessionId, activeStreamState.sessionId)) {
+    return;
+  }
   activeStreamState.bodyText += payload.delta;
   activeStreamState.bodyEl.textContent = activeStreamState.bodyText;
   activeStreamState.transcriptEl.scrollTop = activeStreamState.transcriptEl.scrollHeight;
@@ -390,7 +406,7 @@ export function isAgentTurnActive(): boolean {
 }
 
 export function appendAgentThoughtChunk(delta: string): void {
-  if (!activeStreamState || !delta) return;
+  if (!activeStreamState || !delta || activeStreamState.sessionId !== currentSessionId) return;
   activeStreamState.thoughtText += delta;
   activeStreamState.thoughtBox.hidden = false;
   activeStreamState.thoughtPre.textContent = activeStreamState.thoughtText;
@@ -398,7 +414,7 @@ export function appendAgentThoughtChunk(delta: string): void {
 }
 
 export function appendAgentTextChunk(delta: string): void {
-  if (!activeStreamState || !delta) return;
+  if (!activeStreamState || !delta || activeStreamState.sessionId !== currentSessionId) return;
   activeStreamState.bodyText += delta;
   activeStreamState.bodyEl.textContent = activeStreamState.bodyText;
   activeStreamState.transcriptEl.scrollTop = activeStreamState.transcriptEl.scrollHeight;
@@ -734,20 +750,28 @@ function renderSessionSelector(): void {
   }
 }
 
-async function loadWorkspaceSessions(): Promise<void> {
+async function loadWorkspaceSessions(seq?: number): Promise<void> {
+  const mySeq = seq ?? workspaceLoadSeq;
   try {
-    workspaceSessions = await invoke<ChatSession[]>("list_chat_sessions");
+    const sessions = await invoke<ChatSession[]>("list_chat_sessions");
+    if (mySeq !== workspaceLoadSeq) return;
+    workspaceSessions = sessions;
     renderSessionSelector();
   } catch {
+    if (mySeq !== workspaceLoadSeq) return;
     workspaceSessions = [];
     renderSessionSelector();
   }
 }
 
-async function loadWorkspaceWorkflows(): Promise<void> {
+async function loadWorkspaceWorkflows(seq?: number): Promise<void> {
+  const mySeq = seq ?? workspaceLoadSeq;
   try {
-    workspaceWorkflows = await invoke<WorkflowSummary[]>("list_workflows");
+    const workflows = await invoke<WorkflowSummary[]>("list_workflows");
+    if (mySeq !== workspaceLoadSeq) return;
+    workspaceWorkflows = workflows;
   } catch {
+    if (mySeq !== workspaceLoadSeq) return;
     workspaceWorkflows = [];
   }
 }
@@ -895,14 +919,19 @@ export function renderAgentView(snap: DashboardSnapshot): void {
   if (loadedWorkspaceForSessions !== snap.workspace_root) {
     const switchedFromAnother = loadedWorkspaceForSessions !== null;
     loadedWorkspaceForSessions = snap.workspace_root;
+    const loadSeq = ++workspaceLoadSeq;
     if (switchedFromAnother) {
+      if (isTurnActive) {
+        // Detach active stream DOM binding without cancelling background run
+        activeStreamState = null;
+      }
       currentSessionId = generateSessionId();
       currentSessionCreatedAt = null;
       chatHistory.length = 0;
       renderChat();
     }
-    void loadWorkspaceSessions();
-    void loadWorkspaceWorkflows();
+    void loadWorkspaceSessions(loadSeq);
+    void loadWorkspaceWorkflows(loadSeq);
     void loadSessionArtifacts(currentSessionId);
   }
 }
@@ -952,6 +981,7 @@ function createStreamingCard(): void {
   container.scrollTop = container.scrollHeight;
 
   activeStreamState = {
+    sessionId: activeTurnSessionId ?? currentSessionId,
     thoughtText: "",
     bodyText: "",
     thoughtBox,

@@ -786,7 +786,7 @@ mod init_instructions_tests {
             &state,
             async {
                 tokio::time::sleep(Duration::from_millis(90)).await;
-                crate::tools::ToolOutput::ok("too late")
+                crate::tools::ToolOutput::text("too late")
             },
             Duration::from_millis(30),
             Duration::from_millis(150),
@@ -816,7 +816,7 @@ mod init_instructions_tests {
             &state,
             async {
                 tokio::time::sleep(Duration::from_millis(90)).await;
-                crate::tools::ToolOutput::ok("elicitation resolved")
+                crate::tools::ToolOutput::text("elicitation resolved")
             },
             Duration::from_millis(30),
             Duration::from_millis(200),
@@ -825,7 +825,7 @@ mod init_instructions_tests {
         .await;
         let out = with_elic.expect("must extend timeout while elicitation is pending");
         assert!(!out.is_error);
-        assert_eq!(out.content, "elicitation resolved");
+        assert_eq!(out.text, "elicitation resolved");
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }
