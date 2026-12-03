@@ -471,3 +471,66 @@ pub async fn export_artifact_to_workspace(
         .export_artifact_to_workspace(&ws.clean_path, &ws.canon_root, &session_id, &artifact_id)
         .await
 }
+
+#[tauri::command]
+pub async fn create_agent_worktree(
+    state: State<'_, Arc<AppState>>,
+    run_id: String,
+    workspace_alias: Option<String>,
+) -> Result<crate::worktree::WorktreeHandle, String> {
+    let ws = resolve_workspace(&state, workspace_alias.as_deref(), None).await?;
+    let handle = crate::worktree::create_worktree(&ws.canon_root, &run_id)?;
+    state.agent_manager.attach_worktree(handle.clone()).await;
+    Ok(handle)
+}
+
+#[tauri::command]
+pub async fn get_worktree_diff(
+    state: State<'_, Arc<AppState>>,
+    run_id: String,
+) -> Result<crate::worktree::WorktreeDiffSummary, String> {
+    let handle = state
+        .agent_manager
+        .get_worktree(&run_id)
+        .await
+        .ok_or_else(|| format!("Worktree untuk run '{run_id}' tidak ditemukan."))?;
+    crate::worktree::get_worktree_diff(&handle)
+}
+
+#[tauri::command]
+pub async fn merge_worktree_run(
+    state: State<'_, Arc<AppState>>,
+    run_id: String,
+) -> Result<String, String> {
+    let handle = state
+        .agent_manager
+        .get_worktree(&run_id)
+        .await
+        .ok_or_else(|| format!("Worktree untuk run '{run_id}' tidak ditemukan."))?;
+    let msg = crate::worktree::merge_worktree_as_patch(&handle)?;
+    state.agent_manager.remove_worktree_record(&run_id).await;
+    state.emit_dashboard().await;
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn discard_worktree_run(
+    state: State<'_, Arc<AppState>>,
+    run_id: String,
+) -> Result<String, String> {
+    let handle = state
+        .agent_manager
+        .remove_worktree_record(&run_id)
+        .await
+        .ok_or_else(|| format!("Worktree untuk run '{run_id}' tidak ditemukan."))?;
+    let msg = crate::worktree::discard_worktree(&handle)?;
+    state.emit_dashboard().await;
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn list_agent_worktrees(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<crate::worktree::WorktreeHandle>, String> {
+    Ok(state.agent_manager.list_worktrees().await)
+}

@@ -36,3 +36,4 @@ pub mod usage_ledger;
 pub mod webmcp_benchmark;
 pub mod webmcp_harness;
 pub mod workspace;
+pub mod worktree;

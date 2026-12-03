@@ -509,7 +509,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 } else {
                     None
                 };
-                let sensitive_patterns = state.config.read().await.sensitive_patterns.clone();
+                let sensitive_patterns = state.config.read().await.sensitive_deny_patterns.clone();
                 match state
                     .resource_subscriptions
                     .subscribe(sid, uri, resolved_path, &sensitive_patterns)

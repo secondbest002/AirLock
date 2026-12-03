@@ -89,6 +89,7 @@ struct AgentRunHandle {
 
 pub struct AgentRunManager {
     runs: RwLock<HashMap<String, AgentRunHandle>>,
+    worktrees: RwLock<HashMap<String, crate::worktree::WorktreeHandle>>,
     workspace_write_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     gemini_histories: RwLock<HashMap<String, Vec<Value>>>,
     openai_histories: RwLock<HashMap<String, Vec<Value>>>,
@@ -101,6 +102,7 @@ impl Default for AgentRunManager {
     fn default() -> Self {
         Self {
             runs: RwLock::new(HashMap::new()),
+            worktrees: RwLock::new(HashMap::new()),
             workspace_write_locks: RwLock::new(HashMap::new()),
             gemini_histories: RwLock::new(HashMap::new()),
             openai_histories: RwLock::new(HashMap::new()),
@@ -112,6 +114,28 @@ impl Default for AgentRunManager {
 }
 
 impl AgentRunManager {
+    pub async fn attach_worktree(&self, handle: crate::worktree::WorktreeHandle) {
+        self.worktrees
+            .write()
+            .await
+            .insert(handle.run_id.clone(), handle);
+    }
+
+    pub async fn get_worktree(&self, run_id: &str) -> Option<crate::worktree::WorktreeHandle> {
+        self.worktrees.read().await.get(run_id).cloned()
+    }
+
+    pub async fn remove_worktree_record(
+        &self,
+        run_id: &str,
+    ) -> Option<crate::worktree::WorktreeHandle> {
+        self.worktrees.write().await.remove(run_id)
+    }
+
+    pub async fn list_worktrees(&self) -> Vec<crate::worktree::WorktreeHandle> {
+        self.worktrees.read().await.values().cloned().collect()
+    }
+
     pub async fn start_run(
         &self,
         parent_run_id: Option<String>,
