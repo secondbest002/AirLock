@@ -291,6 +291,8 @@ fn main() {
             commands::bridge::check_for_updates,
             commands::bridge::download_and_verify_update,
             commands::bridge::launch_verified_update,
+            commands::bridge::get_usage_summary,
+            commands::bridge::update_usage_quota,
             commands::bridge::export_encrypted_vault,
             commands::bridge::import_encrypted_vault,
             commands::bridge::export_settings_json,

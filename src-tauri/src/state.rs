@@ -363,6 +363,7 @@ pub struct DashboardSnapshot {
     pub webmcp_auto_verify_on_edit: bool,
     pub webmcp_auto_handoff_dir: bool,
     pub webmcp_allow_image_content: bool,
+    pub usage_summary: crate::usage_ledger::UsageLedgerSummary,
 }
 
 #[derive(Debug, Clone)]
@@ -385,6 +386,8 @@ pub struct AppState {
     pub chat_store: ChatStore,
     pub artifact_store: crate::artifacts::ArtifactStore,
     pub agent_manager: crate::agent_manager::AgentRunManager,
+    pub usage_ledger: crate::usage_ledger::UsageLedger,
+    pub resource_subscriptions: crate::resource_watcher::ResourceSubscriptionManager,
     pub provider_secrets: RwLock<ProviderSecrets>,
     pub model_catalog_cache: RwLock<Option<ModelCatalogCacheEntry>>,
     pub skills_cache: RwLock<Vec<crate::skills::SkillEntry>>,
@@ -750,6 +753,11 @@ impl AppState {
 
         let (agent_cancel_tx, _agent_cancel_rx) = watch::channel(false);
 
+        let usage_ledger = match data_dir_opt.clone() {
+            Some(dir) => crate::usage_ledger::UsageLedger::new_persistent(dir),
+            None => crate::usage_ledger::UsageLedger::new_none(),
+        };
+
         Self {
             workspace_root: RwLock::new(effective_root),
             default_workspace_id: RwLock::new(default_workspace_id),
@@ -763,6 +771,8 @@ impl AppState {
             chat_store,
             artifact_store,
             agent_manager: crate::agent_manager::AgentRunManager::default(),
+            usage_ledger,
+            resource_subscriptions: crate::resource_watcher::ResourceSubscriptionManager::new(),
             provider_secrets: RwLock::new(provider_secrets),
             model_catalog_cache: RwLock::new(None),
             skills_cache: RwLock::new(Vec::new()),
@@ -1523,6 +1533,10 @@ impl AppState {
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
             webmcp_allow_image_content,
+            usage_summary: {
+                let ws_alias = default_alias_for_path(Path::new(&workspace_root));
+                self.usage_ledger.summary_for_workspace(&ws_alias)
+            },
         }
     }
 

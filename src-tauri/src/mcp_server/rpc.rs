@@ -280,7 +280,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     "protocolVersion": requested_version,
                     "capabilities": {
                         "tools": { "listChanged": true },
-                        "resources": { "subscribe": false, "listChanged": true },
+                        "resources": { "subscribe": true, "listChanged": true },
                         "prompts": { "listChanged": true },
                         "tasks": {
                             "list": {},
@@ -352,7 +352,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     },
                     "capabilities": {
                         "tools": { "listChanged": true },
-                        "resources": { "subscribe": false, "listChanged": true },
+                        "resources": { "subscribe": true, "listChanged": true },
                         "prompts": { "listChanged": true },
                         "tasks": {
                             "list": {},
@@ -489,6 +489,63 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 "_meta": { "cacheControl": { "type": "ephemeral" } }
             }
         }),
+        "resources/subscribe" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if uri.is_empty() {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": { "code": -32602, "message": "Missing resource 'uri' in resources/subscribe" }
+                })
+            } else {
+                let sid = ctx.session_id.unwrap_or("default");
+                let resolved_path = if uri.eq_ignore_ascii_case("airlock://handoff") {
+                    let root = state.workspace_root.read().await.clone();
+                    Some(root.join(".airlock").join("HANDOFF.md"))
+                } else if let Some(raw_file) = uri.strip_prefix("file://") {
+                    let root = state.workspace_root.read().await.clone();
+                    let rel = raw_file.trim_start_matches('/');
+                    crate::security::resolve_jailed_path(&root, rel).ok()
+                } else {
+                    None
+                };
+                let sensitive_patterns = state.config.read().await.sensitive_patterns.clone();
+                match state
+                    .resource_subscriptions
+                    .subscribe(sid, uri, resolved_path, &sensitive_patterns)
+                    .await
+                {
+                    Ok(()) => json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {}
+                    }),
+                    Err(err) => json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "error": { "code": -32602, "message": err }
+                    }),
+                }
+            }
+        }
+        "resources/unsubscribe" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if uri.is_empty() {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": { "code": -32602, "message": "Missing resource 'uri' in resources/unsubscribe" }
+                })
+            } else {
+                let sid = ctx.session_id.unwrap_or("default");
+                state.resource_subscriptions.unsubscribe(sid, uri).await;
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {}
+                })
+            }
+        }
         "resources/templates/list" => json!({
             "jsonrpc": "2.0",
             "id": rpc_id,
@@ -986,6 +1043,65 @@ mod init_instructions_tests {
         .await
         .unwrap();
         assert_eq!(ws_resp["result"]["isError"], Value::Bool(true));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_resources_subscribe_and_unsubscribe_rpc() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_rpc_subscribe_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+
+        let state = Arc::new(AppState::new(base_dir.clone()));
+        let ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Chat,
+            source: "WebMCP",
+            session_id: Some("sess-sub-1"),
+            principal: None,
+        };
+
+        let sub_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "resources/subscribe",
+                "params": { "uri": "airlock://handoff" }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert!(sub_resp.get("result").is_some());
+        assert!(
+            state
+                .resource_subscriptions
+                .is_session_subscribed("sess-sub-1", "airlock://handoff")
+                .await
+        );
+
+        let unsub_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "resources/unsubscribe",
+                "params": { "uri": "airlock://handoff" }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert!(unsub_resp.get("result").is_some());
+        assert!(
+            !state
+                .resource_subscriptions
+                .is_session_subscribed("sess-sub-1", "airlock://handoff")
+                .await
+        );
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

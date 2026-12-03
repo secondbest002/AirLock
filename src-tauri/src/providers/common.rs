@@ -1321,6 +1321,25 @@ pub(super) async fn finalize_provider_turn(params: TurnFinalizeParams<'_>) -> Pr
         stream_idle_secs,
     } = params;
 
+    if total_usage.total_tokens > 0 || total_usage.prompt_tokens > 0 || total_usage.output_tokens > 0
+    {
+        let ws_alias = {
+            let root = state.workspace_root.read().await.clone();
+            crate::workspace::default_alias_for_path(&root)
+        };
+        let model_hint = match provider_key {
+            "anthropic" => state.config.read().await.anthropic_model.clone(),
+            "openai_compat" => state.config.read().await.openai_model.clone(),
+            _ => state.config.read().await.gemini_model.clone(),
+        };
+        let _ = state.usage_ledger.record_usage(
+            &ws_alias,
+            &run_ctx.session_id,
+            &model_hint,
+            &total_usage,
+        );
+    }
+
     let checkpoint_opt = if run_ctx.depth > 0 || run_ctx.execution_mode.starts_with("delegated_") {
         None
     } else {

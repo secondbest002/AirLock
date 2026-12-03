@@ -167,6 +167,71 @@ async fn process_mcp_get(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if accept.contains("text/event-stream") {
+        let session_id = headers
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        if let Some(sid) = session_id {
+            state
+                .record_http_traffic(HttpTrafficEntry {
+                    timestamp: AppState::now_timestamp(),
+                    method: "GET".to_string(),
+                    path: req_path.to_string(),
+                    rpc_method: Some("resources/sse".to_string()),
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    note: format!("SSE resource subscription stream (session {sid})"),
+                    request_preview: None,
+                    response_preview: None,
+                })
+                .await;
+
+            let rx = state.resource_subscriptions.subscribe_events();
+            let st_stream = Arc::clone(&state);
+            let sid_stream = sid.clone();
+            let stream = futures_util::stream::unfold(
+                (rx, st_stream, sid_stream),
+                |(mut rx, st, sid)| async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(evt) => {
+                                if st
+                                    .resource_subscriptions
+                                    .is_session_subscribed(&sid, &evt.uri)
+                                    .await
+                                {
+                                    let payload = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "notifications/resources/updated",
+                                        "params": { "uri": evt.uri }
+                                    });
+                                    let data = serde_json::to_string(&payload)
+                                        .unwrap_or_else(|_| "{}".to_string());
+                                    let ev = Event::default().event("message").data(data);
+                                    return Some((Ok::<Event, Infallible>(ev), (rx, st, sid)));
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                        }
+                    }
+                },
+            );
+
+            let mut resp = Sse::new(stream)
+                .keep_alive(KeepAlive::new().interval(Duration::from_secs(25)).text("keepalive"))
+                .into_response();
+            resp.headers_mut().insert(
+                HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
+            attach_session_id_header(&mut resp, Some(&sid));
+            return resp;
+        }
+
         state
             .record_http_traffic(HttpTrafficEntry {
                 timestamp: AppState::now_timestamp(),
@@ -182,7 +247,7 @@ async fn process_mcp_get(
             .await;
         let mut resp = (
             StatusCode::METHOD_NOT_ALLOWED,
-            Json(json!({ "error": "SSE stream not offered; use stateless Streamable HTTP POST" })),
+            Json(json!({ "error": "SSE stream requires Mcp-Session-Id header; use stateless Streamable HTTP POST otherwise" })),
         )
             .into_response();
         resp.headers_mut()
@@ -556,6 +621,14 @@ async fn process_mcp_delete(
     if !check_auth(&state, &headers, &query, path_token.as_deref()).await {
         let base = compute_base_url(&state, &headers).await;
         return unauthorized_response(&base, Some(&query));
+    }
+    if let Some(sid) = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.resource_subscriptions.clear_session(sid).await;
     }
     state
         .record_http_traffic(HttpTrafficEntry {

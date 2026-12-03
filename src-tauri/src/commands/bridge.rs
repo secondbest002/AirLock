@@ -634,6 +634,32 @@ pub async fn download_and_verify_update(
 }
 
 #[tauri::command]
+pub async fn get_usage_summary(
+    state: State<'_, Arc<AppState>>,
+    workspace_alias: Option<String>,
+) -> Result<crate::usage_ledger::UsageLedgerSummary, String> {
+    let alias = match workspace_alias.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => a.to_string(),
+        None => {
+            let root = state.workspace_root.read().await.clone();
+            crate::workspace::default_alias_for_path(&root)
+        }
+    };
+    Ok(state.usage_ledger.summary_for_workspace(&alias))
+}
+
+#[tauri::command]
+pub async fn update_usage_quota(
+    state: State<'_, Arc<AppState>>,
+    quota: crate::usage_ledger::QuotaConfig,
+) -> Result<DashboardSnapshot, String> {
+    state.usage_ledger.update_quota(quota);
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
 pub async fn launch_verified_update(
     saved_path: String,
     portable_mode: bool,
