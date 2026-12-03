@@ -1463,6 +1463,11 @@ impl AppState {
             },
         };
 
+        let usage_summary = {
+            let ws_alias = default_alias_for_path(Path::new(&workspace_root));
+            self.usage_ledger.summary_for_workspace(&ws_alias)
+        };
+
         DashboardSnapshot {
             workspace_root,
             default_workspace_id,
@@ -1533,10 +1538,7 @@ impl AppState {
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
             webmcp_allow_image_content,
-            usage_summary: {
-                let ws_alias = default_alias_for_path(Path::new(&workspace_root));
-                self.usage_ledger.summary_for_workspace(&ws_alias)
-            },
+            usage_summary,
         }
     }
 

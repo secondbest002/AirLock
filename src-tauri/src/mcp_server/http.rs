@@ -192,7 +192,7 @@ async fn process_mcp_get(
             let rx = state.resource_subscriptions.subscribe_events();
             let st_stream = Arc::clone(&state);
             let sid_stream = sid.clone();
-            let stream = futures_util::stream::unfold(
+            let stream = Box::pin(futures_util::stream::unfold(
                 (rx, st_stream, sid_stream),
                 |(mut rx, st, sid)| async move {
                     loop {
@@ -219,7 +219,7 @@ async fn process_mcp_get(
                         }
                     }
                 },
-            );
+            ));
 
             let mut resp = Sse::new(stream)
                 .keep_alive(KeepAlive::new().interval(Duration::from_secs(25)).text("keepalive"))
