@@ -1,4 +1,4 @@
-use crate::process_util::{build_shell_command, kill_pid_tree};
+use crate::process_util::{build_shell_command, kill_pid_tree, terminate_and_reap_child};
 use crate::security::{ansi_regex, compress_output, validate_command_with_policy};
 use crate::state::AppState;
 use regex::Regex;
@@ -443,17 +443,11 @@ pub async fn start_job_for_source(
                 }
             }
             _ = kill_rx => {
-                if let Some(p) = child.id() {
-                    kill_pid_tree(p);
-                }
-                let _ = child.start_kill();
+                terminate_and_reap_child(&mut child).await;
                 (JobStatus::Killed, None)
             }
             _ = &mut sleep_fut => {
-                if let Some(p) = child.id() {
-                    kill_pid_tree(p);
-                }
-                let _ = child.start_kill();
+                terminate_and_reap_child(&mut child).await;
                 (JobStatus::TimedOut, None)
             }
         };
@@ -665,17 +659,11 @@ pub async fn start_pipeline_job_for_source(
             let outcome = tokio::select! {
                 res = child.wait() => StepOutcome::Exited(res),
                 _ = &mut kill_rx => {
-                    if let Some(p) = child.id() {
-                        kill_pid_tree(p);
-                    }
-                    let _ = child.start_kill();
+                    terminate_and_reap_child(&mut child).await;
                     StepOutcome::Killed
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    if let Some(p) = child.id() {
-                        kill_pid_tree(p);
-                    }
-                    let _ = child.start_kill();
+                    terminate_and_reap_child(&mut child).await;
                     StepOutcome::TimedOut
                 }
             };

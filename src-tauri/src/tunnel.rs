@@ -1,4 +1,4 @@
-use crate::process_util::kill_pid_tree;
+use crate::process_util::{configure_child_process_group, kill_pid_tree, terminate_and_reap_child};
 use crate::state::AppState;
 use crate::tauri_compat::Emitter;
 use regex::Regex;
@@ -98,8 +98,7 @@ fn spawn_cloudflared(args: &[&str], tunnel_token: Option<&str>) -> Result<Child,
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
+    configure_child_process_group(&mut cmd);
 
     cmd.spawn()
         .map_err(|e| format!("Gagal menjalankan cloudflared / npx: {e}"))
@@ -268,6 +267,9 @@ fn start_cloudflare_named_attempt(
 
         {
             let mut guard = state.tunnel_child.lock().await;
+            if let Some(mut old_child) = guard.take() {
+                terminate_and_reap_child(&mut old_child).await;
+            }
             *guard = Some(child);
         }
 

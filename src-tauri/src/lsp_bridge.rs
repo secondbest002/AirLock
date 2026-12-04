@@ -1,4 +1,4 @@
-use crate::process_util::kill_pid_tree;
+use crate::process_util::{configure_child_process_group, kill_pid_tree, terminate_and_reap_child};
 use crate::security::{compress_output, resolve_jailed_path};
 use crate::state::{AppState, AuditEntry};
 use crate::tools::{check_sensitive_guard_for_workspace, sha256_hex};
@@ -61,6 +61,7 @@ impl Drop for LspClient {
         }
         if let Ok(mut ch) = self.child.try_lock() {
             let _ = ch.start_kill();
+            let _ = ch.try_wait();
         }
     }
 }
@@ -432,11 +433,8 @@ impl LspClient {
         let _ = self.send_request("shutdown", Value::Null, 1).await;
         let _ = self.send_notification("exit", Value::Null).await;
         self.reader_abort.abort();
-        if let Some(pid) = self.pid {
-            kill_pid_tree(pid);
-        }
         let mut child = self.child.lock().await;
-        let _ = child.start_kill();
+        terminate_and_reap_child(&mut child).await;
     }
 
     async fn to_summary(&self) -> LspServerSummary {
@@ -616,8 +614,7 @@ impl LspManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
+        configure_child_process_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {

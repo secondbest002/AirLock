@@ -1,6 +1,6 @@
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_tasks::McpTaskStatus;
-use crate::process_util::kill_pid_tree;
+use crate::process_util::{configure_child_process_group, kill_pid_tree};
 use crate::security::{compress_output, sanitize_invisible_unicode};
 use crate::state::{
     AppState, AuditEntry, DownstreamMcpSummary, ElicitationAction, ElicitationResponse,
@@ -49,6 +49,7 @@ impl Drop for StdioMcpProcess {
             kill_pid_tree(pid);
         }
         let _ = self.child.start_kill();
+        let _ = self.child.try_wait();
     }
 }
 
@@ -79,8 +80,7 @@ impl StdioMcpProcess {
                 cmd.env(k, v);
             }
         }
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
+        configure_child_process_group(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -176,9 +176,15 @@ impl StdioMcpProcess {
         self.stream_dirty = true;
         self.send_line(&payload).await?;
 
+        const MAX_NON_RESPONSE_LINES: usize = 512;
+        let mut overall_deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let max_wall_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(timeout_secs.saturating_add(180));
+        let mut non_response_lines: usize = 0;
+
         loop {
-            let line_res = tokio::time::timeout(
-                Duration::from_secs(timeout_secs),
+            let line_res = tokio::time::timeout_at(
+                overall_deadline,
                 self.stdout_lines.next_line(),
             )
             .await
@@ -194,9 +200,21 @@ impl StdioMcpProcess {
 
             let trimmed = line.trim();
             if trimmed.is_empty() {
+                non_response_lines += 1;
+                if non_response_lines > MAX_NON_RESPONSE_LINES {
+                    return Err(format!(
+                        "Stdio MCP membanjiri stdout (>{MAX_NON_RESPONSE_LINES} baris non-respons) untuk '{method}'."
+                    ));
+                }
                 continue;
             }
             let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                non_response_lines += 1;
+                if non_response_lines > MAX_NON_RESPONSE_LINES {
+                    return Err(format!(
+                        "Stdio MCP membanjiri stdout (>{MAX_NON_RESPONSE_LINES} baris non-respons) untuk '{method}'."
+                    ));
+                }
                 continue;
             };
 
@@ -207,7 +225,13 @@ impl StdioMcpProcess {
 
             if let Some(req_method) = val.get("method").and_then(|v| v.as_str()) {
                 let Some(req_id) = val.get("id").cloned() else {
-                    // Server notification (e.g. progress) — ignore without replying.
+                    // Server notification (e.g. progress) — ignore without resetting overall deadline.
+                    non_response_lines += 1;
+                    if non_response_lines > MAX_NON_RESPONSE_LINES {
+                        return Err(format!(
+                            "Stdio MCP membanjiri notifikasi (>{MAX_NON_RESPONSE_LINES} baris) untuk '{method}'."
+                        ));
+                    }
                     continue;
                 };
                 if req_method == "elicitation/create" {
@@ -223,7 +247,10 @@ impl StdioMcpProcess {
                             }
                         })
                     } else {
+                        let elic_started = Instant::now();
                         let elic = request_user_elicitation(state, server_id, server_name, &req_params).await;
+                        overall_deadline =
+                            (overall_deadline + elic_started.elapsed()).min(max_wall_deadline);
                         json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
@@ -1760,5 +1787,59 @@ rl.on("line", (line) => {
             !hub.is_tool_read_only(&configs, "hints__nuke_all").await,
             "destructiveHint: true must override readOnlyHint and force non-read-only"
         );
+    }
+
+    #[tokio::test]
+    async fn test_stdio_request_with_elicitation_enforces_overall_deadline_under_chatty_notifications() {
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "for($i=0;$i -lt 40;$i++){ Write-Output '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}'; Start-Sleep -Milliseconds 120 }",
+            ]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "i=0; while [ $i -lt 40 ]; do echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}'; sleep 0.12; i=$((i+1)); done",
+            ]);
+            c
+        };
+        configure_child_process_group(&mut cmd);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn chatty stdio mock");
+        let stdin = BufWriter::new(child.stdin.take().unwrap());
+        let stdout_lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut proc = StdioMcpProcess {
+            child,
+            stdin,
+            stdout_lines,
+            next_id: 1,
+            stream_dirty: false,
+        };
+
+        let temp_dir = std::env::temp_dir().join("airlock_stdio_overall_deadline_test");
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = AppState::new(temp_dir.clone());
+        let started = Instant::now();
+        let err = proc
+            .request_with_elicitation(&state, "srv-chatty", "Chatty", "tools/call", json!({}), 1)
+            .await
+            .expect_err("chatty notifications must not reset overall 1s timeout");
+        let elapsed = started.elapsed();
+        assert!(err.contains("Timeout (1s)"), "Unexpected error: {err}");
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "Overall deadline should fire near 1s, took {:?}",
+            elapsed
+        );
+        assert!(proc.stream_dirty);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

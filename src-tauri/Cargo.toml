@@ -71,3 +71,6 @@ semantic-ast = [
     "dep:tree-sitter-go",
 ]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

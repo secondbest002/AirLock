@@ -36,10 +36,29 @@ pub fn build_shell_command(root: &Path, command: &str) -> Command {
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TERM_PROGRESS_WHEN", "never");
 
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
+    configure_child_process_group(&mut cmd);
 
     cmd
+}
+
+/// Applies platform-specific process isolation flags so child process trees can be
+/// cleanly terminated without leaving orphan grandchildren (Unix `process_group(0)`,
+/// Windows `CREATE_NO_WINDOW`).
+pub fn configure_child_process_group(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    #[cfg(unix)]
+    cmd.process_group(0);
+}
+
+/// Terminates a child process tree and awaits a bounded reap so no `<defunct>` zombie
+/// remains in the OS process table.
+pub async fn terminate_and_reap_child(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        kill_pid_tree(pid);
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
 pub fn kill_pid_tree(pid: u32) {
@@ -54,7 +73,17 @@ pub fn kill_pid_tree(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        if pid > 1 && pid <= i32::MAX as u32 {
+            let pgid = pid as libc::pid_t;
+            unsafe {
+                let _ = libc::killpg(pgid, libc::SIGKILL);
+                let _ = libc::kill(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(unix)))]
     {
         let _ = pid;
     }
@@ -83,6 +112,7 @@ impl ChildTreeGuard {
                 kill_pid_tree(pid);
             }
             let _ = child.start_kill();
+            let _ = child.try_wait();
         }
     }
 }
