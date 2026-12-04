@@ -10,10 +10,10 @@ use std::sync::atomic::Ordering;
 
 #[derive(Debug, Deserialize)]
 pub struct TokenQuery {
-    pub(super) token: Option<String>,
-    pub(super) workspace: Option<String>,
-    pub(super) profile: Option<String>,
-    pub(super) mode: Option<String>,
+    pub(crate) token: Option<String>,
+    pub(crate) workspace: Option<String>,
+    pub(crate) profile: Option<String>,
+    pub(crate) mode: Option<String>,
 }
 
 pub(super) fn extract_tool_profile(
@@ -121,7 +121,7 @@ pub(crate) enum AuthPrincipal {
     },
 }
 
-pub(super) async fn authenticate_request(
+pub(crate) async fn authenticate_request(
     state: &AppState,
     headers: &HeaderMap,
     query: &TokenQuery,

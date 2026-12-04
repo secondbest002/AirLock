@@ -100,6 +100,166 @@ pub async fn revert_audit_entry(
     revert_audit_entry_inner(state, audit_id, force, true).await
 }
 
+enum PreparedRevert {
+    MoveBack {
+        target: PathBuf,
+        orig_target: PathBuf,
+        rel_path: String,
+        orig_rel: String,
+        force: bool,
+    },
+    RestoreFile {
+        target: PathBuf,
+        rel_path: String,
+        orig_content: String,
+    },
+    RemoveNewFile {
+        target: PathBuf,
+        rel_path: String,
+    },
+    Noop {
+        rel_path: String,
+    },
+}
+
+impl PreparedRevert {
+    fn rel_path(&self) -> &str {
+        match self {
+            PreparedRevert::MoveBack { rel_path, .. }
+            | PreparedRevert::RestoreFile { rel_path, .. }
+            | PreparedRevert::RemoveNewFile { rel_path, .. }
+            | PreparedRevert::Noop { rel_path } => rel_path,
+        }
+    }
+}
+
+fn prepare_revert_entry(
+    state: &AppState,
+    entry: &crate::state::AuditEntry,
+    root: &std::path::Path,
+    force: bool,
+) -> Result<PreparedRevert, String> {
+    if !entry.can_revert {
+        return Err("Entri ini tidak mendukung rollback.".to_string());
+    }
+    if entry.reverted {
+        return Err("Perubahan ini sudah pernah di-revert.".to_string());
+    }
+
+    let rel_path = entry
+        .target_path
+        .as_deref()
+        .ok_or("Target path tidak ditemukan.")?;
+    let target = resolve_jailed_path(root, rel_path)?;
+
+    if !force {
+        if let Some(expected_hash) = entry.post_edit_hash.as_deref() {
+            if target.exists() {
+                let current_bytes = fs::read(&target)
+                    .map_err(|e| format!("Gagal memverifikasi hash file '{rel_path}': {e}"))?;
+                let current_hash = sha256_hex(&current_bytes);
+                if current_hash != expected_hash {
+                    return Err(format!(
+                        "CONFLICT: File '{rel_path}' telah berubah sejak entri audit ini ({}). Gunakan Force Revert jika yakin ingin menimpa perubahan terbaru.",
+                        entry.timestamp
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "CONFLICT: File '{rel_path}' telah dihapus secara eksternal sejak entri audit ini ({}). Gunakan Force Revert untuk memulihkan versi sebelumnya.",
+                    entry.timestamp
+                ));
+            }
+        } else if entry.tool_name == "file_ops" && entry.move_from_path.is_none() && target.exists() {
+            return Err(format!(
+                "CONFLICT: File '{rel_path}' telah dibuat ulang setelah dihapus pada ({}). Gunakan Force Revert jika ingin menimpa.",
+                entry.timestamp
+            ));
+        }
+    }
+
+    if let Some(orig_rel) = entry.move_from_path.as_deref() {
+        let orig_target = resolve_jailed_path(root, orig_rel)?;
+        if !target.exists() {
+            return Err(format!("File '{rel_path}' tidak ditemukan untuk dipindahkan kembali."));
+        }
+        if orig_target.exists() && !force {
+            return Err(format!(
+                "CONFLICT: Lokasi asal '{orig_rel}' sudah ditempati file lain. Gunakan Force Revert untuk menimpa."
+            ));
+        }
+        Ok(PreparedRevert::MoveBack {
+            target,
+            orig_target,
+            rel_path: rel_path.to_string(),
+            orig_rel: orig_rel.to_string(),
+            force,
+        })
+    } else if entry.file_existed_before {
+        let orig = entry
+            .original_content
+            .clone()
+            .or_else(|| {
+                entry
+                    .original_blob_hash
+                    .as_deref()
+                    .and_then(|h| state.snapshot_store.load_blob(h))
+            })
+            .ok_or("Snapshot konten asli tidak tersedia.")?;
+        Ok(PreparedRevert::RestoreFile {
+            target,
+            rel_path: rel_path.to_string(),
+            orig_content: orig,
+        })
+    } else if target.exists() {
+        Ok(PreparedRevert::RemoveNewFile {
+            target,
+            rel_path: rel_path.to_string(),
+        })
+    } else {
+        Ok(PreparedRevert::Noop {
+            rel_path: rel_path.to_string(),
+        })
+    }
+}
+
+fn apply_prepared_revert(prep: &PreparedRevert) -> Result<(), String> {
+    match prep {
+        PreparedRevert::MoveBack {
+            target,
+            orig_target,
+            rel_path,
+            orig_rel,
+            force,
+        } => {
+            if let Some(parent) = orig_target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Gagal membuat direktori asal '{orig_rel}': {e}"))?;
+            }
+            if orig_target.exists() && *force {
+                let _ = fs::remove_file(orig_target);
+            }
+            fs::rename(target, orig_target)
+                .map_err(|e| format!("Gagal mengembalikan '{rel_path}' ke '{orig_rel}': {e}"))
+        }
+        PreparedRevert::RestoreFile {
+            target,
+            rel_path,
+            orig_content,
+        } => {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Gagal membuat direktori '{rel_path}': {e}"))?;
+            }
+            fs::write(target, orig_content)
+                .map_err(|e| format!("Gagal memulihkan '{rel_path}': {e}"))
+        }
+        PreparedRevert::RemoveNewFile { target, rel_path } => fs::remove_file(target)
+            .map_err(|e| format!("Gagal menghapus file baru '{rel_path}': {e}")),
+        PreparedRevert::Noop { .. } => Ok(()),
+    }
+}
+
 async fn revert_audit_entry_inner(
     state: &AppState,
     audit_id: &str,
@@ -134,88 +294,11 @@ async fn revert_audit_entry_inner(
         .find(|e| e.id == audit_id)
         .ok_or_else(|| format!("Entri audit '{audit_id}' tidak ditemukan."))?;
 
-    if !entry.can_revert {
-        return Err("Entri ini tidak mendukung rollback.".to_string());
-    }
-    if entry.reverted {
-        return Err("Perubahan ini sudah pernah di-revert.".to_string());
-    }
-
-    let rel_path = entry
-        .target_path
-        .as_deref()
-        .ok_or("Target path tidak ditemukan.")?;
-    let target = resolve_jailed_path(&root, rel_path)?;
-
-    if !force {
-        if let Some(expected_hash) = entry.post_edit_hash.as_deref() {
-            if target.exists() {
-                let current_bytes = fs::read(&target)
-                    .map_err(|e| format!("Gagal memverifikasi hash file '{rel_path}': {e}"))?;
-                let current_hash = sha256_hex(&current_bytes);
-                if current_hash != expected_hash {
-                    return Err(format!(
-                        "CONFLICT: File '{rel_path}' telah berubah sejak entri audit ini ({}). Gunakan Force Revert jika yakin ingin menimpa perubahan terbaru.",
-                        entry.timestamp
-                    ));
-                }
-            } else {
-                return Err(format!(
-                    "CONFLICT: File '{rel_path}' telah dihapus secara eksternal sejak entri audit ini ({}). Gunakan Force Revert untuk memulihkan versi sebelumnya.",
-                    entry.timestamp
-                ));
-            }
-        } else if entry.tool_name == "file_ops" && entry.move_from_path.is_none() && target.exists() {
-            return Err(format!(
-                "CONFLICT: File '{rel_path}' telah dibuat ulang setelah dihapus pada ({}). Gunakan Force Revert jika ingin menimpa.",
-                entry.timestamp
-            ));
-        }
-    }
-
-    if let Some(orig_rel) = entry.move_from_path.as_deref() {
-        let orig_target = resolve_jailed_path(&root, orig_rel)?;
-        if !target.exists() {
-            return Err(format!("File '{rel_path}' tidak ditemukan untuk dipindahkan kembali."));
-        }
-        if orig_target.exists() && !force {
-            return Err(format!(
-                "CONFLICT: Lokasi asal '{orig_rel}' sudah ditempati file lain. Gunakan Force Revert untuk menimpa."
-            ));
-        }
-        if let Some(parent) = orig_target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Gagal membuat direktori asal '{orig_rel}': {e}"))?;
-        }
-        if orig_target.exists() && force {
-            let _ = fs::remove_file(&orig_target);
-        }
-        fs::rename(&target, &orig_target)
-            .map_err(|e| format!("Gagal mengembalikan '{rel_path}' ke '{orig_rel}': {e}"))?;
-    } else if entry.file_existed_before {
-        let orig = entry
-            .original_content
-            .clone()
-            .or_else(|| {
-                entry
-                    .original_blob_hash
-                    .as_deref()
-                    .and_then(|h| state.snapshot_store.load_blob(h))
-            })
-            .ok_or("Snapshot konten asli tidak tersedia.")?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Gagal membuat direktori '{rel_path}': {e}"))?;
-        }
-        fs::write(&target, &orig)
-            .map_err(|e| format!("Gagal memulihkan '{rel_path}': {e}"))?;
-    } else if target.exists() {
-        fs::remove_file(&target)
-            .map_err(|e| format!("Gagal menghapus file baru '{rel_path}': {e}"))?;
-    }
+    let prepared = prepare_revert_entry(state, entry, &root, force)?;
+    apply_prepared_revert(&prepared)?;
+    let msg = format!("Berhasil revert perubahan pada {}.", prepared.rel_path());
 
     entry.reverted = true;
-    let msg = format!("Berhasil revert perubahan pada {rel_path}.");
     state.snapshot_store.save_audit_entries(&logs);
     drop(logs);
     state.emit_dashboard().await;
@@ -238,7 +321,7 @@ pub async fn revert_audit_group(
     group_id: &str,
     force: bool,
 ) -> Result<String, String> {
-    let (ids, sync_meta) = {
+    let (targets, sync_meta) = {
         let logs = state.audit_logs.read().await;
         let matching: Vec<&crate::state::AuditEntry> = logs
             .iter()
@@ -258,20 +341,52 @@ pub async fn revert_audit_group(
                 e.workspace_root.clone(),
             )
         });
-        let ids: Vec<String> = matching.into_iter().map(|e| e.id.clone()).collect();
-        (ids, meta)
+        let targets: Vec<(String, Option<String>, Option<String>)> = matching
+            .into_iter()
+            .map(|e| (e.id.clone(), e.workspace_root.clone(), e.workspace_id.clone()))
+            .collect();
+        (targets, meta)
     };
 
-    if ids.is_empty() {
+    if targets.is_empty() {
         return Err(format!(
             "Tidak ada perubahan yang dapat di-revert untuk grup '{group_id}'."
         ));
     }
 
-    let count = ids.len();
-    for id in ids {
-        revert_audit_entry_inner(state, &id, force, false).await?;
+    // Resolve all entry workspace roots before acquiring the write lock.
+    let mut resolved_roots: Vec<(String, PathBuf)> = Vec::with_capacity(targets.len());
+    for (id, ws_root, ws_id) in targets {
+        let root = resolve_entry_root(state, ws_root, ws_id).await?;
+        resolved_roots.push((id, root));
     }
+
+    let count = resolved_roots.len();
+    {
+        let mut logs = state.audit_logs.write().await;
+
+        // Phase 1 (Pre-flight): validate EVERY entry in the group before mutating disk or state.
+        let mut prepared_batch: Vec<(String, PreparedRevert)> = Vec::with_capacity(count);
+        for (id, root) in &resolved_roots {
+            let entry = logs
+                .iter()
+                .find(|e| e.id == *id)
+                .ok_or_else(|| format!("Entri audit '{id}' tidak ditemukan."))?;
+            let prep = prepare_revert_entry(state, entry, root, force)?;
+            prepared_batch.push((id.clone(), prep));
+        }
+
+        // Phase 2 (Apply): all entries validated cleanly; apply disk changes and mark reverted.
+        for (id, prep) in &prepared_batch {
+            apply_prepared_revert(prep)?;
+            if let Some(entry) = logs.iter_mut().find(|e| e.id == *id) {
+                entry.reverted = true;
+            }
+        }
+        state.snapshot_store.save_audit_entries(&logs);
+    }
+
+    state.emit_dashboard().await;
 
     if let Some((is_webmcp, ws_id, ws_alias, ws_root)) = sync_meta {
         maybe_sync_handoff_after_revert(
@@ -287,4 +402,88 @@ pub async fn revert_audit_group(
     Ok(format!(
         "Berhasil revert {count} perubahan pada grup '{group_id}'."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AuditEntry;
+
+    #[tokio::test]
+    async fn test_revert_audit_group_is_atomic_on_conflict() {
+        let temp_dir = std::env::temp_dir().join("airlock_atomic_group_revert_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let file_a = temp_dir.join("a.txt");
+        let file_b = temp_dir.join("b.txt");
+        std::fs::write(&file_a, "v2-a").unwrap();
+        std::fs::write(&file_b, "external-edit-b").unwrap();
+
+        let state = AppState::new(temp_dir.clone());
+        let entry_a = AuditEntry {
+            id: "aud-1".to_string(),
+            timestamp: AppState::now_timestamp(),
+            source: "WebMCP".to_string(),
+            tool_name: "multi_surgical_edit".to_string(),
+            target_path: Some("a.txt".to_string()),
+            summary: "edit a".to_string(),
+            diff_text: None,
+            can_revert: true,
+            reverted: false,
+            tokens_saved: 0,
+            original_content: Some("v1-a".to_string()),
+            original_blob_hash: None,
+            file_existed_before: true,
+            post_edit_hash: Some(sha256_hex(b"v2-a")),
+            group_id: Some("grp-atomic".to_string()),
+            move_from_path: None,
+            workspace_id: None,
+            workspace_alias: None,
+            workspace_root: None,
+        };
+        let entry_b = AuditEntry {
+            id: "aud-2".to_string(),
+            timestamp: AppState::now_timestamp(),
+            source: "WebMCP".to_string(),
+            tool_name: "multi_surgical_edit".to_string(),
+            target_path: Some("b.txt".to_string()),
+            summary: "edit b".to_string(),
+            diff_text: None,
+            can_revert: true,
+            reverted: false,
+            tokens_saved: 0,
+            original_content: Some("v1-b".to_string()),
+            original_blob_hash: None,
+            file_existed_before: true,
+            post_edit_hash: Some(sha256_hex(b"v2-b")),
+            group_id: Some("grp-atomic".to_string()),
+            move_from_path: None,
+            workspace_id: None,
+            workspace_alias: None,
+            workspace_root: None,
+        };
+        {
+            let mut logs = state.audit_logs.write().await;
+            logs.push(entry_a);
+            logs.push(entry_b);
+        }
+
+        // Non-force revert must fail on b.txt CONFLICT without touching a.txt or reverted flags.
+        let err = revert_audit_group(&state, "grp-atomic", false)
+            .await
+            .expect_err("expected conflict on b.txt");
+        assert!(err.contains("CONFLICT"), "Unexpected error: {err}");
+        assert_eq!(std::fs::read_to_string(&file_a).unwrap(), "v2-a");
+        assert!(state.audit_logs.read().await.iter().all(|e| !e.reverted));
+
+        // Subsequent force revert must cleanly restore both files.
+        revert_audit_group(&state, "grp-atomic", true)
+            .await
+            .expect("force revert should succeed");
+        assert_eq!(std::fs::read_to_string(&file_a).unwrap(), "v1-a");
+        assert_eq!(std::fs::read_to_string(&file_b).unwrap(), "v1-b");
+        assert!(state.audit_logs.read().await.iter().all(|e| e.reverted));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

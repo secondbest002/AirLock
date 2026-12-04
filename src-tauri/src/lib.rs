@@ -1,5 +1,6 @@
 pub mod acp_server;
 pub mod agent_manager;
+pub mod approval_channel;
 pub mod artifacts;
 pub mod chat_store;
 pub mod checkpoints;

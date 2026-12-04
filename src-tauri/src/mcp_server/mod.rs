@@ -1,4 +1,4 @@
-mod auth;
+pub(crate) mod auth;
 mod http;
 mod rate_limit;
 mod rpc;
@@ -146,6 +146,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/health", get(handle_health))
+        .route(
+            "/api/approvals/pending",
+            get(crate::approval_channel::handle_list_pending_approvals),
+        )
+        .route(
+            "/api/approvals/:id/resolve",
+            post(crate::approval_channel::handle_resolve_approval),
+        )
         .route(
             "/.well-known/oauth-protected-resource",
             get(oauth::handle_oauth_protected_resource),

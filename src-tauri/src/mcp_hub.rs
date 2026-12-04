@@ -1289,6 +1289,7 @@ async fn request_user_elicitation(
         }
         let _ = app.emit("mcp-elicitation-request", &info);
     }
+    crate::approval_channel::notify_elicitation_requested(state, &info).await;
     state.emit_dashboard().await;
 
     let wait_secs = if cfg!(test) { 15 } else { 120 };

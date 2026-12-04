@@ -254,6 +254,8 @@ pub struct AppConfig {
     pub guardrail_mode: String,
     #[serde(default = "default_command_execution_policy")]
     pub command_execution_policy: String,
+    #[serde(default)]
+    pub approval_webhook_url: String,
     #[serde(default = "default_command_allowlist")]
     pub command_allowlist: Vec<String>,
     #[serde(default = "default_agent_provider")]
@@ -344,6 +346,7 @@ impl Default for AppConfig {
             allow_sensitive_reads: false,
             guardrail_mode: default_guardrail_mode(),
             command_execution_policy: default_command_execution_policy(),
+            approval_webhook_url: String::new(),
             command_allowlist: default_command_allowlist(),
             agent_provider: default_agent_provider(),
             openai_base_url: default_openai_base_url(),

@@ -203,6 +203,7 @@ pub async fn enforce_guardrail_gate_with_run_status(
             }
             let _ = app.emit("tool-approval-request", &info);
         }
+        crate::approval_channel::notify_tool_approval_requested(state, &info).await;
 
         let res = {
             if let Some(rid) = run_id {
