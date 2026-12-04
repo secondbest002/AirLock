@@ -311,7 +311,7 @@ mod tests {
                     server_id: "srv1".to_string(),
                     server_name: "MockSrv".to_string(),
                     message: "Provide env?".to_string(),
-                    requested_schema: json!({}),
+                    requested_schema: Some(json!({})),
                     created_at: AppState::now_timestamp(),
                 },
                 tx_elic,
