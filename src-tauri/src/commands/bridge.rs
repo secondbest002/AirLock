@@ -86,6 +86,25 @@ pub async fn set_idle_timeout(
     Ok(snap)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PlaygroundRunResult {
+    pub tool_name: String,
+    pub workspace: Option<String>,
+    pub schema_profile: String,
+    pub is_error: bool,
+    pub raw_bytes: usize,
+    pub guarded_bytes: usize,
+    pub tokens_saved_est: usize,
+    pub duration_ms: u64,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WebMcpBenchmarkUiResponse {
+    pub report: crate::webmcp_benchmark::WebMcpBenchmarkReport,
+    pub markdown: String,
+}
+
 #[tauri::command]
 pub async fn run_tool_direct(
     state: State<'_, Arc<AppState>>,
@@ -105,6 +124,82 @@ pub async fn run_tool_direct(
     } else {
         Ok(out.text)
     }
+}
+
+#[tauri::command]
+pub async fn run_webmcp_playground(
+    state: State<'_, Arc<AppState>>,
+    tool_name: String,
+    args: Value,
+    workspace: Option<String>,
+    schema_profile: Option<String>,
+) -> Result<PlaygroundRunResult, String> {
+    let started = std::time::Instant::now();
+    let pinned_ws = workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let profile_label = schema_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("compact")
+        .to_string();
+    let exec_mode = crate::config::WebMcpExecutionMode::parse(
+        &state.config.read().await.webmcp_execution_mode,
+    )
+    .unwrap_or(crate::config::WebMcpExecutionMode::Chat);
+
+    let raw = if tool_name.contains("__") {
+        state
+            .mcp_hub
+            .call_downstream_tool_for_workspace(
+                &state,
+                "Simulator",
+                &tool_name,
+                args,
+                pinned_ws.as_deref(),
+            )
+            .await
+    } else {
+        tools::execute_tool_with_webmcp_context(
+            Arc::clone(&state),
+            "Simulator",
+            &tool_name,
+            args,
+            pinned_ws.as_deref(),
+            None,
+            None,
+            exec_mode,
+        )
+        .await
+    };
+
+    let raw_bytes = raw.text.len();
+    let guarded =
+        tools::apply_webmcp_output_guard(&state, "WebMCP", &tool_name, exec_mode, raw).await;
+    let guarded_bytes = guarded.text.len();
+    let tokens_saved_est = raw_bytes.saturating_sub(guarded_bytes) / 4;
+
+    Ok(PlaygroundRunResult {
+        tool_name,
+        workspace: pinned_ws,
+        schema_profile: profile_label,
+        is_error: guarded.is_error,
+        raw_bytes,
+        guarded_bytes,
+        tokens_saved_est,
+        duration_ms: started.elapsed().as_millis() as u64,
+        output: guarded.text,
+    })
+}
+
+#[tauri::command]
+pub async fn run_webmcp_benchmark_ui() -> Result<WebMcpBenchmarkUiResponse, String> {
+    let report = crate::webmcp_benchmark::run_webmcp_deterministic_benchmark().await;
+    let markdown = report.format_markdown();
+    Ok(WebMcpBenchmarkUiResponse { report, markdown })
 }
 
 #[tauri::command]

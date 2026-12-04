@@ -37,6 +37,7 @@ import {
   updateJobIncremental,
 } from "./bridge/jobs";
 import { renderDownstreamMcps } from "./bridge/downstream";
+import { bindPlaygroundHandlers, syncPlaygroundWorkspaces } from "./bridge/playground";
 export { updateJobIncremental };
 
 
@@ -628,6 +629,7 @@ export function renderBridgeView(
   renderActiveLspServers(snap.active_lsp_servers ?? [], onSnapshot);
   renderBackgroundJobs(snap.background_jobs ?? [], onSnapshot);
   renderDownstreamMcps(snap.downstream_mcps ?? [], onSnapshot);
+  syncPlaygroundWorkspaces(snap);
   renderHttpTraffic(snap.http_traffic ?? []);
   renderSignalPipeline(snap);
 
@@ -1114,20 +1116,7 @@ export function initBridgeView(
     });
   });
 
-  $("btn-run-sim").addEventListener("click", async () => {
-    try {
-      const parsed = JSON.parse(simArgs.value);
-      const output = await invoke<string>("run_tool_direct", {
-        toolName: simSelect.value,
-        args: parsed,
-      });
-      $("sim-output").textContent = output;
-      await onRefresh();
-      setToast(`Tool ${simSelect.value} selesai dieksekusi.`);
-    } catch (err) {
-      $("sim-output").textContent = `Error: ${String(err)}`;
-    }
-  });
+  bindPlaygroundHandlers(onRefresh);
 
   $("btn-copy-sim-rpc").addEventListener("click", async () => {
     try {

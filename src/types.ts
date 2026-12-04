@@ -360,6 +360,43 @@ export interface DownstreamMcpConfigInput {
   lazy?: boolean;
 }
 
+export interface PlaygroundRunResult {
+  tool_name: string;
+  workspace: string | null;
+  schema_profile: string;
+  is_error: boolean;
+  raw_bytes: number;
+  guarded_bytes: number;
+  tokens_saved_est: number;
+  duration_ms: number;
+  output: string;
+}
+
+export interface BenchmarkScenarioResult {
+  id: string;
+  name: string;
+  passed: boolean;
+  round_trips: number;
+  duration_ms: number;
+  notes: string;
+}
+
+export interface WebMcpBenchmarkReport {
+  total_passed: number;
+  total_failed: number;
+  schema_tools_count: number;
+  schema_bytes: number;
+  total_round_trips: number;
+  harness_nudges_observed: number;
+  elapsed_ms: number;
+  scenarios: BenchmarkScenarioResult[];
+}
+
+export interface WebMcpBenchmarkUiResponse {
+  report: WebMcpBenchmarkReport;
+  markdown: string;
+}
+
 export interface DashboardSnapshot {
   workspace_root: string;
   default_workspace_id: string;

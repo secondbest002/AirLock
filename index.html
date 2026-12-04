@@ -1104,6 +1104,15 @@
                       <p class="card-desc">Uji langsung eksekusi tool hemat kuota terhadap folder workspace secara lokal.</p>
                     </div>
                     <div class="sim-controls">
+                      <label for="sim-workspace-select" class="sr-only">Pilih workspace simulasi</label>
+                      <select id="sim-workspace-select" class="mono-select" aria-label="Workspace target">
+                        <option value="">Default Workspace</option>
+                      </select>
+                      <label for="sim-profile-select" class="sr-only">Pilih profil skema WebMCP</label>
+                      <select id="sim-profile-select" class="mono-select" aria-label="Schema profile">
+                        <option value="compact">compact</option>
+                        <option value="full">full</option>
+                      </select>
                       <label for="sim-tool-select" class="sr-only">Pilih tool simulasi</label>
                       <select id="sim-tool-select" class="mono-select">
                         <option value="list_workspaces">list_workspaces</option>
@@ -1155,8 +1164,40 @@
                     </div>
                     <div>
                       <span class="bar-label">Tool Output</span>
+                      <div id="sim-metrics-bar" class="card-desc" aria-live="polite" style="margin-bottom: 6px;">Siap — pilih workspace &amp; tool lalu klik Execute Tool.</div>
                       <pre id="sim-output" class="mono-pre">Klik "Execute Tool" untuk melihat output...</pre>
                     </div>
+                  </div>
+                </div>
+
+                <div class="subpanel-section" style="margin-top: 16px;">
+                  <div class="section-hdr-row">
+                    <div>
+                      <h2 class="card-heading">WebMCP 1-Click Benchmark Runner</h2>
+                      <p id="bench-summary" class="card-desc" aria-live="polite">Jalankan 4 skenario E2E deterministik untuk memverifikasi compact schema, auto-promote job, harness steering, dan guardrail isolation.</p>
+                    </div>
+                    <div class="filter-bar">
+                      <button id="btn-copy-webmcp-bench" type="button" class="btn btn-secondary btn-xs" disabled>Copy Markdown</button>
+                      <button id="btn-run-webmcp-bench" type="button" class="btn btn-primary btn-xs">Run WebMCP Benchmark</button>
+                    </div>
+                  </div>
+                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="WebMCP benchmark results">
+                    <table class="traffic-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Scenario</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Round Trips</th>
+                          <th scope="col">Duration</th>
+                          <th scope="col">Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody id="bench-results-body">
+                        <tr>
+                          <td colspan="5" class="muted">Belum dijalankan. Klik "Run WebMCP Benchmark".</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               </section>

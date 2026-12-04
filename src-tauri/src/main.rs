@@ -228,6 +228,8 @@ fn main() {
             commands::bridge::rotate_auth_token,
             commands::bridge::set_idle_timeout,
             commands::bridge::run_tool_direct,
+            commands::bridge::run_webmcp_playground,
+            commands::bridge::run_webmcp_benchmark_ui,
             commands::bridge::revert_audit_entry,
             commands::bridge::resolve_oauth_consent,
             commands::bridge::update_oauth_client_policy,
