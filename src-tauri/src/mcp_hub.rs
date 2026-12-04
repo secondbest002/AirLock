@@ -1721,7 +1721,7 @@ rl.on("line", (line) => {
 
     #[tokio::test]
     async fn test_is_tool_read_only_respects_destructive_hint() {
-        let hub = McpHubManager::new();
+        let hub = McpHubManager::default();
         let cfg = DownstreamMcpConfig {
             id: "srv-hints".to_string(),
             name: "HintsAPI".to_string(),
