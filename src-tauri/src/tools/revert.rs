@@ -138,6 +138,7 @@ fn prepare_revert_entry(
     entry: &crate::state::AuditEntry,
     root: &std::path::Path,
     force: bool,
+    simulated_files: &mut std::collections::HashMap<PathBuf, Option<Vec<u8>>>,
 ) -> Result<PreparedRevert, String> {
     if !entry.can_revert {
         return Err("Entri ini tidak mendukung rollback.".to_string());
@@ -152,12 +153,27 @@ fn prepare_revert_entry(
         .ok_or("Target path tidak ditemukan.")?;
     let target = resolve_jailed_path(root, rel_path)?;
 
+    let effective_bytes = |path: &PathBuf,
+                           sim: &std::collections::HashMap<PathBuf, Option<Vec<u8>>>|
+     -> Result<Option<Vec<u8>>, String> {
+        if let Some(sim_entry) = sim.get(path) {
+            return Ok(sim_entry.clone());
+        }
+        if path.exists() {
+            fs::read(path)
+                .map(Some)
+                .map_err(|e| format!("Gagal memverifikasi hash file '{}': {e}", path.display()))
+        } else {
+            Ok(None)
+        }
+    };
+
+    let target_state = effective_bytes(&target, simulated_files)?;
+
     if !force {
         if let Some(expected_hash) = entry.post_edit_hash.as_deref() {
-            if target.exists() {
-                let current_bytes = fs::read(&target)
-                    .map_err(|e| format!("Gagal memverifikasi hash file '{rel_path}': {e}"))?;
-                let current_hash = sha256_hex(&current_bytes);
+            if let Some(current_bytes) = target_state.as_ref() {
+                let current_hash = sha256_hex(current_bytes);
                 if current_hash != expected_hash {
                     return Err(format!(
                         "CONFLICT: File '{rel_path}' telah berubah sejak entri audit ini ({}). Gunakan Force Revert jika yakin ingin menimpa perubahan terbaru.",
@@ -170,7 +186,10 @@ fn prepare_revert_entry(
                     entry.timestamp
                 ));
             }
-        } else if entry.tool_name == "file_ops" && entry.move_from_path.is_none() && target.exists() {
+        } else if entry.tool_name == "file_ops"
+            && entry.move_from_path.is_none()
+            && target_state.is_some()
+        {
             return Err(format!(
                 "CONFLICT: File '{rel_path}' telah dibuat ulang setelah dihapus pada ({}). Gunakan Force Revert jika ingin menimpa.",
                 entry.timestamp
@@ -180,14 +199,17 @@ fn prepare_revert_entry(
 
     if let Some(orig_rel) = entry.move_from_path.as_deref() {
         let orig_target = resolve_jailed_path(root, orig_rel)?;
-        if !target.exists() {
+        if target_state.is_none() {
             return Err(format!("File '{rel_path}' tidak ditemukan untuk dipindahkan kembali."));
         }
-        if orig_target.exists() && !force {
+        let orig_exists = effective_bytes(&orig_target, simulated_files)?.is_some();
+        if orig_exists && !force {
             return Err(format!(
                 "CONFLICT: Lokasi asal '{orig_rel}' sudah ditempati file lain. Gunakan Force Revert untuk menimpa."
             ));
         }
+        simulated_files.insert(orig_target.clone(), target_state);
+        simulated_files.insert(target.clone(), None);
         Ok(PreparedRevert::MoveBack {
             target,
             orig_target,
@@ -206,12 +228,14 @@ fn prepare_revert_entry(
                     .and_then(|h| state.snapshot_store.load_blob(h))
             })
             .ok_or("Snapshot konten asli tidak tersedia.")?;
+        simulated_files.insert(target.clone(), Some(orig.as_bytes().to_vec()));
         Ok(PreparedRevert::RestoreFile {
             target,
             rel_path: rel_path.to_string(),
             orig_content: orig,
         })
-    } else if target.exists() {
+    } else if target_state.is_some() {
+        simulated_files.insert(target.clone(), None);
         Ok(PreparedRevert::RemoveNewFile {
             target,
             rel_path: rel_path.to_string(),
@@ -294,7 +318,8 @@ async fn revert_audit_entry_inner(
         .find(|e| e.id == audit_id)
         .ok_or_else(|| format!("Entri audit '{audit_id}' tidak ditemukan."))?;
 
-    let prepared = prepare_revert_entry(state, entry, &root, force)?;
+    let mut simulated_files = std::collections::HashMap::new();
+    let prepared = prepare_revert_entry(state, entry, &root, force, &mut simulated_files)?;
     apply_prepared_revert(&prepared)?;
     let msg = format!("Berhasil revert perubahan pada {}.", prepared.rel_path());
 
@@ -365,14 +390,16 @@ pub async fn revert_audit_group(
     {
         let mut logs = state.audit_logs.write().await;
 
-        // Phase 1 (Pre-flight): validate EVERY entry in the group before mutating disk or state.
+        // Phase 1 (Pre-flight): validate EVERY entry in the group before mutating disk or state,
+        // simulating reverse-chronological file transitions for multi-edit entries on the same file.
+        let mut simulated_files = std::collections::HashMap::new();
         let mut prepared_batch: Vec<(String, PreparedRevert)> = Vec::with_capacity(count);
         for (id, root) in &resolved_roots {
             let entry = logs
                 .iter()
                 .find(|e| e.id == *id)
                 .ok_or_else(|| format!("Entri audit '{id}' tidak ditemukan."))?;
-            let prep = prepare_revert_entry(state, entry, root, force)?;
+            let prep = prepare_revert_entry(state, entry, root, force, &mut simulated_files)?;
             prepared_batch.push((id.clone(), prep));
         }
 
