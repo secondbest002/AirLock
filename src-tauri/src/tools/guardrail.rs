@@ -403,7 +403,7 @@ mod tests {
                     .cloned()
                     .collect();
                 for id in ids {
-                    let _ = resolve_tool_approval(&state, &id, false, false).await;
+                    let _ = resolve_tool_approval(&state, &id, ToolApprovalDecision::Deny).await;
                 }
                 break;
             }
