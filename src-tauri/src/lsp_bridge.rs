@@ -1849,8 +1849,9 @@ pub async fn exec_lsp_symbol_impact(
         source,
         ws,
         "lsp_query",
-        Some(rel_path),
+        Some(rel_path.to_string()),
         format!("symbol_impact `{symbol_name}` ({total_refs} refs, {total_files} files)"),
+        out.len(),
     )
     .await;
 

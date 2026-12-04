@@ -784,7 +784,10 @@ mod tests {
         let ws = crate::workspace::resolve_workspace(&state, None, None)
             .await
             .expect("resolve ws");
-        trust_workspace_hooks(&state, &ws).await.expect("trust hooks");
+        let expected_sha = sha256_hex(hooks_json.as_bytes());
+        trust_workspace_hooks(&state, &ws, &expected_sha)
+            .await
+            .expect("trust hooks");
 
         let first = run_on_handoff_hooks(&state, &ws).await;
         assert!(
