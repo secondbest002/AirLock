@@ -91,6 +91,15 @@ pub async fn enforce_guardrail_gate_for_workspace(
     .await
 }
 
+pub(crate) fn normalize_guardrail_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "autonomous" | "auto" => "autonomous",
+        "read_only" | "readonly" | "ro" => "read_only",
+        "safe_edit" | "safe-edit" | "ask" | "hitl" => "safe_edit",
+        _ => "safe_edit",
+    }
+}
+
 pub async fn enforce_guardrail_gate_with_run_status(
     state: &AppState,
     source: &str,
@@ -100,10 +109,11 @@ pub async fn enforce_guardrail_gate_with_run_status(
     ws: Option<&ResolvedWorkspace>,
     run_id: Option<&str>,
 ) -> Result<(), String> {
-    let mode = match ws {
+    let raw_mode = match ws {
         Some(w) => w.effective_guardrail.clone(),
         None => state.guardrail_mode.read().await.clone(),
     };
+    let mode = normalize_guardrail_mode(&raw_mode);
     let ws_label = ws.map(|w| format!(" [workspace: @{}]", w.alias)).unwrap_or_default();
 
     if mode == "read_only" && !is_read_only {
@@ -352,4 +362,60 @@ pub(crate) async fn check_sensitive_guard(
     let patterns = state.config.read().await.sensitive_deny_patterns.clone();
     let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     check_sensitive_guard_parts(&protected, &canon_root, allow_sensitive, &patterns, target, rel_label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_unknown_guardrail_mode_fails_safe_into_hitl_not_autonomous() {
+        let temp_dir = std::env::temp_dir().join("airlock_guardrail_failsafe_test");
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = std::sync::Arc::new(AppState::new(temp_dir.clone()));
+        *state.guardrail_mode.write().await = "ask".to_string();
+
+        let state_bg = std::sync::Arc::clone(&state);
+        let gate_task = tokio::spawn(async move {
+            enforce_guardrail_gate_with_run_status(
+                &state_bg,
+                "WebMCP",
+                "run_command",
+                &json!({ "action": "run", "command": "echo hi" }),
+                false,
+                None,
+                None,
+            )
+            .await
+        });
+
+        let mut saw_pending = false;
+        for _ in 0..20 {
+            if !state.pending_tool_approvals.read().await.is_empty() {
+                saw_pending = true;
+                let ids: Vec<String> = state
+                    .pending_tool_approvals
+                    .read()
+                    .await
+                    .keys()
+                    .cloned()
+                    .collect();
+                for id in ids {
+                    let _ = resolve_tool_approval(&state, &id, false, false).await;
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        let res = tokio::time::timeout(Duration::from_secs(2), gate_task)
+            .await
+            .expect("gate task should finish")
+            .expect("join ok");
+        assert!(saw_pending, "unknown guardrail mode 'ask' must trigger HITL instead of falling back to autonomous");
+        assert!(res.is_err());
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

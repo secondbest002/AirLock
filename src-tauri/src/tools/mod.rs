@@ -11,7 +11,9 @@ use crate::tools_extra;
 use crate::workspace::{resolve_workspace, ResolvedWorkspace};
 use serde_json::Value;
 
-pub use guardrail::{enforce_guardrail_gate, resolve_tool_approval};
+pub use guardrail::{
+    enforce_guardrail_gate, enforce_guardrail_gate_for_workspace, resolve_tool_approval,
+};
 pub use revert::{revert_audit_entry, revert_audit_group};
 pub use schemas::{is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile};
 

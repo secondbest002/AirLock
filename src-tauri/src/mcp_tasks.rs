@@ -144,7 +144,13 @@ impl McpTaskManager {
                     if tool_name.contains("__") {
                         let raw = state_bg
                             .mcp_hub
-                            .call_downstream_tool(&state_bg, &source, &tool_name, args)
+                            .call_downstream_tool_for_workspace(
+                                &state_bg,
+                                &source,
+                                &tool_name,
+                                args,
+                                pinned_ws.as_deref(),
+                            )
                             .await;
                         let exec_mode = crate::config::WebMcpExecutionMode::parse(
                             &state_bg.config.read().await.webmcp_execution_mode,

@@ -6,7 +6,7 @@ use crate::state::{
     AppState, AuditEntry, DownstreamMcpSummary, ElicitationAction, ElicitationResponse,
     PendingElicitation,
 };
-use crate::tools::{enforce_guardrail_gate, ToolContentBlock, ToolOutput};
+use crate::tools::{enforce_guardrail_gate_for_workspace, ToolContentBlock, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -808,6 +808,12 @@ impl McpHubManager {
                         .iter()
                         .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(raw_tool))
                     {
+                        if tool["annotations"]["destructiveHint"]
+                            .as_bool()
+                            .unwrap_or(false)
+                        {
+                            return false;
+                        }
                         return tool["annotations"]["readOnlyHint"]
                             .as_bool()
                             .unwrap_or(false);
@@ -824,6 +830,18 @@ impl McpHubManager {
         source: &str,
         namespaced_name: &str,
         args: Value,
+    ) -> ToolOutput {
+        self.call_downstream_tool_for_workspace(state, source, namespaced_name, args, None)
+            .await
+    }
+
+    pub async fn call_downstream_tool_for_workspace(
+        &self,
+        state: &AppState,
+        source: &str,
+        namespaced_name: &str,
+        args: Value,
+        pinned_ws: Option<&str>,
     ) -> ToolOutput {
         let Some((ns, raw_tool)) = namespaced_name.split_once("__") else {
             return ToolOutput::error(format!("Format tool aggregator tidak valid: {namespaced_name}"));
@@ -846,8 +864,46 @@ impl McpHubManager {
             ));
         }
 
+        let requested_ws = args
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_ws = if pinned_ws.is_some() || requested_ws.is_some() {
+            match crate::workspace::resolve_workspace(state, requested_ws, pinned_ws).await {
+                Ok(ws) => Some(ws),
+                Err(err) => return ToolOutput::error(err),
+            }
+        } else {
+            crate::workspace::resolve_workspace(state, None, None)
+                .await
+                .ok()
+        };
+
+        // W2-A07: For lazy servers with no cached/loaded tool metadata yet, perform
+        // discovery before evaluating readOnlyHint / destructiveHint guardrail rules.
+        let needs_lazy_discovery = cfg.lazy
+            && self
+                .runtimes
+                .read()
+                .await
+                .get(&cfg.id)
+                .map(|rt| rt.tools.is_empty())
+                .unwrap_or(true);
+        if needs_lazy_discovery {
+            let _ = self.refresh_server(&state.http_client, &cfg).await;
+        }
+
         let is_ro = self.is_tool_read_only(&configs, namespaced_name).await;
-        if let Err(err) = enforce_guardrail_gate(state, source, namespaced_name, &args, is_ro).await
+        if let Err(err) = enforce_guardrail_gate_for_workspace(
+            state,
+            source,
+            namespaced_name,
+            &args,
+            is_ro,
+            resolved_ws.as_ref(),
+        )
+        .await
         {
             return ToolOutput::error(err);
         }
@@ -1016,9 +1072,9 @@ impl McpHubManager {
                     post_edit_hash: None,
                     group_id: None,
                     move_from_path: None,
-                    workspace_id: None,
-                    workspace_alias: None,
-                    workspace_root: None,
+                    workspace_id: resolved_ws.as_ref().map(|w| w.id.clone()),
+                    workspace_alias: resolved_ws.as_ref().map(|w| w.alias.clone()),
+                    workspace_root: resolved_ws.as_ref().map(|w| w.clean_path.clone()),
                 },
                 0,
             )
@@ -1596,5 +1652,113 @@ rl.on("line", (line) => {
         assert!(audit_diff.contains("[1 image block(s)]"));
         assert!(audit_diff.contains("[1 resource_link block(s)]"));
         assert!(!audit_diff.contains(fake_b64));
+    }
+
+    #[tokio::test]
+    async fn test_downstream_tool_enforces_workspace_read_only_override() {
+        let temp_dir = std::env::temp_dir().join("airlock_downstream_ws_guardrail_test");
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+        *state.guardrail_mode.write().await = "autonomous".to_string();
+        {
+            let mut cfg = state.config.write().await;
+            cfg.workspaces.push(crate::workspace::WorkspaceProfile {
+                id: "ws-locked".to_string(),
+                alias: "locked".to_string(),
+                path: temp_dir.to_string_lossy().to_string(),
+                enabled: true,
+                guardrail_override: Some("read_only".to_string()),
+                allow_sensitive_override: None,
+                extra_sensitive_patterns: Vec::new(),
+                pinned: false,
+            });
+            cfg.downstream_mcps.push(DownstreamMcpConfig {
+                id: "srv-locked".to_string(),
+                name: "LockedAPI".to_string(),
+                namespace: "lockedapi".to_string(),
+                transport: "http".to_string(),
+                url: "http://127.0.0.1:9".to_string(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: HashMap::new(),
+                headers: HashMap::new(),
+                plugin_id: None,
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                idle_timeout_secs: 60,
+                lazy: false,
+            });
+        }
+        {
+            let mut rt_map = state.mcp_hub.runtimes.write().await;
+            let rt = rt_map.entry("srv-locked".to_string()).or_default();
+            rt.tools = vec![json!({
+                "name": "mutate_record",
+                "annotations": { "readOnlyHint": false }
+            })];
+        }
+
+        let out = state
+            .mcp_hub
+            .call_downstream_tool_for_workspace(
+                &state,
+                "WebMCP",
+                "lockedapi__mutate_record",
+                json!({}),
+                Some("locked"),
+            )
+            .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("Read-Only") && out.text.contains("@locked"),
+            "Expected workspace @locked Read-Only guardrail block, got: {}",
+            out.text
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_is_tool_read_only_respects_destructive_hint() {
+        let hub = McpHubManager::new();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-hints".to_string(),
+            name: "HintsAPI".to_string(),
+            namespace: "hints".to_string(),
+            transport: "http".to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            bearer_token: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 60,
+            lazy: false,
+        };
+        {
+            let mut rt_map = hub.runtimes.write().await;
+            let rt = rt_map.entry("srv-hints".to_string()).or_default();
+            rt.tools = vec![
+                json!({
+                    "name": "safe_get",
+                    "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                }),
+                json!({
+                    "name": "nuke_all",
+                    "annotations": { "readOnlyHint": true, "destructiveHint": true }
+                }),
+            ];
+        }
+        let configs = vec![cfg];
+        assert!(hub.is_tool_read_only(&configs, "hints__safe_get").await);
+        assert!(
+            !hub.is_tool_read_only(&configs, "hints__nuke_all").await,
+            "destructiveHint: true must override readOnlyHint and force non-read-only"
+        );
     }
 }

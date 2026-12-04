@@ -30,7 +30,7 @@ fn parse_guardrail(raw: &str) -> Option<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "autonomous" | "auto" => Some("autonomous".to_string()),
         "read_only" | "readonly" | "ro" => Some("read_only".to_string()),
-        "ask" | "hitl" => Some("ask".to_string()),
+        "safe_edit" | "safe-edit" | "ask" | "hitl" => Some("safe_edit".to_string()),
         _ => None,
     }
 }
@@ -159,6 +159,14 @@ async fn main() {
     }
 
     let guardrail_mode = cli.guardrail.unwrap_or_else(|| "autonomous".to_string());
+    if guardrail_mode == "safe_edit" {
+        eprintln!(
+            "[airlock-headless] WARNING: Guardrail mode is 'safe_edit' (HITL). \
+             No desktop GUI approval dialog is attached in headless mode; mutative tool calls \
+             requiring HITL will wait for an external approval channel or time out."
+        );
+    }
+    *state.guardrail_mode.write().await = guardrail_mode.clone();
     {
         let mut cfg = state.config.write().await;
         cfg.guardrail_mode = guardrail_mode.clone();
@@ -251,4 +259,18 @@ async fn main() {
     let _ = tokio::signal::ctrl_c().await;
     println!("\n[airlock-headless] Shutting down...");
     mcp_server::stop_server(&state).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_guardrail_maps_ask_and_hitl_to_safe_edit() {
+        assert_eq!(parse_guardrail("autonomous"), Some("autonomous".to_string()));
+        assert_eq!(parse_guardrail("read_only"), Some("read_only".to_string()));
+        assert_eq!(parse_guardrail("ask"), Some("safe_edit".to_string()));
+        assert_eq!(parse_guardrail("hitl"), Some("safe_edit".to_string()));
+        assert_eq!(parse_guardrail("safe_edit"), Some("safe_edit".to_string()));
+    }
 }

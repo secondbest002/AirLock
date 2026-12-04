@@ -691,7 +691,13 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     if tool_name.contains("__") {
                         let raw = state
                             .mcp_hub
-                            .call_downstream_tool(state, ctx.source, tool_name, args)
+                            .call_downstream_tool_for_workspace(
+                                state,
+                                ctx.source,
+                                tool_name,
+                                args,
+                                pinned_ws,
+                            )
                             .await;
                         crate::tools::apply_webmcp_output_guard(
                             state,
