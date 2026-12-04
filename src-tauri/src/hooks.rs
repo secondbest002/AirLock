@@ -57,6 +57,43 @@ pub struct HookDefinition {
     pub on_failure: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub debounce_ms: u64,
+    #[serde(default)]
+    pub run_in_background: bool,
+}
+
+static HOOK_DEBOUNCE_STATE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+> = std::sync::OnceLock::new();
+
+fn should_skip_debounced(
+    ws_clean_path: &str,
+    event: &str,
+    hook_id: &str,
+    debounce_ms: u64,
+) -> bool {
+    if debounce_ms == 0 {
+        return false;
+    }
+    let key = format!(
+        "{}::{}::{}",
+        normalize_trust_key(ws_clean_path),
+        event.to_ascii_lowercase(),
+        hook_id.trim().to_ascii_lowercase()
+    );
+    let map = HOOK_DEBOUNCE_STATE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let Ok(mut guard) = map.lock() else {
+        return false;
+    };
+    let now = std::time::Instant::now();
+    if let Some(prev) = guard.get(&key) {
+        if now.duration_since(*prev) < std::time::Duration::from_millis(debounce_ms) {
+            return true;
+        }
+    }
+    guard.insert(key, now);
+    false
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -517,7 +554,40 @@ pub async fn run_post_edit_hooks(
         if !hook_matches_any_path(hook.file_glob.as_deref(), edited_rel_paths) {
             continue;
         }
+        if should_skip_debounced(&ws.clean_path, "post_edit", &hook.id, hook.debounce_ms) {
+            continue;
+        }
         if validate_command(&hook.command).is_err() {
+            continue;
+        }
+        if hook.run_in_background {
+            let timeout = hook.timeout_secs.clamp(5, 300);
+            match crate::jobs::start_job_for_source(
+                state,
+                &ws.canon_root,
+                &hook.command,
+                Some(format!("hook:post_edit:{}", hook.id)),
+                timeout,
+                Some(ws.alias.clone()),
+                Some("Hook".to_string()),
+            )
+            .await
+            {
+                Ok((summary, _)) => {
+                    blocks.push(format!(
+                        "--- HOOK STARTED IN BACKGROUND ({}: {}) ---",
+                        hook.id, summary.job_id
+                    ));
+                }
+                Err(err) => {
+                    if !hook.on_failure.eq_ignore_ascii_case("ignore") {
+                        blocks.push(format!(
+                            "--- HOOK DIAGNOSTICS ({}, bg-error) ---\n{err}",
+                            hook.id
+                        ));
+                    }
+                }
+            }
             continue;
         }
         let timeout = hook.timeout_secs.clamp(1, 20);
@@ -629,10 +699,110 @@ pub async fn run_post_turn_hooks(state: &AppState, ws: &ResolvedWorkspace) -> Op
     }
 }
 
+pub async fn run_on_handoff_hooks(state: &AppState, ws: &ResolvedWorkspace) -> Option<String> {
+    let hooks = collect_executable_hooks(state, ws, "on_handoff").await;
+    if hooks.is_empty() {
+        return None;
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut outputs: Vec<String> = Vec::new();
+    for hook in hooks {
+        let hook_key = hook.id.trim().to_ascii_lowercase();
+        if hook_key.is_empty() || !seen_ids.insert(hook_key) {
+            continue;
+        }
+        if should_skip_debounced(&ws.clean_path, "on_handoff", &hook.id, hook.debounce_ms) {
+            continue;
+        }
+        if validate_command(&hook.command).is_err() {
+            continue;
+        }
+        if hook.run_in_background {
+            let timeout = hook.timeout_secs.clamp(5, 300);
+            if let Ok((summary, _)) = crate::jobs::start_job_for_source(
+                state,
+                &ws.canon_root,
+                &hook.command,
+                Some(format!("hook:on_handoff:{}", hook.id)),
+                timeout,
+                Some(ws.alias.clone()),
+                Some("Hook".to_string()),
+            )
+            .await
+            {
+                outputs.push(format!(
+                    "--- ON-HANDOFF HOOK STARTED ({}: {}) ---",
+                    hook.id, summary.job_id
+                ));
+            }
+            continue;
+        }
+        let timeout = hook.timeout_secs.clamp(1, 20);
+        if let Ok((code, stdout, stderr)) = run_shell_raw(&ws.canon_root, &hook.command, timeout).await {
+            if code != 0 && !hook.on_failure.eq_ignore_ascii_case("ignore") {
+                let (compressed, _) = compress_output(&stdout, &stderr, hook.max_output_lines.clamp(5, 80));
+                outputs.push(format!(
+                    "--- ON-HANDOFF HOOK ({}, exit {code}) ---\n{compressed}",
+                    hook.id
+                ));
+            }
+        }
+    }
+    if outputs.is_empty() {
+        None
+    } else {
+        Some(outputs.join("\n\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tools::execute_tool;
+
+    #[tokio::test]
+    async fn test_hook_debounce_and_on_handoff_event() {
+        let temp_dir = std::env::temp_dir().join("airlock_hooks_debounce_handoff_test");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join(".airlock")).unwrap();
+        let hooks_json = r#"{
+            "version": 1,
+            "hooks": [
+                {
+                    "id": "handoff-check",
+                    "event": "on_handoff",
+                    "command": "echo handoff-fail && exit 1",
+                    "debounce_ms": 60000,
+                    "on_failure": "append_to_tool_output"
+                }
+            ]
+        }"#;
+        fs::write(temp_dir.join(".airlock").join("hooks.json"), hooks_json).unwrap();
+
+        let state = AppState::new(temp_dir.clone());
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .expect("resolve ws");
+        trust_workspace_hooks(&state, &ws).await.expect("trust hooks");
+
+        let first = run_on_handoff_hooks(&state, &ws).await;
+        assert!(
+            first.as_deref().unwrap_or("").contains("ON-HANDOFF HOOK (handoff-check"),
+            "First on_handoff run should execute and capture diagnostics, got: {:?}",
+            first
+        );
+
+        // Immediate second run must be suppressed by debounce_ms = 60000
+        let second = run_on_handoff_hooks(&state, &ws).await;
+        assert!(
+            second.is_none(),
+            "Immediate duplicate on_handoff run should be debounced, got: {:?}",
+            second
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
     use crate::workspace::{clean_path_string, resolve_workspace};
     use serde_json::json;
 

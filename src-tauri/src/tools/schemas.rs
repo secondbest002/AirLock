@@ -728,22 +728,23 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "lsp_query",
-            "description": "Unified IDE intelligence powered by workspace LSP: op='diagnostics' | 'definition' | 'references' | 'hover'.",
+            "description": "Unified IDE intelligence powered by workspace LSP & AST: op='diagnostics' | 'definition' | 'references' | 'hover' | 'impact'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "op": {
                         "type": "string",
-                        "enum": ["diagnostics", "definition", "references", "hover"],
+                        "enum": ["diagnostics", "definition", "references", "hover", "impact"],
                         "description": "LSP operation (default 'diagnostics')"
                     },
-                    "path": { "type": "string", "description": "Relative file path (required for definition/references/hover, optional for workspace diagnostics)" },
-                    "line": { "type": "integer", "description": "1-based line number (required for definition/references/hover)" },
-                    "character": { "type": "integer", "description": "1-based character column (required for definition/references/hover)" },
+                    "path": { "type": "string", "description": "Relative file path (required for definition/references/hover/impact, optional for workspace diagnostics)" },
+                    "symbol": { "type": "string", "description": "Symbol name for op='impact' (auto-locates declaration line/column via AST when line/character omitted)" },
+                    "line": { "type": "integer", "description": "1-based line number (required for definition/references/hover, optional for impact when symbol is provided)" },
+                    "character": { "type": "integer", "description": "1-based character column (required for definition/references/hover, optional for impact when symbol is provided)" },
                     "severity": { "type": "string", "enum": ["all", "error", "warning"], "description": "Severity filter for op='diagnostics'" },
                     "include_declaration": { "type": "boolean", "description": "Include declaration for op='references'" },
-                    "max_results": { "type": "integer", "description": "Max locations for op='references'" }
+                    "max_results": { "type": "integer", "description": "Max locations for op='references' or op='impact'" }
                 }
             },
             "annotations": {

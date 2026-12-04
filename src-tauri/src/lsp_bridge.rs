@@ -1566,6 +1566,297 @@ pub async fn quick_diagnostics_for_files(
     }
 }
 
+fn is_test_file_path(rel_path: &str) -> bool {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/tests/")
+        || lower.starts_with("tests/")
+        || lower.contains("/__tests__/")
+        || lower.starts_with("__tests__/")
+        || lower.ends_with("_test.rs")
+        || lower.ends_with("tests.rs")
+        || lower.ends_with("_test.go")
+        || lower.ends_with("_test.py")
+        || lower.contains(".test.")
+        || lower.contains(".spec.")
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn find_word_columns(line: &str, needle: &str) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let bytes = line.as_bytes();
+    let mut cols = Vec::new();
+    let mut offset = 0;
+    while let Some(pos) = line[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_ident_char(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+        if left_ok && right_ok {
+            cols.push(start + 1);
+        }
+        offset = start + needle.len();
+    }
+    cols
+}
+
+fn extract_identifier_at(line: &str, col_1: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut idx = col_1.saturating_sub(1).min(bytes.len().saturating_sub(1));
+    if !is_ident_char(bytes[idx]) && idx > 0 && is_ident_char(bytes[idx - 1]) {
+        idx -= 1;
+    }
+    if !is_ident_char(bytes[idx]) {
+        return None;
+    }
+    let mut start = idx;
+    while start > 0 && is_ident_char(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < bytes.len() && is_ident_char(bytes[end]) {
+        end += 1;
+    }
+    Some(line[start..end].to_string())
+}
+
+fn enclosing_symbol_for_line(
+    ext: &str,
+    content: &str,
+    line_1: usize,
+) -> Option<String> {
+    let syms = crate::semantic::extract_ast_symbols(ext, content)?;
+    syms.into_iter()
+        .filter(|s| s.start_line <= line_1 && line_1 <= s.end_line)
+        .min_by_key(|s| s.end_line.saturating_sub(s.start_line))
+        .map(|s| s.name)
+}
+
+pub async fn exec_lsp_symbol_impact(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let rel_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Parameter 'path' wajib diisi untuk lsp_query op='impact'.")?;
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(40)
+        .clamp(1, 100) as usize;
+
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let content = fs::read_to_string(&target)
+        .map_err(|e| format!("Gagal membaca '{rel_path}': {e}"))?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let lines: Vec<&str> = content.lines().collect();
+
+    let requested_symbol = args
+        .get("symbol")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let opt_line = args.get("line").and_then(|v| v.as_u64()).filter(|&n| n >= 1);
+    let opt_char = args.get("character").and_then(|v| v.as_u64()).filter(|&n| n >= 1);
+
+    let (symbol_name, def_line, def_col, def_signature) = if let (Some(l), Some(c)) = (opt_line, opt_char) {
+        let line_idx = (l as usize).saturating_sub(1);
+        let line_str = lines.get(line_idx).copied().unwrap_or("");
+        let sym = requested_symbol
+            .or_else(|| extract_identifier_at(line_str, c as usize))
+            .ok_or_else(|| format!("Tidak dapat menemukan simbol pada {rel_path}:L{l}:{c}."))?;
+        (sym, l as usize, c as usize, line_str.trim().to_string())
+    } else if let Some(sym_query) = requested_symbol {
+        let short_name = sym_query.rsplit("::").next().unwrap_or(&sym_query);
+        let ast_match = crate::semantic::extract_ast_symbols(ext, &content).and_then(|syms| {
+            syms.into_iter().find(|s| {
+                s.name == sym_query
+                    || s.name == short_name
+                    || s.name.ends_with(&format!("::{short_name}"))
+            })
+        });
+        if let Some(m) = ast_match {
+            let line_str = lines.get(m.start_line.saturating_sub(1)).copied().unwrap_or("");
+            let col = find_word_columns(line_str, short_name).into_iter().next().unwrap_or(1);
+            (short_name.to_string(), m.start_line, col, m.signature)
+        } else {
+            let mut found = None;
+            for (idx, line_str) in lines.iter().enumerate() {
+                if let Some(col) = find_word_columns(line_str, short_name).into_iter().next() {
+                    found = Some((short_name.to_string(), idx + 1, col, line_str.trim().to_string()));
+                    break;
+                }
+            }
+            found.ok_or_else(|| format!("Simbol '{sym_query}' tidak ditemukan di '{rel_path}'."))?
+        }
+    } else {
+        return Err("Berikan parameter 'symbol' atau ('line' dan 'character') untuk op='impact'.".to_string());
+    };
+
+    // Prefer live LSP references; fall back to .gitignore-respecting workspace identifier scan.
+    let mut raw_hits: Vec<(String, usize, usize)> = Vec::new();
+    let mut backend = "workspace-scan";
+    if let Some((lang_id, default_cmd, default_args)) = detect_lsp_for_ext(ext) {
+        if let Ok(client) = state
+            .lsp_manager
+            .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+            .await
+        {
+            if let Ok((_, uri)) = client.sync_document(state, ws, rel_path).await {
+                if let Ok(resp) = client
+                    .send_request(
+                        "textDocument/references",
+                        json!({
+                            "textDocument": { "uri": uri },
+                            "position": { "line": def_line.saturating_sub(1), "character": def_col.saturating_sub(1) },
+                            "context": { "includeDeclaration": false }
+                        }),
+                        lsp_timeout_for_source(source),
+                    )
+                    .await
+                {
+                    if resp.get("error").is_none() {
+                        backend = "lsp";
+                        for (loc_uri, loc_line, loc_col) in extract_locations(&resp["result"]) {
+                            if let Ok(Some((jailed, rel_loc))) =
+                                lsp_uri_to_jailed_path(&ws.canon_root, &loc_uri)
+                            {
+                                if check_sensitive_guard_for_workspace(state, ws, &jailed, &rel_loc)
+                                    .await
+                                    .is_ok()
+                                {
+                                    raw_hits.push((rel_loc, loc_line, loc_col));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if backend == "workspace-scan" {
+        let norm_def_rel = rel_path.replace('\\', "/");
+        let walker = ignore::WalkBuilder::new(&ws.canon_root)
+            .hidden(true)
+            .git_ignore(true)
+            .max_depth(Some(8))
+            .build();
+        for dent in walker.flatten() {
+            if !dent.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let p = dent.path();
+            if p.metadata().map(|m| m.len() > 512 * 1024).unwrap_or(true) {
+                continue;
+            }
+            let Ok(rel_os) = p.strip_prefix(&ws.canon_root) else {
+                continue;
+            };
+            let rel_loc = rel_os.to_string_lossy().replace('\\', "/");
+            if check_sensitive_guard_for_workspace(state, ws, p, &rel_loc)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(p) else {
+                continue;
+            };
+            for (idx, line_str) in text.lines().enumerate() {
+                let line_1 = idx + 1;
+                if rel_loc == norm_def_rel && line_1 == def_line {
+                    continue;
+                }
+                for col in find_word_columns(line_str, &symbol_name) {
+                    raw_hits.push((rel_loc.clone(), line_1, col));
+                }
+            }
+        }
+    }
+
+    let total_refs = raw_hits.len();
+    let mut impl_groups: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut test_groups: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut file_cache: HashMap<String, String> = HashMap::new();
+    let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+
+    for (rel_loc, loc_line, loc_col) in raw_hits.into_iter().take(max_results) {
+        if !seen.insert((rel_loc.clone(), loc_line)) {
+            continue;
+        }
+        let file_text = file_cache.entry(rel_loc.clone()).or_insert_with(|| {
+            fs::read_to_string(ws.canon_root.join(&rel_loc)).unwrap_or_default()
+        });
+        let loc_ext = Path::new(&rel_loc)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        let enclosing = enclosing_symbol_for_line(loc_ext, file_text, loc_line);
+        let entry_label = match enclosing {
+            Some(encl) => format!("L{loc_line}:{loc_col} (in `{encl}`)"),
+            None => format!("L{loc_line}:{loc_col}"),
+        };
+        if is_test_file_path(&rel_loc) {
+            test_groups.entry(rel_loc).or_default().push(entry_label);
+        } else {
+            impl_groups.entry(rel_loc).or_default().push(entry_label);
+        }
+    }
+
+    let impl_file_count = impl_groups.len();
+    let test_file_count = test_groups.len();
+    let total_files = impl_file_count + test_file_count;
+
+    let mut out = format!(
+        "SYMBOL_IMPACT: `{symbol_name}` ({rel_path}:L{def_line}:{def_col}) [backend: {backend}]\nDEFINITION: {def_signature}\nBLAST_RADIUS: {total_refs} reference(s) across {total_files} file(s) ({impl_file_count} impl, {test_file_count} test)"
+    );
+
+    if !impl_groups.is_empty() {
+        out.push_str("\n\n## Implementation Callers");
+        for (file, locs) in impl_groups {
+            out.push_str(&format!("\n- {file}: {}", locs.join(", ")));
+        }
+    }
+    if !test_groups.is_empty() {
+        out.push_str("\n\n## Test Callers");
+        for (file, locs) in test_groups {
+            out.push_str(&format!("\n- {file}: {}", locs.join(", ")));
+        }
+    }
+    if total_refs == 0 {
+        out.push_str("\n(No external callers found in workspace.)");
+    }
+
+    record_lsp_audit(
+        state,
+        source,
+        ws,
+        "lsp_query",
+        Some(rel_path),
+        format!("symbol_impact `{symbol_name}` ({total_refs} refs, {total_files} files)"),
+    )
+    .await;
+
+    Ok(out)
+}
+
 pub async fn exec_lsp_query(
     state: &AppState,
     source: &str,
@@ -1584,8 +1875,9 @@ pub async fn exec_lsp_query(
         "definition" | "def" => exec_lsp_definition(state, source, ws, args).await,
         "references" | "refs" => exec_lsp_references(state, source, ws, args).await,
         "hover" => exec_lsp_hover(state, source, ws, args).await,
+        "impact" | "symbol_impact" => exec_lsp_symbol_impact(state, source, ws, args).await,
         _ => Err(format!(
-            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, atau hover."
+            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, hover, atau impact."
         )),
     }
 }
@@ -1688,6 +1980,55 @@ mod tests {
         let blocked = lsp_uri_to_jailed_path(&canon_root, &outside_uri)
             .expect("outside URI should cleanly return Ok(None) instead of reading external path");
         assert!(blocked.is_none());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_symbol_impact_fallback_groups_impl_and_test_callers() {
+        let base = std::env::temp_dir().join("airlock_symbol_impact_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("tests")).unwrap();
+        fs::write(
+            base.join("src/math.rs"),
+            "pub fn compute_tax(v: i32) -> i32 {\n    v * 10 / 100\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/app.rs"),
+            "pub fn checkout() -> i32 {\n    crate::math::compute_tax(200)\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("tests/math_test.rs"),
+            "#[test]\nfn test_tax() {\n    assert_eq!(compute_tax(100), 10);\n}\n",
+        )
+        .unwrap();
+
+        let state = AppState::new(base.clone());
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .expect("resolve ws");
+        let report = exec_lsp_query(
+            &state,
+            "WebMCP",
+            &ws,
+            &json!({
+                "op": "impact",
+                "path": "src/math.rs",
+                "symbol": "compute_tax"
+            }),
+        )
+        .await
+        .expect("symbol impact should succeed");
+
+        assert!(report.contains("SYMBOL_IMPACT: `compute_tax`"));
+        assert!(report.contains("1 impl, 1 test"), "Report was:\n{report}");
+        assert!(report.contains("## Implementation Callers"));
+        assert!(report.contains("src/app.rs"));
+        assert!(report.contains("## Test Callers"));
+        assert!(report.contains("tests/math_test.rs"));
 
         let _ = fs::remove_dir_all(&base);
     }

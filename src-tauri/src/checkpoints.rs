@@ -832,6 +832,10 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
                     }
                 }
             }
+            if let Some(hook_diag) = crate::hooks::run_on_handoff_hooks(state, ws).await {
+                handoff_line.push('\n');
+                handoff_line.push_str(&hook_diag);
+            }
 
             let webmcp_prompt = build_webmcp_next_session_prompt_for_mode(&cp, mode);
             let handoff_prompt = build_antigravity_handoff_prompt(&cp);
