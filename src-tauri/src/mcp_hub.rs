@@ -1432,15 +1432,27 @@ rl.on("line", (line) => {
             if call_handle.is_finished() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let snap = state.snapshot().await;
-            if let Some(first) = snap.pending_elicitations.first().cloned() {
-                captured_req = Some(first);
-                break;
+            if !state.pending_elicitations.read().await.is_empty() {
+                let snap = state.snapshot().await;
+                if let Some(first) = snap.pending_elicitations.first().cloned() {
+                    captured_req = Some(first);
+                    break;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        let req = captured_req.expect("Downstream MCP elicitation should appear in snapshot");
+        let req = match captured_req {
+            Some(r) => r,
+            None => {
+                let finished_out = if call_handle.is_finished() {
+                    format!("{:?}", call_handle.await)
+                } else {
+                    "still running after poll budget".to_string()
+                };
+                panic!("Downstream MCP elicitation should appear in snapshot (call_handle={finished_out})");
+            }
+        };
         assert_eq!(req.message, "Select target environment");
         assert!(req.requested_schema.is_some());
 
@@ -1792,22 +1804,11 @@ rl.on("line", (line) => {
 
     #[tokio::test]
     async fn test_stdio_request_with_elicitation_enforces_overall_deadline_under_chatty_notifications() {
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("powershell");
-            c.args([
-                "-NoProfile",
-                "-Command",
-                "for($i=0;$i -lt 40;$i++){ Write-Output '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}'; Start-Sleep -Milliseconds 120 }",
-            ]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args([
-                "-c",
-                "i=0; while [ $i -lt 40 ]; do echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}'; sleep 0.12; i=$((i+1)); done",
-            ]);
-            c
-        };
+        let mut cmd = Command::new("node");
+        cmd.args([
+            "-e",
+            "setInterval(() => process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/progress'}) + '\\n'), 120);",
+        ]);
         configure_child_process_group(&mut cmd);
         let mut child = cmd
             .stdin(Stdio::piped())
