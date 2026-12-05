@@ -1138,6 +1138,7 @@ async fn execute_tool_core_inner(
                     )
                     .await
                 }
+                "memory_ops" => exec_memory_ops(&ws, &args).await,
                 "delegate_local_agent" => {
                     if let Some(arc_st) = state_arc {
                         crate::local_agent::exec_delegate_local_agent_start(
@@ -1171,6 +1172,293 @@ async fn execute_tool_core_inner(
             ToolOutput::error(err)
         }
     }
+}
+
+async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String, String> {
+    let op = args
+        .get("op")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Parameter 'op' wajib diisi untuk memory_ops (search | record | reinforce | deprecate | reflect | ledger_status | query_traces)."
+                .to_string()
+        })?;
+
+    let ws_id = ws.id.clone();
+    let ws_alias = ws.alias.clone();
+    let ws_root = ws.canon_root.clone();
+    let args_cloned = args.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        match op.as_str() {
+            "search" => {
+                let query = args_cloned
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let limit = args_cloned
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(1, 20) as usize)
+                    .unwrap_or(crate::memory_store::DEFAULT_RECALL_MAX_ITEMS);
+                let max_chars = args_cloned
+                    .get("max_chars")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(64, crate::memory_store::HARD_RECALL_MAX_CHARS as u64) as usize)
+                    .unwrap_or(crate::memory_store::HARD_RECALL_MAX_CHARS);
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                if query.is_empty() {
+                    let items: Vec<crate::memory_store::MemoryRecord> = store
+                        .list_memories(Some(&ws_id), false)?
+                        .into_iter()
+                        .filter(|m| m.trust_level != "quarantined")
+                        .take(limit)
+                        .collect();
+                    let payload = serde_json::json!({
+                        "op": "search",
+                        "workspace": ws_alias,
+                        "query": "",
+                        "count": items.len(),
+                        "items": items,
+                    });
+                    return serde_json::to_string_pretty(&payload)
+                        .map_err(|e| format!("Gagal serialisasi hasil memory_ops search: {e}"));
+                }
+
+                let recall = store.recall_memories(&ws_id, query, limit, max_chars)?;
+                let payload = serde_json::json!({
+                    "op": "search",
+                    "workspace": ws_alias,
+                    "query": query,
+                    "count": recall.items.len(),
+                    "total_chars": recall.total_chars,
+                    "rendered": recall.rendered,
+                    "items": recall.items,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops search: {e}"))
+            }
+            "record" => {
+                let trigger_pattern = args_cloned
+                    .get("trigger_pattern")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Parameter 'trigger_pattern' wajib diisi untuk op='record'.".to_string()
+                    })?
+                    .to_string();
+                let steps = args_cloned
+                    .get("steps")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Parameter 'steps' wajib diisi untuk op='record'.".to_string())?
+                    .to_string();
+                let lesson = args_cloned
+                    .get("lesson")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Parameter 'lesson' wajib diisi untuk op='record'.".to_string())?
+                    .to_string();
+                let outcome = args_cloned
+                    .get("outcome")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let covered_paths: Vec<String> = args_cloned
+                    .get("covered_paths")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let saved = store.upsert_memory(crate::memory_store::MemoryRecord {
+                    id: String::new(),
+                    workspace_id: Some(ws_id),
+                    tier: "recipe".to_string(),
+                    trigger_pattern,
+                    steps,
+                    outcome,
+                    lesson,
+                    covered_paths,
+                    code_hash: None,
+                    strength: 1.0,
+                    reuse_count: 0,
+                    provenance: "agent_inferred".to_string(),
+                    trust_level: "candidate".to_string(),
+                    valid_from: String::new(),
+                    valid_until: None,
+                    supersedes_id: None,
+                    last_used_at: String::new(),
+                    created_at: String::new(),
+                })?;
+                let payload = serde_json::json!({
+                    "op": "record",
+                    "workspace": ws_alias,
+                    "memory": saved,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops record: {e}"))
+            }
+            "reinforce" => {
+                let id = args_cloned
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Parameter 'id' wajib diisi untuk op='reinforce'.".to_string())?;
+                let delta = args_cloned
+                    .get("delta")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(crate::memory_store::REINFORCE_DEFAULT_DELTA);
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let updated = store.reinforce_memory(id, delta)?;
+                let payload = serde_json::json!({
+                    "op": "reinforce",
+                    "workspace": ws_alias,
+                    "memory": updated,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops reinforce: {e}"))
+            }
+            "deprecate" => {
+                let id = args_cloned
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Parameter 'id' wajib diisi untuk op='deprecate'.".to_string())?;
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let updated = store.deprecate_memory(id)?;
+                let payload = serde_json::json!({
+                    "op": "deprecate",
+                    "workspace": ws_alias,
+                    "memory": updated,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops deprecate: {e}"))
+            }
+            "reflect" => {
+                let limit = args_cloned
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(1, 50) as usize)
+                    .unwrap_or(20);
+                let store = crate::memory_store::MemoryStore::open_default()?;
+
+                if let Some(raw_json) = args_cloned
+                    .get("reflection_json")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let parsed =
+                        crate::memory_store::parse_reflection_output(raw_json, Some(&ws_id))?;
+                    let mut saved = Vec::with_capacity(parsed.len());
+                    for mem in parsed {
+                        saved.push(store.upsert_memory(mem)?);
+                    }
+                    let pending_eps = store.list_unconsolidated_episodes(&ws_id, limit)?;
+                    let ep_ids: Vec<String> = pending_eps.into_iter().map(|e| e.id).collect();
+                    let consolidated = store.mark_episodes_consolidated(&ep_ids)?;
+                    let payload = serde_json::json!({
+                        "op": "reflect",
+                        "mode": "ingest",
+                        "workspace": ws_alias,
+                        "saved_count": saved.len(),
+                        "consolidated_episodes": consolidated,
+                        "memories": saved,
+                    });
+                    return serde_json::to_string_pretty(&payload)
+                        .map_err(|e| format!("Gagal serialisasi hasil memory_ops reflect: {e}"));
+                }
+
+                let episodes = store.list_unconsolidated_episodes(&ws_id, limit)?;
+                if episodes.is_empty() {
+                    let payload = serde_json::json!({
+                        "op": "reflect",
+                        "mode": "prompt",
+                        "workspace": ws_alias,
+                        "episode_count": 0,
+                        "message": "Tidak ada episode baru yang belum dikonsolidasi untuk workspace ini.",
+                    });
+                    return serde_json::to_string_pretty(&payload)
+                        .map_err(|e| format!("Gagal serialisasi hasil memory_ops reflect: {e}"));
+                }
+
+                let prompt = crate::memory_store::build_reflection_prompt(&episodes);
+                let payload = serde_json::json!({
+                    "op": "reflect",
+                    "mode": "prompt",
+                    "workspace": ws_alias,
+                    "episode_count": episodes.len(),
+                    "tool_less_prompt": prompt,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops reflect: {e}"))
+            }
+            "ledger_status" => {
+                let mut ledger = crate::verification_ledger::VerificationLedger::load_for_workspace(
+                    &ws_root, &ws_id,
+                )?;
+                let newly_staled = ledger.refresh_stale_entries(&ws_root);
+                let summary = ledger.summarize();
+                let payload = serde_json::json!({
+                    "op": "ledger_status",
+                    "workspace": ws_alias,
+                    "workspace_id": ws_id,
+                    "newly_staled": newly_staled,
+                    "summary": summary,
+                    "entries": ledger.entries(),
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops ledger_status: {e}"))
+            }
+            "query_traces" => {
+                let limit = args_cloned
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(1, 200) as usize)
+                    .unwrap_or(20);
+                let status_filter = args_cloned
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let traces = store.query_traces(&ws_id, limit, status_filter)?;
+                let payload = serde_json::json!({
+                    "op": "query_traces",
+                    "workspace": ws_alias,
+                    "count": traces.len(),
+                    "status_filter": status_filter,
+                    "traces": traces,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops query_traces: {e}"))
+            }
+            other => Err(format!(
+                "Operasi memory_ops tidak dikenal: '{other}'. Gunakan: search | record | reinforce | deprecate | reflect | ledger_status | query_traces"
+            )),
+        }
+    })
+    .await
+    .map_err(|e| format!("Task memory_ops gagal dieksekusi: {e}"))?
 }
 
 async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, String> {

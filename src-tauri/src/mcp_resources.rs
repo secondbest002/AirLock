@@ -55,6 +55,24 @@ pub fn resources_list() -> Value {
             "name": "Global & Workspace Rules",
             "description": "Combined global GEMINI.md/CLAUDE.md/AGENTS.md and active workspace rules.",
             "mimeType": "text/markdown"
+        },
+        {
+            "uri": "airlock://memory/relevant",
+            "name": "Relevant Procedural Memory",
+            "description": "Top-K active procedural memories for the active workspace with provenance tags (<= 600 chars).",
+            "mimeType": "text/plain"
+        },
+        {
+            "uri": "airlock://verification/ledger",
+            "name": "Verification Ledger Status",
+            "description": "JSON verification ledger status and entries for the active workspace.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": "airlock://traces/recent",
+            "name": "Recent Tool Trace Spans",
+            "description": "Latest 20 compact SQL trace spans from MemoryStore for the active workspace.",
+            "mimeType": "application/json"
         }
     ])
 }
@@ -309,6 +327,137 @@ pub async fn read_resource_with_context(
                 "contents": [{
                     "uri": trimmed,
                     "mimeType": "text/markdown",
+                    "text": text
+                }]
+            }))
+        }
+        "airlock://memory/relevant" => {
+            let ws = resolve_workspace(state, None, pinned_ws).await?;
+            let ws_id = ws.id.clone();
+            let ws_alias = ws.alias.clone();
+            let text = tokio::task::spawn_blocking(move || -> String {
+                let Ok(store) = crate::memory_store::MemoryStore::open_default() else {
+                    return format!("Belum ada memori prosedural aktif untuk @{ws_alias}.");
+                };
+                let Ok(memories) = store.list_memories(Some(&ws_id), false) else {
+                    return format!("Belum ada memori prosedural aktif untuk @{ws_alias}.");
+                };
+
+                let mut rendered = String::new();
+                let mut count = 0usize;
+                for mem in memories
+                    .into_iter()
+                    .filter(|m| m.trust_level != "quarantined")
+                    .take(crate::memory_store::DEFAULT_RECALL_MAX_ITEMS)
+                {
+                    let tag = if mem.provenance == "verified_run" || mem.trust_level == "trusted" {
+                        "[VERIFIED_MEMORY]"
+                    } else {
+                        "[CANDIDATE_MEMORY]"
+                    };
+                    let trigger = mem
+                        .trigger_pattern
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let lesson = mem
+                        .lesson
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let raw_line = format!("{tag} {trigger} => {lesson}");
+                    let sep_len = if rendered.is_empty() { 0 } else { 1 };
+                    let used = rendered.chars().count();
+                    if used + sep_len >= crate::memory_store::HARD_RECALL_MAX_CHARS {
+                        break;
+                    }
+                    let remaining = crate::memory_store::HARD_RECALL_MAX_CHARS - used - sep_len;
+                    let line = if raw_line.chars().count() <= remaining {
+                        raw_line
+                    } else if count == 0 || remaining >= 48 {
+                        let cut = remaining.saturating_sub(3);
+                        let prefix: String = raw_line.chars().take(cut).collect();
+                        format!("{prefix}...")
+                    } else {
+                        break;
+                    };
+                    if sep_len > 0 {
+                        rendered.push('\n');
+                    }
+                    rendered.push_str(&line);
+                    count += 1;
+                }
+
+                if rendered.is_empty() {
+                    format!("Belum ada memori prosedural aktif untuk @{ws_alias}.")
+                } else {
+                    rendered
+                }
+            })
+            .await
+            .map_err(|e| format!("Gagal membaca resource memori: {e}"))?;
+            Ok(json!({
+                "contents": [{
+                    "uri": trimmed,
+                    "mimeType": "text/plain",
+                    "text": text
+                }]
+            }))
+        }
+        "airlock://verification/ledger" => {
+            let ws = resolve_workspace(state, None, pinned_ws).await?;
+            let ws_root = ws.canon_root.clone();
+            let ws_id = ws.id.clone();
+            let ws_alias = ws.alias.clone();
+            let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let mut ledger =
+                    crate::verification_ledger::VerificationLedger::load_for_workspace(
+                        &ws_root, &ws_id,
+                    )?;
+                let newly_staled = ledger.refresh_stale_entries(&ws_root);
+                let summary = ledger.summarize();
+                serde_json::to_string_pretty(&json!({
+                    "workspace": ws_alias,
+                    "workspace_id": ws_id,
+                    "newly_staled": newly_staled,
+                    "summary": summary,
+                    "entries": ledger.entries(),
+                }))
+                .map_err(|e| format!("Gagal serialisasi verification ledger: {e}"))
+            })
+            .await
+            .map_err(|e| format!("Gagal membaca resource verification ledger: {e}"))??;
+            Ok(json!({
+                "contents": [{
+                    "uri": trimmed,
+                    "mimeType": "application/json",
+                    "text": text
+                }]
+            }))
+        }
+        "airlock://traces/recent" => {
+            let ws = resolve_workspace(state, None, pinned_ws).await?;
+            let ws_id = ws.id.clone();
+            let ws_alias = ws.alias.clone();
+            let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let traces = match crate::memory_store::MemoryStore::open_default() {
+                    Ok(store) => store.query_traces(&ws_id, 20, None)?,
+                    Err(_) => Vec::new(),
+                };
+                serde_json::to_string_pretty(&json!({
+                    "workspace": ws_alias,
+                    "workspace_id": ws_id,
+                    "count": traces.len(),
+                    "traces": traces,
+                }))
+                .map_err(|e| format!("Gagal serialisasi recent traces: {e}"))
+            })
+            .await
+            .map_err(|e| format!("Gagal membaca resource recent traces: {e}"))??;
+            Ok(json!({
+                "contents": [{
+                    "uri": trimmed,
+                    "mimeType": "application/json",
                     "text": text
                 }]
             }))

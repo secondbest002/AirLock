@@ -8,6 +8,7 @@ import type {
   RestorePointDiff,
 } from "../types";
 import { openRevertConflictModal } from "./modals";
+import { mountMemoryLedgerController } from "./memory-ledger";
 
 type DiffViewMode = "unified" | "split";
 
@@ -769,6 +770,52 @@ export function initAuditView(
     });
   }
 
-  $("btn-refresh-audit").addEventListener("click", () => void renderRestorePointsList());
+  const getWorkspaceId = (): string | null => {
+    const snap = getSnap();
+    return snap?.default_workspace_id || snap?.workspaces[0]?.id || null;
+  };
+
+  const memoryLedgerPanel = document.getElementById("memory-ledger-panel");
+  let memoryLedgerController: ReturnType<typeof mountMemoryLedgerController> | null = null;
+
+  if (memoryLedgerPanel) {
+    let ledgerContainer = memoryLedgerPanel.querySelector<HTMLElement>("#verification-ledger-strip");
+    if (!ledgerContainer) {
+      ledgerContainer = document.createElement("div");
+      ledgerContainer.id = "verification-ledger-strip";
+      memoryLedgerPanel.appendChild(ledgerContainer);
+    }
+
+    let memoryContainer = memoryLedgerPanel.querySelector<HTMLElement>("#procedural-memory-list");
+    if (!memoryContainer) {
+      memoryContainer = document.createElement("div");
+      memoryContainer.id = "procedural-memory-list";
+      memoryLedgerPanel.appendChild(memoryContainer);
+    }
+
+    memoryLedgerController = mountMemoryLedgerController({
+      ledgerContainer,
+      memoryContainer,
+      workspaceId: getWorkspaceId(),
+      onActionResult: (action, memoryId) => {
+        setToast(`Memory ${memoryId}: ${action} selesai.`);
+      },
+      onError: (context, err) => {
+        setToast(`Memory Ledger (${context}) gagal: ${String(err)}`);
+      },
+    });
+  }
+
+  const refreshMemoryLedger = (): void => {
+    if (memoryLedgerController) {
+      void memoryLedgerController.refresh(getWorkspaceId());
+    }
+  };
+
+  $("btn-refresh-audit").addEventListener("click", () => {
+    void renderRestorePointsList();
+    refreshMemoryLedger();
+  });
   void renderRestorePointsList();
+  refreshMemoryLedger();
 }

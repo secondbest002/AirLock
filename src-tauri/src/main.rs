@@ -307,7 +307,13 @@ fn main() {
             commands::bridge::export_encrypted_vault,
             commands::bridge::import_encrypted_vault,
             commands::bridge::export_settings_json,
-            commands::bridge::import_settings_json
+            commands::bridge::import_settings_json,
+            commands::memory::verification_ledger_list,
+            commands::memory::memory_list,
+            commands::memory::memory_set_trust,
+            commands::memory::memory_promote_to_skill,
+            commands::memory::memory_deprecate,
+            commands::memory::memory_delete
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

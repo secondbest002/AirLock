@@ -1437,6 +1437,10 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         .get("include_overview")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let include_memory = args
+        .get("include_memory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let overview_depth = args
         .get("overview_depth")
         .and_then(|v| v.as_u64())
@@ -1817,15 +1821,84 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         None
     };
 
-    let (overview_res, find_results, outline_results, search_results, slice_results, symbol_results) =
-        tokio::join!(
-            overview_fut,
-            finds_fut,
-            outlines_fut,
-            searches_fut,
-            slices_fut,
-            symbols_fut
-        );
+    let memory_query = {
+        let mut terms: Vec<String> = Vec::new();
+        for spec in &searches {
+            let q = spec.query.trim();
+            if !q.is_empty() {
+                terms.push(q.to_string());
+            }
+            if let Some(p) = spec.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                terms.push(p.to_string());
+            }
+        }
+        for (_, item) in &resolved_slices {
+            let p = item.path.trim();
+            if !p.is_empty() {
+                terms.push(p.to_string());
+            }
+        }
+        for p in &outline_paths {
+            let t = p.trim();
+            if !t.is_empty() {
+                terms.push(t.to_string());
+            }
+        }
+        for spec in &symbol_reads {
+            if !spec.query.trim().is_empty() {
+                terms.push(spec.query.trim().to_string());
+            }
+            if !spec.path.trim().is_empty() {
+                terms.push(spec.path.trim().to_string());
+            }
+        }
+        terms.join(" ")
+    };
+
+    let memory_fut = async {
+        if !include_memory || memory_query.trim().is_empty() {
+            return None;
+        }
+        let ws_id = ws.id.clone();
+        let query = memory_query.clone();
+        tokio::task::spawn_blocking(move || {
+            let store = crate::memory_store::MemoryStore::open_default().ok()?;
+            let recall = store
+                .recall_memories(
+                    &ws_id,
+                    &query,
+                    crate::memory_store::DEFAULT_RECALL_MAX_ITEMS,
+                    crate::memory_store::HARD_RECALL_MAX_CHARS,
+                )
+                .ok()?;
+            if recall.items.is_empty() || recall.rendered.trim().is_empty() {
+                None
+            } else {
+                Some(recall.rendered)
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
+    let (
+        overview_res,
+        find_results,
+        outline_results,
+        search_results,
+        slice_results,
+        symbol_results,
+        memory_res,
+    ) = tokio::join!(
+        overview_fut,
+        finds_fut,
+        outlines_fut,
+        searches_fut,
+        slices_fut,
+        symbols_fut,
+        memory_fut
+    );
 
     let mut sections = Vec::new();
     if include_instructions {
@@ -1861,6 +1934,9 @@ pub(crate) async fn exec_batch_inspect_with_mode(
     }
     if !symbol_results.is_empty() {
         sections.push(format!("=== SYMBOLS ===\n{}", symbol_results.join("\n\n")));
+    }
+    if let Some(mem_txt) = memory_res {
+        sections.push(format!("=== RELEVANT MEMORY ===\n{}", mem_txt));
     }
 
     let max_budget = webmcp_max_chars.unwrap_or(16_000);

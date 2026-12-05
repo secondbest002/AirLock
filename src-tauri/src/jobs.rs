@@ -1,3 +1,6 @@
+use crate::memory_store::{
+    EpisodeRecord, MemoryStore, TraceSpanRecord, TRACE_INPUT_SUMMARY_MAX_CHARS,
+};
 use crate::process_util::{build_shell_command, kill_pid_tree, terminate_and_reap_child};
 use crate::security::{ansi_regex, compress_output, validate_command_with_policy};
 use crate::state::AppState;
@@ -336,6 +339,149 @@ async fn resolve_handoff_job_ctx(
     Some((state.handoff_manager.inner.clone(), ws))
 }
 
+async fn resolve_job_workspace_id(state: &AppState, workspace_alias: Option<&str>) -> String {
+    if let Ok(ws) = crate::workspace::resolve_workspace(state, workspace_alias, None).await {
+        if !ws.id.trim().is_empty() {
+            return ws.id;
+        }
+    }
+    if let Some(alias) = workspace_alias.map(str::trim).filter(|s| !s.is_empty()) {
+        return alias.trim_start_matches('@').to_string();
+    }
+    let def = state.default_workspace_id.read().await.clone();
+    if !def.trim().is_empty() {
+        def
+    } else {
+        "default".to_string()
+    }
+}
+
+fn normalize_trace_input(command: &str) -> String {
+    let trimmed = command.trim();
+    if trimmed.chars().count() <= TRACE_INPUT_SUMMARY_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let keep = TRACE_INPUT_SUMMARY_MAX_CHARS.saturating_sub(3);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_job_outcome_in_store(
+    store: &MemoryStore,
+    workspace_id: &str,
+    job_id: &str,
+    command: &str,
+    final_status: JobStatus,
+    exit_code: Option<i32>,
+    duration_ms: i64,
+    output_lines: &[String],
+) -> Result<(), String> {
+    let trace_status = match final_status {
+        JobStatus::Completed => "ok",
+        JobStatus::Failed | JobStatus::TimedOut => "error",
+        JobStatus::Running | JobStatus::Killed => return Ok(()),
+    };
+
+    let input_summary = normalize_trace_input(command);
+    let raw_output = output_lines.join("\n");
+    let (compressed_tail, _) = if raw_output.trim().is_empty() {
+        (String::new(), 0)
+    } else {
+        compress_output(&raw_output, "", 20)
+    };
+
+    if final_status == JobStatus::Completed && exit_code == Some(0) {
+        if let Ok(recent_spans) = store.query_traces(workspace_id, 50, None) {
+            if let Some(prev_same_cmd) = recent_spans
+                .iter()
+                .find(|span| span.tool_name == "run_command" && span.input_summary == input_summary)
+            {
+                if prev_same_cmd.status == "error" {
+                    let trigger_text = if prev_same_cmd.output_summary.trim().is_empty() {
+                        format!("Command failed previously: {}", command.trim())
+                    } else {
+                        format!(
+                            "Command failed previously: {}\n{}",
+                            command.trim(),
+                            prev_same_cmd.output_summary.trim()
+                        )
+                    };
+                    let resolution_text = if compressed_tail.trim().is_empty() {
+                        format!("Command succeeded: {}", command.trim())
+                    } else {
+                        format!(
+                            "Command succeeded: {}\n{}",
+                            command.trim(),
+                            compressed_tail.trim()
+                        )
+                    };
+                    let _ = store.record_episode(EpisodeRecord {
+                        id: String::new(),
+                        workspace_id: workspace_id.to_string(),
+                        kind: "error_fix_pass".to_string(),
+                        trigger_text,
+                        resolution_text,
+                        linked_files: Vec::new(),
+                        evidence_exit_code: exit_code,
+                        created_at: String::new(),
+                        consolidated: false,
+                    });
+                }
+            }
+        }
+    }
+
+    store.record_trace_span(TraceSpanRecord {
+        id: String::new(),
+        session_id: job_id.to_string(),
+        workspace_id: workspace_id.to_string(),
+        parent_span_id: None,
+        tool_name: "run_command".to_string(),
+        status: trace_status.to_string(),
+        duration_ms: duration_ms.max(0),
+        tokens_est: 0,
+        input_summary,
+        output_summary: compressed_tail,
+        created_at: String::new(),
+    })?;
+
+    Ok(())
+}
+
+fn spawn_best_effort_job_capture(
+    workspace_id: String,
+    job_id: String,
+    command: String,
+    final_status: JobStatus,
+    exit_code: Option<i32>,
+    duration_ms: i64,
+    output_lines: Vec<String>,
+) {
+    if !matches!(
+        final_status,
+        JobStatus::Completed | JobStatus::Failed | JobStatus::TimedOut
+    ) {
+        return;
+    }
+
+    tokio::task::spawn_blocking(move || {
+        if let Ok(store) = MemoryStore::open_default() {
+            let _ = capture_job_outcome_in_store(
+                &store,
+                &workspace_id,
+                &job_id,
+                &command,
+                final_status,
+                exit_code,
+                duration_ms,
+                &output_lines,
+            );
+        }
+    });
+}
+
 pub async fn start_job_with_handle(
     state: &AppState,
     root: &Path,
@@ -371,6 +517,10 @@ pub async fn start_job_for_source(
 
     let handoff_ctx =
         resolve_handoff_job_ctx(state, workspace_alias.as_deref(), source.as_deref()).await;
+    let capture_workspace_id = match handoff_ctx.as_ref() {
+        Some((_, ws)) => ws.id.clone(),
+        None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
+    };
 
     let mut cmd = build_shell_command(root, command);
 
@@ -454,20 +604,39 @@ pub async fn start_job_for_source(
 
         drain_pipe_readers(h_out, h_err).await;
 
-        let updated_summary = {
+        let (updated_summary, capture_snapshot) = {
             let mut guard = jobs_map.write().await;
             if let Some(job) = guard.get_mut(&jid_watch) {
                 job.status = final_status;
                 job.exit_code = exit_code;
-                job.finished_elapsed_secs = Some(job.started_instant.elapsed().as_secs());
+                let elapsed = job.started_instant.elapsed();
+                job.finished_elapsed_secs = Some(elapsed.as_secs());
                 job.kill_tx = None;
-                Some(job.to_summary())
+                let duration_ms = elapsed.as_millis().min(i64::MAX as u128) as i64;
+                let tail_start = job.lines.len().saturating_sub(40);
+                let tail_lines = job.lines[tail_start..].to_vec();
+                let cmd_owned = job.command.clone();
+                (
+                    Some(job.to_summary()),
+                    Some((cmd_owned, duration_ms, tail_lines)),
+                )
             } else {
-                None
+                (None, None)
             }
         };
         if let Some(sum) = updated_summary {
             emit_job_update(&app_handle, &sum);
+        }
+        if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
+            spawn_best_effort_job_capture(
+                capture_workspace_id,
+                jid_watch.clone(),
+                cmd_owned,
+                final_status,
+                exit_code,
+                duration_ms,
+                tail_lines,
+            );
         }
         if let Some((coord, ws)) = handoff_ctx {
             crate::handoff::sync_after_job_finished(coord, jobs_map, ws, jid_watch).await;
@@ -546,6 +715,10 @@ pub async fn start_pipeline_job_for_source(
 
     let handoff_ctx =
         resolve_handoff_job_ctx(state, workspace_alias.as_deref(), source.as_deref()).await;
+    let capture_workspace_id = match handoff_ctx.as_ref() {
+        Some((_, ws)) => ws.id.clone(),
+        None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
+    };
 
     let effective_timeout = timeout_secs.clamp(5, 1800);
     let token = AppState::generate_token();
@@ -728,21 +901,40 @@ pub async fn start_pipeline_job_for_source(
             }
         }
 
-        let updated_summary = {
+        let (updated_summary, capture_snapshot) = {
             let mut guard = jobs_map.write().await;
             if let Some(job) = guard.get_mut(&jid_watch) {
                 job.pid = None;
                 job.status = final_status;
                 job.exit_code = final_exit_code;
-                job.finished_elapsed_secs = Some(job.started_instant.elapsed().as_secs());
+                let elapsed = job.started_instant.elapsed();
+                job.finished_elapsed_secs = Some(elapsed.as_secs());
                 job.kill_tx = None;
-                Some(job.to_summary())
+                let duration_ms = elapsed.as_millis().min(i64::MAX as u128) as i64;
+                let tail_start = job.lines.len().saturating_sub(40);
+                let tail_lines = job.lines[tail_start..].to_vec();
+                let cmd_owned = job.command.clone();
+                (
+                    Some(job.to_summary()),
+                    Some((cmd_owned, duration_ms, tail_lines)),
+                )
             } else {
-                None
+                (None, None)
             }
         };
         if let Some(sum) = updated_summary {
             emit_job_update(&app_handle, &sum);
+        }
+        if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
+            spawn_best_effort_job_capture(
+                capture_workspace_id,
+                jid_watch.clone(),
+                cmd_owned,
+                final_status,
+                final_exit_code,
+                duration_ms,
+                tail_lines,
+            );
         }
         if let Some((coord, ws)) = handoff_ctx {
             crate::handoff::sync_after_job_finished(coord, jobs_map, ws, jid_watch).await;
@@ -1211,5 +1403,100 @@ mod tests {
         assert!(detect_stall_or_lock_hint(&quiet_lines, 10).is_none());
         let idle_hint = detect_stall_or_lock_hint(&quiet_lines, 30).unwrap();
         assert!(idle_hint.contains("30s"));
+    }
+
+    #[test]
+    fn test_capture_job_outcome_records_trace_and_error_fix_pass_episode() {
+        let store = MemoryStore::open_in_memory().unwrap();
+        let ws = "ws-jobs-test";
+        let cmd = "cargo test --lib jobs";
+
+        // 1. Failing run records error trace span and no episode.
+        capture_job_outcome_in_store(
+            &store,
+            ws,
+            "job-1",
+            cmd,
+            JobStatus::Failed,
+            Some(101),
+            420,
+            &["error[E0308]: mismatched types".to_string()],
+        )
+        .unwrap();
+
+        let spans_after_fail = store.query_traces(ws, 10, None).unwrap();
+        assert_eq!(spans_after_fail.len(), 1);
+        assert_eq!(spans_after_fail[0].tool_name, "run_command");
+        assert_eq!(spans_after_fail[0].status, "error");
+        assert_eq!(spans_after_fail[0].duration_ms, 420);
+        assert_eq!(spans_after_fail[0].input_summary, cmd);
+        assert!(spans_after_fail[0].output_summary.contains("mismatched types"));
+        assert!(store.list_unconsolidated_episodes(ws, 10).unwrap().is_empty());
+
+        // 2. Subsequent passing run records ok trace span AND error_fix_pass episode.
+        capture_job_outcome_in_store(
+            &store,
+            ws,
+            "job-2",
+            cmd,
+            JobStatus::Completed,
+            Some(0),
+            310,
+            &["test result: ok. 5 passed".to_string()],
+        )
+        .unwrap();
+
+        let spans_after_pass = store.query_traces(ws, 10, None).unwrap();
+        assert_eq!(spans_after_pass.len(), 2);
+        assert_eq!(spans_after_pass[0].status, "ok");
+
+        let episodes = store.list_unconsolidated_episodes(ws, 10).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].kind, "error_fix_pass");
+        assert_eq!(episodes[0].evidence_exit_code, Some(0));
+        assert!(episodes[0].trigger_text.contains("mismatched types"));
+        assert!(episodes[0].resolution_text.contains("5 passed"));
+
+        // 3. Consecutive passing run does not duplicate error_fix_pass episode.
+        capture_job_outcome_in_store(
+            &store,
+            ws,
+            "job-3",
+            cmd,
+            JobStatus::Completed,
+            Some(0),
+            200,
+            &["test result: ok. 5 passed".to_string()],
+        )
+        .unwrap();
+        assert_eq!(store.list_unconsolidated_episodes(ws, 10).unwrap().len(), 1);
+
+        // 4. TimedOut records error span; Killed is ignored.
+        capture_job_outcome_in_store(
+            &store,
+            ws,
+            "job-4",
+            "npm test",
+            JobStatus::TimedOut,
+            None,
+            5000,
+            &["timed out".to_string()],
+        )
+        .unwrap();
+        capture_job_outcome_in_store(
+            &store,
+            ws,
+            "job-5",
+            "npm test",
+            JobStatus::Killed,
+            None,
+            100,
+            &[],
+        )
+        .unwrap();
+        let all_spans = store.query_traces(ws, 10, None).unwrap();
+        assert_eq!(all_spans.len(), 4);
+        assert_eq!(all_spans[0].status, "error");
+        assert_eq!(all_spans[0].input_summary, "npm test");
     }
 }

@@ -98,6 +98,7 @@ pub fn mcp_tools_list() -> Value {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "include_instructions": { "type": "boolean", "description": "Include global and workspace GEMINI.md rules (default false; auto-injected once on first WebMCP batch_inspect per workspace)" },
                     "include_overview": { "type": "boolean", "description": "Include directory overview + git status (default false)" },
+                    "include_memory": { "type": "boolean", "description": "Include top-K relevant procedural memories (<= 600 chars) with provenance tags (default true)" },
                     "overview_depth": { "type": "integer", "description": "Overview folder depth (default 2, max 4)" },
                     "find_patterns": {
                         "type": "array",
@@ -804,7 +805,8 @@ pub fn mcp_tools_list() -> Value {
                     "next_steps": { "type": "array", "items": { "type": "string" }, "description": "Remaining action items" },
                     "open_issues": { "type": "array", "items": { "type": "string" }, "description": "Blocking issues or risks" },
                     "touched_files": { "type": "array", "items": { "type": "string" }, "description": "Explicit modified files (auto-merged with recent Airlock audit edits)" },
-                    "notes": { "type": "string", "description": "Concise freeform handoff notes" }
+                    "notes": { "type": "string", "description": "Concise freeform handoff notes" },
+                    "strict_evidence_gate": { "type": "boolean", "description": "If true on op='save', block checkpoint save when verification ledger has stale or failed checks (default false)" }
                 }
             },
             "annotations": {
@@ -861,6 +863,43 @@ pub fn mcp_tools_list() -> Value {
                 "idempotentHint": false,
                 "openWorldHint": true
             }
+        },
+        {
+            "name": "memory_ops",
+            "description": "Unified procedural memory, verification ledger, and trace span operations: search, record, reinforce, deprecate, reflect (tool-less prompt or JSON ingest), ledger_status, and query_traces.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["search", "record", "reinforce", "deprecate", "reflect", "ledger_status", "query_traces"],
+                        "description": "Memory, verification ledger, or trace operation to perform"
+                    },
+                    "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
+                    "query": { "type": "string", "description": "FTS5 search query for op='search'" },
+                    "id": { "type": "string", "description": "Target memory ID for op='reinforce' or op='deprecate'" },
+                    "trigger_pattern": { "type": "string", "description": "Error signature or recurring task trigger for op='record'" },
+                    "steps": { "type": "string", "description": "Ordered minimal resolution steps for op='record'" },
+                    "outcome": { "type": "string", "description": "Verified outcome observed for op='record'" },
+                    "lesson": { "type": "string", "description": "Short reusable rule or pitfall to avoid for op='record'" },
+                    "covered_paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Relative workspace file paths covered by this memory (op='record')"
+                    },
+                    "status": { "type": "string", "description": "Optional trace status filter ('ok' | 'error' | 'reverted' | 'blocked') for op='query_traces'" },
+                    "limit": { "type": "integer", "description": "Max items/rows to return (default 5 for search, 20 for query_traces/reflect)" },
+                    "max_chars": { "type": "integer", "description": "Max rendered character budget for op='search' (default 600, hard-capped at 600)" },
+                    "reflection_json": { "type": "string", "description": "Optional JSON output from tool-less reflection pass to parse and persist as candidate memories (op='reflect')" }
+                },
+                "required": ["op"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
         }
     ]) {
         items.extend(rest);
@@ -906,6 +945,7 @@ pub fn mcp_tools_list_for_profile(
                 "git_ops",
                 "lsp_query",
                 "session_checkpoint",
+                "memory_ops",
             ];
             const SKILL_TOOLS: &[&str] = &["list_skills", "load_skill", "read_skill_resource"];
 
@@ -951,6 +991,7 @@ pub(crate) fn is_known_builtin_tool(tool_name: &str) -> bool {
             | "lsp_hover"
             | "lsp_query"
             | "session_checkpoint"
+            | "memory_ops"
             | "git_ops"
             | "file_ops"
             | "start_command_job"
@@ -1004,6 +1045,16 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
         }
         "run_command" => normalized_arg_str(args, "action", "run") == "poll",
         "session_checkpoint" => normalized_arg_str(args, "op", "load") == "load",
+        "memory_ops" => {
+            let op = normalized_arg_str(args, "op", "search");
+            matches!(op.as_str(), "search" | "ledger_status" | "query_traces")
+                || (op == "reflect"
+                    && args
+                        .get("reflection_json")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true))
+        }
         "git_ops" => {
             let op = normalized_arg_str(args, "op", "");
             matches!(
