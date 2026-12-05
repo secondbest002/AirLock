@@ -1779,4 +1779,59 @@ mod tests {
         // Pin must NOT be overwritten on rug-pull
         assert_eq!(pinned.get("read_doc").map(String::as_str), Some(original_pin.as_str()));
     }
+
+    #[test]
+    fn test_bp20_bundled_plugin_packs_scan_clean() {
+        let plugins_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root above src-tauri")
+            .join("plugins");
+
+        for pack in ["greenci", "scrapling", "codebase-memory"] {
+            let pack_dir = plugins_root.join(pack);
+            assert!(
+                pack_dir.is_dir(),
+                "expected bundled plugin pack directory to exist: {}",
+                pack_dir.display()
+            );
+
+            for manifest in ["plugin.json", "mcp.json"] {
+                let manifest_path = pack_dir.join(manifest);
+                let raw = fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
+                    panic!("failed to read {}: {}", manifest_path.display(), e)
+                });
+                let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                    panic!("invalid JSON in {}: {}", manifest_path.display(), e)
+                });
+                assert!(
+                    parsed.is_object(),
+                    "expected JSON object in {}",
+                    manifest_path.display()
+                );
+            }
+
+            let report = scan_directory(pack, &pack_dir)
+                .unwrap_or_else(|e| panic!("scan_directory failed for '{}': {}", pack, e));
+
+            assert!(
+                report.scanned_files > 0,
+                "expected at least one scanned file for '{}'",
+                pack
+            );
+            assert!(
+                report.max_severity <= ScanSeverity::Low,
+                "expected pack '{}' to have max_severity <= Low, got {:?} with findings: {:?}",
+                pack,
+                report.max_severity,
+                report.findings
+            );
+            assert_eq!(
+                evaluate_install_policy(&report, false),
+                InstallPolicyDecision::Allow,
+                "expected pack '{}' install policy decision to be Allow, findings: {:?}",
+                pack,
+                report.findings
+            );
+        }
+    }
 }

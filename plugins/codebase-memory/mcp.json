@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "codebase_memory": {
+      "transport": "stdio",
+      "command": "codebase-memory-mcp",
+      "args": [],
+      "lazy": true,
+      "idle_timeout_secs": 300
+    }
+  }
+}

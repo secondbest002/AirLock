@@ -1,0 +1,15 @@
+{
+  "name": "greenci",
+  "version": "0.1.0",
+  "description": "Local GitHub Actions CI verification plugin for Airlock wrapping EL4CTEO/greenci via a direct lazy stdio MCP server and focused SKILL.md.",
+  "author": "Airlock (wrapping EL4CTEO/greenci, Apache-2.0)",
+  "homepage": "https://github.com/EL4CTEO/greenci",
+  "tags": [
+    "greenci",
+    "ci",
+    "github-actions",
+    "local-ci",
+    "verification",
+    "mcp"
+  ]
+}

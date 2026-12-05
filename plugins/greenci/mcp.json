@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "greenci": {
+      "transport": "stdio",
+      "command": "greenci",
+      "args": [
+        "mcp"
+      ],
+      "lazy": true,
+      "idle_timeout_secs": 300
+    }
+  }
+}

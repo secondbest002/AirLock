@@ -39,6 +39,7 @@ Always call the mounted `agent_reach__*` MCP tools rather than running raw shell
   agent-reach login reddit
   ```
 - **`RATE_LIMITED` / `PLATFORM_BLOCKED` / `TIMEOUT`**: Do not hammer the platform in tight loops. Wait briefly, narrow the query, or report the upstream limit clearly.
+- **Cloudflare Turnstile / Empty JS SPA Escalation**: When `reach_read` hits `PLATFORM_BLOCKED`, a Cloudflare Turnstile challenge, or an empty JS-rendered SPA shell, escalate to the opt-in `scrapling` plugin (`scrapling__*` MCP tools) if enabled.
 
 ## Hard Safety & Concurrency Rules
 

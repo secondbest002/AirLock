@@ -1,0 +1,17 @@
+{
+  "name": "codebase-memory",
+  "version": "0.1.0",
+  "description": "Opt-in cross-system codebase knowledge graph plugin for Airlock wrapping codebase-memory-mcp via a lazy stdio MCP server and focused SKILL.md.",
+  "author": "Airlock (wrapping DeusData/codebase-memory-mcp, MIT)",
+  "homepage": "https://github.com/DeusData/codebase-memory-mcp",
+  "tags": [
+    "codebase-memory",
+    "call-graph",
+    "knowledge-graph",
+    "dead-code",
+    "blast-radius",
+    "tree-sitter",
+    "mcp",
+    "opt-in"
+  ]
+}

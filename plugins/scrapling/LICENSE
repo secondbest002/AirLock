@@ -1,0 +1,23 @@
+BSD-3-Clause License & Attribution Notice
+
+SPDX-License-Identifier: BSD-3-Clause
+
+AirLock Plugin Pack Template
+Copyright (c) 2026 Airlock Contributors
+
+Upstream Dependency Attribution:
+This opt-in AirLock plugin pack integrates with the external Scrapling CLI and
+MCP server (`scrapling mcp`) developed by Karim Shoair (D4Vinci/Scrapling):
+  Homepage: https://github.com/D4Vinci/Scrapling
+  License:  BSD-3-Clause (https://opensource.org/license/bsd-3-clause)
+
+No upstream Scrapling source code or browser binaries are vendored or bundled
+in this repository. Users install `scrapling` locally on demand under the terms
+of the upstream BSD-3-Clause license.
+
+This plugin pack configuration and skill template may be redistributed and used
+with or without modification provided that the above copyright notice, this
+attribution notice, and the upstream BSD-3-Clause terms are retained, and that
+neither the names of the copyright holders nor contributors are used to endorse
+or promote derived products without prior written permission. Provided "AS IS"
+without warranty of any kind.

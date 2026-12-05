@@ -1,0 +1,20 @@
+{
+  "name": "scrapling",
+  "version": "0.1.0",
+  "description": "Opt-in stealth web fetch, Cloudflare/SPA rendering, and RAG-ready Markdown/CSS/XPath extraction plugin for Airlock wrapping D4Vinci/Scrapling via a lazy stdio MCP server.",
+  "author": "Airlock (wrapping D4Vinci/Scrapling, BSD-3-Clause)",
+  "homepage": "https://github.com/D4Vinci/Scrapling",
+  "tags": [
+    "scrapling",
+    "web",
+    "scraping",
+    "stealth",
+    "cloudflare",
+    "markdown",
+    "mcp",
+    "research"
+  ],
+  "required_secrets": [
+    "HTTPS_PROXY"
+  ]
+}
