@@ -2854,8 +2854,19 @@ async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
 
 #[tokio::test]
 async fn test_chatgpt_dots_oauth_rfc8707_rfc9207_flow() {
-    let (state, temp_dir) = make_test_state();
-    let base = spawn_test_server(state.clone()).await;
+    let temp_dir = std::env::temp_dir().join("smart_mcp_chatgpt_dots_oauth_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -3005,5 +3016,6 @@ async fn test_chatgpt_dots_oauth_rfc8707_rfc9207_flow() {
         json!("2025-03-26")
     );
 
+    handle.abort();
     let _ = fs::remove_dir_all(&temp_dir);
 }
