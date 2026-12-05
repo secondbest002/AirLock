@@ -1674,7 +1674,11 @@ async fn test_webmcp_compact_profile_hides_granular_and_dead_tools() {
         compact_del_names.contains(&"delegate_local_agent"),
         "Compact WebMCP should expose delegate_local_agent when provider is ready: {compact_del_names:?}"
     );
-    assert!(compact_del_names.len() <= 10);
+    assert!(
+        compact_del_names.contains(&"discover_tools"),
+        "Compact WebMCP should expose discover_tools: {compact_del_names:?}"
+    );
+    assert!(compact_del_names.len() <= 11);
 
     // 4. Backward compatibility: calling hidden granular tools directly on ?profile=compact still works
     let call_read: Value = client
