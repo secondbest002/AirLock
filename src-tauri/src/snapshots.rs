@@ -61,10 +61,23 @@ pub fn is_portable_mode() -> bool {
     resolve_runtime_data_dir().1
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RestorePoint {
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
+    pub workspace_alias: String,
+    pub workspace_root: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub audit_watermark_id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
     pub snapshots_dir: Option<PathBuf>,
     pub audit_file: Option<PathBuf>,
+    pub restore_points_file: Option<PathBuf>,
 }
 
 impl SnapshotStore {
@@ -72,6 +85,7 @@ impl SnapshotStore {
         Self {
             snapshots_dir: None,
             audit_file: None,
+            restore_points_file: None,
         }
     }
 
@@ -79,6 +93,7 @@ impl SnapshotStore {
         Self {
             snapshots_dir: Some(data_dir.join("snapshots")),
             audit_file: Some(data_dir.join("audit_history.json")),
+            restore_points_file: Some(data_dir.join("restore_points.json")),
         }
     }
 
@@ -143,6 +158,37 @@ impl SnapshotStore {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<AuditEntry>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_restore_points(&self, points: &[RestorePoint]) {
+        let Some(path) = &self.restore_points_file else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let start = points.len().saturating_sub(50);
+        let slice = &points[start..];
+        let Ok(json_str) = serde_json::to_string_pretty(slice) else {
+            return;
+        };
+        let tmp_path = path.with_extension("json.tmp");
+        if std::fs::write(&tmp_path, &json_str).is_ok()
+            && std::fs::rename(&tmp_path, path).is_err()
+        {
+            let _ = std::fs::write(path, &json_str);
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
+
+    pub fn load_restore_points(&self) -> Vec<RestorePoint> {
+        let Some(path) = &self.restore_points_file else {
+            return Vec::new();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<RestorePoint>>(&raw).ok())
             .unwrap_or_default()
     }
 }

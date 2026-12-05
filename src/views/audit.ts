@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, setToast } from "../dom";
-import type { AuditAddedPayload, AuditEntry, DashboardSnapshot } from "../types";
+import type {
+  AuditAddedPayload,
+  AuditEntry,
+  DashboardSnapshot,
+  RestorePoint,
+  RestorePointDiff,
+} from "../types";
 import { openRevertConflictModal } from "./modals";
 
 type DiffViewMode = "unified" | "split";
@@ -641,4 +647,128 @@ export function initAuditView(
 
   $("btn-open-vscode").addEventListener("click", () => void openSelectedIn("vscode"));
   $("btn-open-explorer").addEventListener("click", () => void openSelectedIn("explorer"));
+
+  const renderRestorePointsList = async (): Promise<void> => {
+    const rpList = document.getElementById("rp-list");
+    if (!rpList) return;
+    try {
+      const points = await invoke<RestorePoint[]>("list_restore_points", { workspace: null });
+      rpList.replaceChildren();
+      for (const pt of points.slice(0, 6)) {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "6px";
+        row.style.fontSize = "12px";
+
+        const label = document.createElement("span");
+        label.className = "mono-inline";
+        label.textContent = `${pt.name} (@${pt.workspace_alias} · ${pt.created_at})`;
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        label.style.whiteSpace = "nowrap";
+        row.appendChild(label);
+
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "4px";
+        actions.style.flexShrink = "0";
+
+        const diffBtn = document.createElement("button");
+        diffBtn.type = "button";
+        diffBtn.className = "btn btn-secondary btn-xs";
+        diffBtn.textContent = "Diff";
+        diffBtn.addEventListener("click", async () => {
+          try {
+            const diff = await invoke<RestorePointDiff>("get_restore_point_diff", {
+              pointId: pt.id,
+            });
+            $("diff-title").textContent = `Restore Point: ${pt.name}`;
+            $("diff-meta").textContent = `@${pt.workspace_alias} · ${diff.affected_files.length} file berubah sejak ${pt.created_at}`;
+            const viewer = $("diff-viewer");
+            viewer.replaceChildren();
+            const pre = document.createElement("pre");
+            pre.className = "mono-pre";
+            pre.textContent = diff.unified_diff;
+            viewer.appendChild(pre);
+          } catch (err) {
+            setToast(`Gagal memuat diff restore point: ${String(err)}`);
+          }
+        });
+        actions.appendChild(diffBtn);
+
+        const restoreBtn = document.createElement("button");
+        restoreBtn.type = "button";
+        restoreBtn.className = "btn btn-secondary btn-xs";
+        restoreBtn.textContent = "Restore";
+        const execForceRestore = async (targetPointId: string): Promise<void> => {
+          try {
+            const msg = await invoke<string>("restore_workspace_to_point", {
+              pointId: targetPointId,
+              force: true,
+            });
+            setToast(msg);
+            await onRefresh();
+            await renderRestorePointsList();
+          } catch (err) {
+            setToast(`Gagal force restore: ${String(err)}`);
+          }
+        };
+        restoreBtn.addEventListener("click", async () => {
+          try {
+            const msg = await invoke<string>("restore_workspace_to_point", {
+              pointId: pt.id,
+              force: false,
+            });
+            setToast(msg);
+            await onRefresh();
+            await renderRestorePointsList();
+          } catch (err) {
+            const errStr = String(err);
+            if (errStr.includes("CONFLICT:")) {
+              openRevertConflictModal(pt.id, errStr, execForceRestore);
+            } else {
+              setToast(`Gagal restore point: ${errStr}`);
+            }
+          }
+        });
+        actions.appendChild(restoreBtn);
+
+        row.appendChild(actions);
+        rpList.appendChild(row);
+      }
+    } catch {
+      // ignore initial load error in non-tauri test environments
+    }
+  };
+
+  const createRpBtn = document.getElementById("btn-create-rp") as HTMLButtonElement | null;
+  const rpInput = document.getElementById("rp-name-input") as HTMLInputElement | null;
+  if (createRpBtn && rpInput) {
+    createRpBtn.addEventListener("click", async () => {
+      const name = rpInput.value.trim();
+      if (!name) {
+        setToast("Isi label restore point terlebih dahulu.");
+        return;
+      }
+      createRpBtn.disabled = true;
+      try {
+        const pt = await invoke<RestorePoint>("create_restore_point", {
+          name,
+          workspace: null,
+        });
+        rpInput.value = "";
+        setToast(`Restore point '${pt.name}' disimpan (@${pt.workspace_alias}).`);
+        await renderRestorePointsList();
+      } catch (err) {
+        setToast(`Gagal menyimpan restore point: ${String(err)}`);
+      } finally {
+        createRpBtn.disabled = false;
+      }
+    });
+  }
+
+  $("btn-refresh-audit").addEventListener("click", () => void renderRestorePointsList());
+  void renderRestorePointsList();
 }

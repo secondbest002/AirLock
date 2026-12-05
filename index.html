@@ -1440,6 +1440,12 @@
                       <span>Revertable</span>
                     </label>
                   </div>
+                  <div class="audit-filter-row" style="margin-top: 8px;">
+                    <label for="rp-name-input" class="sr-only">Nama restore point</label>
+                    <input id="rp-name-input" type="text" class="mono-input" placeholder="Restore point label (e.g. before-refactor)..." />
+                    <button id="btn-create-rp" type="button" class="btn btn-secondary btn-xs">Save Point</button>
+                  </div>
+                  <div id="rp-list" class="audit-rp-list" aria-label="Named restore points" style="margin-top: 6px; display: flex; flex-direction: column; gap: 4px;"></div>
                 </div>
                 <div id="audit-list" class="audit-list">
                   <div class="chat-empty">Belum ada aktivitas tool pada sesi ini.</div>

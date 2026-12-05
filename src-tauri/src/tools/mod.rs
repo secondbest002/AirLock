@@ -14,7 +14,10 @@ use serde_json::Value;
 pub use guardrail::{
     enforce_guardrail_gate, enforce_guardrail_gate_for_workspace, resolve_tool_approval,
 };
-pub use revert::{revert_audit_entry, revert_audit_group};
+pub use revert::{
+    create_restore_point, get_restore_point_diff, list_restore_points, restore_workspace_to_point,
+    revert_audit_entry, revert_audit_group, RestorePointDiff,
+};
 pub use schemas::{is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile};
 
 pub(crate) use fs_tools::overview_text_for_resource;

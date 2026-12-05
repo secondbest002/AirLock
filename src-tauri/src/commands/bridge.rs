@@ -528,6 +528,40 @@ pub async fn revert_audit_group(
 }
 
 #[tauri::command]
+pub async fn create_restore_point(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    workspace: Option<String>,
+) -> Result<crate::snapshots::RestorePoint, String> {
+    tools::create_restore_point(&state, &name, workspace.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn list_restore_points(
+    state: State<'_, Arc<AppState>>,
+    workspace: Option<String>,
+) -> Result<Vec<crate::snapshots::RestorePoint>, String> {
+    Ok(tools::list_restore_points(&state, workspace.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn get_restore_point_diff(
+    state: State<'_, Arc<AppState>>,
+    point_id: String,
+) -> Result<tools::RestorePointDiff, String> {
+    tools::get_restore_point_diff(&state, &point_id).await
+}
+
+#[tauri::command]
+pub async fn restore_workspace_to_point(
+    state: State<'_, Arc<AppState>>,
+    point_id: String,
+    force: Option<bool>,
+) -> Result<String, String> {
+    tools::restore_workspace_to_point(&state, &point_id, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
 pub async fn list_background_jobs(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<jobs::JobSummary>, String> {

@@ -397,6 +397,22 @@ export interface WebMcpBenchmarkUiResponse {
   markdown: string;
 }
 
+export interface RestorePoint {
+  id: string;
+  name: string;
+  workspace_id: string;
+  workspace_alias: string;
+  workspace_root: string;
+  created_at: string;
+  audit_watermark_id: string | null;
+}
+
+export interface RestorePointDiff {
+  restore_point: RestorePoint;
+  affected_files: string[];
+  unified_diff: string;
+}
+
 export interface DashboardSnapshot {
   workspace_root: string;
   default_workspace_id: string;

@@ -431,10 +431,327 @@ pub async fn revert_audit_group(
     ))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RestorePointDiff {
+    pub restore_point: crate::snapshots::RestorePoint,
+    pub affected_files: Vec<String>,
+    pub unified_diff: String,
+}
+
+fn entry_belongs_to_restore_point(
+    entry: &crate::state::AuditEntry,
+    point: &crate::snapshots::RestorePoint,
+) -> bool {
+    if let Some(eid) = entry.workspace_id.as_deref() {
+        if eid == point.workspace_id {
+            return true;
+        }
+    }
+    if let Some(eroot) = entry.workspace_root.as_deref() {
+        if crate::workspace::paths_equal(eroot, &point.workspace_root) {
+            return true;
+        }
+    }
+    entry.workspace_id.is_none() && entry.workspace_root.is_none()
+}
+
+fn entries_after_watermark<'a>(
+    logs: &'a [crate::state::AuditEntry],
+    point: &crate::snapshots::RestorePoint,
+) -> Vec<&'a crate::state::AuditEntry> {
+    let start_idx = match point.audit_watermark_id.as_deref() {
+        Some(wm_id) => logs
+            .iter()
+            .position(|e| e.id == wm_id)
+            .map(|i| i + 1)
+            .unwrap_or(0),
+        None => 0,
+    };
+    logs[start_idx..]
+        .iter()
+        .filter(|e| e.can_revert && !e.reverted && entry_belongs_to_restore_point(e, point))
+        .collect()
+}
+
+pub async fn create_restore_point(
+    state: &AppState,
+    name: &str,
+    workspace: Option<&str>,
+) -> Result<crate::snapshots::RestorePoint, String> {
+    let clean_name: String = name.trim().chars().take(64).collect();
+    if clean_name.is_empty() {
+        return Err("Nama restore point tidak boleh kosong.".to_string());
+    }
+    let ws = crate::workspace::resolve_workspace(state, workspace, None).await?;
+    let watermark_id = state.audit_logs.read().await.last().map(|e| e.id.clone());
+    let token = AppState::generate_token();
+    let point = crate::snapshots::RestorePoint {
+        id: format!("rp-{}", &token[..10]),
+        name: clean_name,
+        workspace_id: ws.id,
+        workspace_alias: ws.alias,
+        workspace_root: ws.clean_path,
+        created_at: AppState::now_timestamp(),
+        audit_watermark_id: watermark_id,
+    };
+
+    let mut all = state.snapshot_store.load_restore_points();
+    all.push(point.clone());
+    state.snapshot_store.save_restore_points(&all);
+    Ok(point)
+}
+
+pub async fn list_restore_points(
+    state: &AppState,
+    workspace: Option<&str>,
+) -> Vec<crate::snapshots::RestorePoint> {
+    let mut all = state.snapshot_store.load_restore_points();
+    if let Some(ws_req) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(ws) = crate::workspace::resolve_workspace(state, Some(ws_req), None).await {
+            all.retain(|p| p.workspace_id == ws.id || p.workspace_alias == ws.alias);
+        }
+    }
+    all.reverse();
+    all
+}
+
+pub async fn get_restore_point_diff(
+    state: &AppState,
+    point_id: &str,
+) -> Result<RestorePointDiff, String> {
+    let point = state
+        .snapshot_store
+        .load_restore_points()
+        .into_iter()
+        .find(|p| p.id == point_id)
+        .ok_or_else(|| format!("Restore point '{point_id}' tidak ditemukan."))?;
+
+    let root = resolve_entry_root(
+        state,
+        Some(point.workspace_root.clone()),
+        Some(point.workspace_id.clone()),
+    )
+    .await?;
+
+    // Collect earliest baseline content per modified file since the restore point watermark.
+    let mut baselines: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
+    {
+        let logs = state.audit_logs.read().await;
+        for entry in entries_after_watermark(&logs, &point) {
+            let Some(rel) = entry.target_path.as_deref() else {
+                continue;
+            };
+            if baselines.contains_key(rel) {
+                continue;
+            }
+            let base = if entry.file_existed_before {
+                entry.original_content.clone().or_else(|| {
+                    entry
+                        .original_blob_hash
+                        .as_deref()
+                        .and_then(|h| state.snapshot_store.load_blob(h))
+                })
+            } else {
+                None
+            };
+            baselines.insert(rel.to_string(), base);
+        }
+    }
+
+    let mut affected_files = Vec::new();
+    let mut diff_chunks = Vec::new();
+    for (rel, base_opt) in baselines {
+        let Ok(target) = resolve_jailed_path(&root, &rel) else {
+            continue;
+        };
+        let current_opt = fs::read_to_string(&target).ok();
+        let old_str = base_opt.as_deref().unwrap_or("");
+        let new_str = current_opt.as_deref().unwrap_or("");
+        if old_str == new_str && base_opt.is_some() == current_opt.is_some() {
+            continue;
+        }
+        affected_files.push(rel.clone());
+        let diff = similar::TextDiff::from_lines(old_str, new_str);
+        let unified = diff
+            .unified_diff()
+            .context_radius(2)
+            .header(&format!("a/{rel} (restore-point:{})", point.name), &format!("b/{rel} (current)"))
+            .to_string();
+        diff_chunks.push(unified);
+    }
+
+    Ok(RestorePointDiff {
+        restore_point: point,
+        affected_files,
+        unified_diff: if diff_chunks.is_empty() {
+            "(Tidak ada perbedaan file sejak restore point ini.)".to_string()
+        } else {
+            diff_chunks.join("\n")
+        },
+    })
+}
+
+pub async fn restore_workspace_to_point(
+    state: &AppState,
+    point_id: &str,
+    force: bool,
+) -> Result<String, String> {
+    let point = state
+        .snapshot_store
+        .load_restore_points()
+        .into_iter()
+        .find(|p| p.id == point_id)
+        .ok_or_else(|| format!("Restore point '{point_id}' tidak ditemukan."))?;
+
+    let targets: Vec<(String, Option<String>, Option<String>)> = {
+        let logs = state.audit_logs.read().await;
+        entries_after_watermark(&logs, &point)
+            .into_iter()
+            .rev()
+            .map(|e| (e.id.clone(), e.workspace_root.clone(), e.workspace_id.clone()))
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return Ok(format!(
+            "Workspace sudah berada pada kondisi restore point '{}'.",
+            point.name
+        ));
+    }
+
+    let mut resolved_roots: Vec<(String, PathBuf)> = Vec::with_capacity(targets.len());
+    for (id, ws_root, ws_id) in targets {
+        let root = resolve_entry_root(state, ws_root, ws_id).await?;
+        resolved_roots.push((id, root));
+    }
+
+    let count = resolved_roots.len();
+    {
+        let mut logs = state.audit_logs.write().await;
+        let mut simulated_files = std::collections::HashMap::new();
+        let mut prepared_batch: Vec<(String, PreparedRevert)> = Vec::with_capacity(count);
+        for (id, root) in &resolved_roots {
+            let entry = logs
+                .iter()
+                .find(|e| e.id == *id)
+                .ok_or_else(|| format!("Entri audit '{id}' tidak ditemukan."))?;
+            let prep = prepare_revert_entry(state, entry, root, force, &mut simulated_files)?;
+            prepared_batch.push((id.clone(), prep));
+        }
+
+        for (id, prep) in &prepared_batch {
+            apply_prepared_revert(prep)?;
+            if let Some(entry) = logs.iter_mut().find(|e| e.id == *id) {
+                entry.reverted = true;
+            }
+        }
+        state.snapshot_store.save_audit_entries(&logs);
+    }
+
+    state.emit_dashboard().await;
+    Ok(format!(
+        "Berhasil memulihkan workspace ke restore point '{}' ({count} perubahan di-revert secara atomik).",
+        point.name
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::AuditEntry;
+
+    #[tokio::test]
+    async fn test_named_restore_point_diff_and_atomic_restore_without_git() {
+        let temp_dir = std::env::temp_dir().join("airlock_named_restore_point_test");
+        let data_dir = temp_dir.join("_data");
+        let ws_dir = temp_dir.join("nongit_ws");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let app_file = ws_dir.join("app.txt");
+        std::fs::write(&app_file, "v1\n").unwrap();
+
+        let state = AppState::new_persistent(
+            ws_dir.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        );
+
+        // Create restore point before any edits (no .git directory exists)
+        let rp = create_restore_point(&state, "before-refactor", None)
+            .await
+            .expect("create restore point");
+        assert_eq!(rp.name, "before-refactor");
+
+        // Simulate two subsequent edits: modify app.txt and create extra.txt
+        std::fs::write(&app_file, "v2\n").unwrap();
+        let extra_file = ws_dir.join("extra.txt");
+        std::fs::write(&extra_file, "new-file\n").unwrap();
+
+        {
+            let mut logs = state.audit_logs.write().await;
+            logs.push(AuditEntry {
+                id: "aud-rp-1".to_string(),
+                timestamp: AppState::now_timestamp(),
+                source: "WebMCP".to_string(),
+                tool_name: "surgical_edit".to_string(),
+                target_path: Some("app.txt".to_string()),
+                summary: "edit app.txt".to_string(),
+                diff_text: None,
+                can_revert: true,
+                reverted: false,
+                tokens_saved: 0,
+                original_content: Some("v1\n".to_string()),
+                original_blob_hash: None,
+                file_existed_before: true,
+                post_edit_hash: Some(sha256_hex(b"v2\n")),
+                group_id: None,
+                move_from_path: None,
+                workspace_id: Some(rp.workspace_id.clone()),
+                workspace_alias: Some(rp.workspace_alias.clone()),
+                workspace_root: Some(rp.workspace_root.clone()),
+            });
+            logs.push(AuditEntry {
+                id: "aud-rp-2".to_string(),
+                timestamp: AppState::now_timestamp(),
+                source: "WebMCP".to_string(),
+                tool_name: "write_file_jailed".to_string(),
+                target_path: Some("extra.txt".to_string()),
+                summary: "create extra.txt".to_string(),
+                diff_text: None,
+                can_revert: true,
+                reverted: false,
+                tokens_saved: 0,
+                original_content: None,
+                original_blob_hash: None,
+                file_existed_before: false,
+                post_edit_hash: Some(sha256_hex(b"new-file\n")),
+                group_id: None,
+                move_from_path: None,
+                workspace_id: Some(rp.workspace_id.clone()),
+                workspace_alias: Some(rp.workspace_alias.clone()),
+                workspace_root: Some(rp.workspace_root.clone()),
+            });
+        }
+
+        let diff = get_restore_point_diff(&state, &rp.id)
+            .await
+            .expect("compute cumulative diff");
+        assert_eq!(diff.affected_files.len(), 2);
+        assert!(diff.unified_diff.contains("-v1"));
+        assert!(diff.unified_diff.contains("+v2"));
+
+        let msg = restore_workspace_to_point(&state, &rp.id, false)
+            .await
+            .expect("atomic restore should succeed");
+        assert!(msg.contains("before-refactor"));
+        assert_eq!(std::fs::read_to_string(&app_file).unwrap(), "v1\n");
+        assert!(!extra_file.exists());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 
     #[tokio::test]
     async fn test_revert_audit_group_is_atomic_on_conflict() {
