@@ -1858,6 +1858,123 @@ pub async fn exec_lsp_symbol_impact(
     Ok(out)
 }
 
+pub async fn exec_lsp_workspace_symbol(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .or_else(|| args.get("symbol"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Parameter 'query' (atau 'symbol') wajib diisi untuk lsp_query op='workspace_symbol'.")?;
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30)
+        .clamp(1, 80) as usize;
+    let q_lower = query.to_ascii_lowercase();
+
+    let mut matches: Vec<(u8, String, usize, String, String, String)> = Vec::new();
+    let walker = ignore::WalkBuilder::new(&ws.canon_root)
+        .hidden(false)
+        .git_ignore(true)
+        .build();
+
+    for dent in walker.flatten() {
+        if !dent.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let p = dent.path();
+        if p.metadata().map(|m| m.len() > 512 * 1024).unwrap_or(true) {
+            continue;
+        }
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.is_empty() {
+            continue;
+        }
+        let Ok(rel_os) = p.strip_prefix(&ws.canon_root) else {
+            continue;
+        };
+        let rel_loc = rel_os.to_string_lossy().replace('\\', "/");
+        if rel_loc.starts_with(".git/") || rel_loc.starts_with(".airlock/") {
+            continue;
+        }
+        if check_sensitive_guard_for_workspace(state, ws, p, &rel_loc)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(p) else {
+            continue;
+        };
+        let Some(syms) = crate::semantic::extract_ast_symbols(ext, &text) else {
+            continue;
+        };
+        for sym in syms {
+            let name_l = sym.name.to_ascii_lowercase();
+            let qual_l = sym.qualified_name.to_ascii_lowercase();
+            let rank = if name_l == q_lower || qual_l == q_lower {
+                0
+            } else if name_l.starts_with(&q_lower) || qual_l.starts_with(&q_lower) {
+                1
+            } else if name_l.contains(&q_lower) || qual_l.contains(&q_lower) {
+                2
+            } else {
+                continue;
+            };
+            matches.push((
+                rank,
+                rel_loc.clone(),
+                sym.start_line,
+                sym.kind,
+                sym.qualified_name,
+                sym.signature,
+            ));
+        }
+    }
+
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    let total = matches.len();
+    let shown: Vec<String> = matches
+        .into_iter()
+        .take(max_results)
+        .map(|(_, rel, line, kind, qual, sig)| {
+            let short_sig: String = sig.chars().take(90).collect();
+            format!("- {rel}:L{line} [{kind}] `{qual}` — {short_sig}")
+        })
+        .collect();
+
+    let out = if shown.is_empty() {
+        format!(
+            "WORKSPACE_SYMBOLS: '{query}' (0 matches)\nHINT: coba kata kunci lebih pendek atau gunakan batch_inspect(searches=[...])."
+        )
+    } else {
+        format!(
+            "WORKSPACE_SYMBOLS: '{query}' ({} shown of {total} match(es))\n{}",
+            shown.len(),
+            shown.join("\n")
+        )
+    };
+
+    record_lsp_audit(
+        state,
+        source,
+        ws,
+        "lsp_query",
+        None,
+        format!("workspace_symbol '{query}' ({total} matches)"),
+        out.len(),
+    )
+    .await;
+
+    Ok(out)
+}
+
 pub async fn exec_lsp_query(
     state: &AppState,
     source: &str,
@@ -1877,8 +1994,11 @@ pub async fn exec_lsp_query(
         "references" | "refs" => exec_lsp_references(state, source, ws, args).await,
         "hover" => exec_lsp_hover(state, source, ws, args).await,
         "impact" | "symbol_impact" => exec_lsp_symbol_impact(state, source, ws, args).await,
+        "workspace_symbol" | "symbols" | "symbol_search" => {
+            exec_lsp_workspace_symbol(state, source, ws, args).await
+        }
         _ => Err(format!(
-            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, hover, atau impact."
+            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, hover, impact, atau workspace_symbol."
         )),
     }
 }
@@ -1983,6 +2103,35 @@ mod tests {
         assert!(blocked.is_none());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_lsp_workspace_symbol_finds_rust_symbols() {
+        let dir = std::env::temp_dir().join("smart_mcp_ws_symbol_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src").join("engine.rs"),
+            "pub struct HarnessEngine {}\npub fn compute_blast_radius(x: usize) -> usize { x }\n",
+        )
+        .unwrap();
+
+        let state = AppState::new(dir.clone());
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .unwrap();
+        let res = exec_lsp_query(
+            &state,
+            "WebMCP",
+            &ws,
+            &json!({ "op": "workspace_symbol", "query": "blast_radius" }),
+        )
+        .await
+        .unwrap();
+        assert!(res.contains("compute_blast_radius"), "got:\n{res}");
+        assert!(res.contains("src/engine.rs:L2"), "got:\n{res}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

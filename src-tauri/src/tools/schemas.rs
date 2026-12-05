@@ -479,18 +479,19 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "git_ops",
-            "description": "Safe structured Git operations with compressed output: status, diff, diff_staged, log, branch, show, blame, stash_list, add, commit.",
+            "description": "Safe structured Git operations with compressed output: status, diff, diff_staged, log, branch, show, blame, stash_list, add, commit, worktree_list, worktree_create, worktree_remove.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "op": {
                         "type": "string",
-                        "enum": ["status", "diff", "diff_staged", "log", "branch", "show", "blame", "stash_list", "add", "commit"]
+                        "enum": ["status", "diff", "diff_staged", "log", "branch", "show", "blame", "stash_list", "add", "commit", "worktree_list", "worktree_create", "worktree_remove"]
                     },
                     "path": { "type": "string", "description": "Optional relative file/folder path" },
                     "message": { "type": "string", "description": "Commit message (required for op=commit)" },
-                    "target": { "type": "string", "description": "Commit/ref for op=show" },
+                    "target": { "type": "string", "description": "Commit/ref for op=show, or worktree slug for worktree_create/worktree_remove" },
+                    "branch": { "type": "string", "description": "Optional branch name for op=worktree_create (defaults to airlock/<target>)" },
                     "limit": { "type": "integer", "description": "Max commits for op=log (default 15, max 50)" }
                 },
                 "required": ["op"]
@@ -731,23 +732,42 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "lsp_query",
-            "description": "Unified IDE intelligence powered by workspace LSP & AST: op='diagnostics' | 'definition' | 'references' | 'hover' | 'impact'.",
+            "description": "Unified IDE intelligence powered by workspace LSP & AST: op='diagnostics' | 'definition' | 'references' | 'hover' | 'impact' | 'workspace_symbol'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "op": {
                         "type": "string",
-                        "enum": ["diagnostics", "definition", "references", "hover", "impact"],
-                        "description": "LSP operation (default 'diagnostics')"
+                        "enum": ["diagnostics", "definition", "references", "hover", "impact", "workspace_symbol"],
+                        "description": "LSP/AST operation (default 'diagnostics')"
                     },
                     "path": { "type": "string", "description": "Relative file path (required for definition/references/hover/impact, optional for workspace diagnostics)" },
-                    "symbol": { "type": "string", "description": "Symbol name for op='impact' (auto-locates declaration line/column via AST when line/character omitted)" },
+                    "query": { "type": "string", "description": "Symbol search query for op='workspace_symbol'" },
+                    "symbol": { "type": "string", "description": "Symbol name for op='impact' or op='workspace_symbol' (auto-locates declaration line/column via AST when line/character omitted)" },
                     "line": { "type": "integer", "description": "1-based line number (required for definition/references/hover, optional for impact when symbol is provided)" },
                     "character": { "type": "integer", "description": "1-based character column (required for definition/references/hover, optional for impact when symbol is provided)" },
                     "severity": { "type": "string", "enum": ["all", "error", "warning"], "description": "Severity filter for op='diagnostics'" },
                     "include_declaration": { "type": "boolean", "description": "Include declaration for op='references'" },
                     "max_results": { "type": "integer", "description": "Max locations for op='references' or op='impact'" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": "discover_tools",
+            "description": "On-demand keyword search across connected downstream MCP Aggregator tools and AirLock built-in tools (returns compact signatures without bloating tools/list).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search keywords (e.g. 'worktree', 'browser screenshot', 'sql')" },
+                    "scope": { "type": "string", "enum": ["all", "downstream", "builtin"], "description": "Filter catalog scope (default 'all')" },
+                    "max_results": { "type": "integer", "description": "Max tools returned (default 8, max 20)" }
                 }
             },
             "annotations": {
@@ -877,6 +897,7 @@ pub fn mcp_tools_list_for_profile(
         McpToolProfile::Compact => {
             const COMPACT_TOOLS: &[&str] = &[
                 "list_workspaces",
+                "discover_tools",
                 "batch_inspect",
                 "multi_surgical_edit",
                 "write_file_jailed",
@@ -910,6 +931,7 @@ pub(crate) fn is_known_builtin_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "list_workspaces"
+            | "discover_tools"
             | "project_overview"
             | "smart_search"
             | "read_file_range"
@@ -955,6 +977,7 @@ pub(crate) fn normalized_arg_str(args: &Value, key: &str, default: &str) -> Stri
 pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
     match tool_name {
         "list_workspaces"
+        | "discover_tools"
         | "project_overview"
         | "smart_search"
         | "read_file_range"
@@ -985,7 +1008,15 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
             let op = normalized_arg_str(args, "op", "");
             matches!(
                 op.as_str(),
-                "status" | "diff" | "diff_staged" | "log" | "branch" | "show" | "blame" | "stash_list"
+                "status"
+                    | "diff"
+                    | "diff_staged"
+                    | "log"
+                    | "branch"
+                    | "show"
+                    | "blame"
+                    | "stash_list"
+                    | "worktree_list"
             )
         }
         _ => false,
@@ -1003,7 +1034,10 @@ pub(crate) fn requires_hitl_in_safe_edit(tool_name: &str, args: &Value, is_read_
             "poll" | "stop"
         ),
         "file_ops" => normalized_arg_str(args, "action", "") == "delete",
-        "git_ops" => normalized_arg_str(args, "op", "") == "commit",
+        "git_ops" => matches!(
+            normalized_arg_str(args, "op", "").as_str(),
+            "commit" | "worktree_remove"
+        ),
         _ => false,
     }
 }

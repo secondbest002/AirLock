@@ -438,6 +438,23 @@ pub async fn exec_read_symbol(
     Ok(output)
 }
 
+fn sanitize_worktree_slug(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return Err("Nama worktree ('target') harus 1..=48 karakter.".to_string());
+    }
+    if trimmed.starts_with('-') || trimmed.contains("..") {
+        return Err("Nama worktree tidak boleh diawali '-' atau mengandung '..'.".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("Nama worktree hanya boleh memakai huruf, angka, '-', '_', atau '.'.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 pub async fn exec_git_ops(
     state: &AppState,
     source: &str,
@@ -600,10 +617,52 @@ pub async fn exec_git_ops(
             git_args.push("-m".to_string());
             git_args.push(msg.to_string());
         }
+        "worktree_list" => {
+            git_args.push("worktree".to_string());
+            git_args.push("list".to_string());
+        }
+        "worktree_create" => {
+            let raw_name = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .ok_or("Argumen 'target' (nama worktree) wajib diisi untuk worktree_create.")?;
+            let slug = sanitize_worktree_slug(raw_name)?;
+            let branch = args
+                .get("branch")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("airlock/{slug}"));
+            if branch.starts_with('-') || branch.contains("..") || branch.contains(' ') {
+                return Err("Nama branch untuk worktree_create tidak valid.".to_string());
+            }
+            let wt_parent = root.join(".airlock").join("worktrees");
+            std::fs::create_dir_all(&wt_parent)
+                .map_err(|e| format!("Gagal membuat folder .airlock/worktrees: {e}"))?;
+            let rel_wt = format!(".airlock/worktrees/{slug}");
+            git_args.push("worktree".to_string());
+            git_args.push("add".to_string());
+            git_args.push("-b".to_string());
+            git_args.push(branch);
+            git_args.push(rel_wt);
+        }
+        "worktree_remove" => {
+            let raw_name = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .ok_or("Argumen 'target' (nama worktree) wajib diisi untuk worktree_remove.")?;
+            let slug = sanitize_worktree_slug(raw_name)?;
+            let rel_wt = format!(".airlock/worktrees/{slug}");
+            git_args.push("worktree".to_string());
+            git_args.push("remove".to_string());
+            git_args.push("--force".to_string());
+            git_args.push(rel_wt);
+        }
         other => return Err(format!("Operasi git_ops tidak dikenal: {other}")),
     }
 
-    let is_ro_git = !matches!(op, "add" | "commit");
+    let is_ro_git = !matches!(op, "add" | "commit" | "worktree_create" | "worktree_remove");
     let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
     let (exit_code, stdout, stderr) =
         crate::process_util::run_git_command_bounded(root, &arg_refs, is_ro_git, 15).await?;

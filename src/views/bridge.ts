@@ -540,7 +540,7 @@ export function renderBridgeView(
     ? rawExecMode
     : "chat";
   const modeTag = execMode.toUpperCase();
-  const compactCount = 9 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
+  const compactCount = 10 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
   webmcpBadge.textContent = isCompact
     ? `COMPACT · ${modeTag} (${compactCount} TOOLS)`
     : `FULL · ${modeTag}`;

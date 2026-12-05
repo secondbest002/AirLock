@@ -791,7 +791,11 @@ async fn execute_tool_core(
             let is_global_meta_without_ws = is_multi_ws
                 && matches!(
                     tool_name,
-                    "list_workspaces" | "list_skills" | "load_skill" | "read_skill_resource"
+                    "list_workspaces"
+                        | "discover_tools"
+                        | "list_skills"
+                        | "load_skill"
+                        | "read_skill_resource"
                 )
                 && req_ws.map(str::trim).filter(|s| !s.is_empty()).is_none()
                 && pinned_ws.map(str::trim).filter(|s| !s.is_empty()).is_none();
@@ -865,6 +869,16 @@ async fn execute_tool_core_inner(
 
     if tool_name == "list_workspaces" {
         return match fs_tools::exec_list_workspaces(state, source, pinned_ws).await {
+            Ok(text) => ToolOutput::text(text),
+            Err(err) => {
+                record_tool_error(state, source, tool_name, &args, None, &err).await;
+                ToolOutput::error(err)
+            }
+        };
+    }
+
+    if tool_name == "discover_tools" {
+        return match exec_discover_tools(state, &args).await {
             Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;
@@ -1156,5 +1170,176 @@ async fn execute_tool_core_inner(
             record_tool_error(state, source, tool_name, &args, Some(&ws), &err).await;
             ToolOutput::error(err)
         }
+    }
+}
+
+async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let scope = args
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "all".to_string());
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8)
+        .clamp(1, 20) as usize;
+
+    let tokens: Vec<String> = query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect();
+
+    let mut catalog: Vec<(&'static str, Value)> = Vec::new();
+    if scope == "all" || scope == "downstream" {
+        let downstream_cfg = state.config.read().await.downstream_mcps.clone();
+        for tool in state.mcp_hub.list_aggregated_tools(&downstream_cfg).await {
+            catalog.push(("downstream", tool));
+        }
+    }
+    if scope == "all" || scope == "builtin" {
+        if let Value::Array(builtins) = schemas::tool_definitions_for_profile(
+            crate::config::McpToolProfile::Full,
+            false,
+            true,
+            true,
+        ) {
+            for tool in builtins {
+                catalog.push(("builtin", tool));
+            }
+        }
+    }
+
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for (src_kind, tool) in catalog {
+        let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let desc = tool
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let props_keys: Vec<String> = tool
+            .get("inputSchema")
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let req_keys: Vec<String> = tool
+            .get("inputSchema")
+            .and_then(|s| s.get("required"))
+            .and_then(|r| r.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let score = if tokens.is_empty() {
+            1
+        } else {
+            let name_l = name.to_ascii_lowercase();
+            let desc_l = desc.to_ascii_lowercase();
+            let props_l = props_keys.join(" ").to_ascii_lowercase();
+            let mut s = 0usize;
+            for tok in &tokens {
+                if name_l.contains(tok) {
+                    s += 4;
+                }
+                if props_l.contains(tok) {
+                    s += 2;
+                }
+                if desc_l.contains(tok) {
+                    s += 1;
+                }
+            }
+            s
+        };
+        if score == 0 {
+            continue;
+        }
+
+        let ro = tool
+            .get("annotations")
+            .and_then(|a| a.get("readOnlyHint"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let param_summary = props_keys
+            .iter()
+            .take(8)
+            .map(|k| {
+                if req_keys.iter().any(|r| r == k) {
+                    format!("{k}*")
+                } else {
+                    k.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let short_desc: String = desc.chars().take(120).collect();
+        let line = format!(
+            "- `{name}` [{src_kind}{}] — {short_desc} | params: [{}]",
+            if ro { ", read-only" } else { "" },
+            param_summary
+        );
+        scored.push((score, line));
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let total = scored.len();
+    let shown: Vec<String> = scored
+        .into_iter()
+        .take(max_results)
+        .map(|(_, line)| line)
+        .collect();
+
+    if shown.is_empty() {
+        Ok(format!(
+            "DISCOVER_TOOLS: query='{query}' scope='{scope}' (0 matches)."
+        ))
+    } else {
+        Ok(format!(
+            "DISCOVER_TOOLS: query='{query}' scope='{scope}' ({} shown of {total} match(es))\n{}",
+            shown.len(),
+            shown.join("\n")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod discover_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_discover_tools_finds_worktree_and_lsp_tools() {
+        let dir = std::env::temp_dir().join("smart_mcp_discover_tools_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(dir.clone());
+
+        let out = exec_discover_tools(
+            &state,
+            &json!({ "query": "worktree git", "scope": "builtin" }),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("`git_ops`"), "got:\n{out}");
+
+        let out_lsp = exec_discover_tools(
+            &state,
+            &json!({ "query": "workspace_symbol", "scope": "builtin" }),
+        )
+        .await
+        .unwrap();
+        assert!(out_lsp.contains("`lsp_query`"), "got:\n{out_lsp}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
