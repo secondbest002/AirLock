@@ -1034,6 +1034,15 @@ async fn write_handoff_bundle(
             crate::config::WebMcpExecutionMode::Task => {
                 "Option 1: Continue in Gemini Task Mode (Autonomous Milestone)"
             }
+            crate::config::WebMcpExecutionMode::Efficiency => {
+                "Option 1: Continue in WebMCP Efficiency Mode (Fast & Token-Lean)"
+            }
+            crate::config::WebMcpExecutionMode::Accuracy => {
+                "Option 1: Continue in WebMCP Accuracy Mode (Zero-Assumption + LSP/Test Gate)"
+            }
+            crate::config::WebMcpExecutionMode::Hardcore => {
+                "Option 1: Continue in WebMCP Hardcore Mode (Deep Architecture + Hostile Review)"
+            }
         };
         let antigravity_prompt = crate::checkpoints::build_antigravity_handoff_prompt(cp);
         let prompts_md = format!(

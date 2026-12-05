@@ -124,10 +124,22 @@ async fn build_mcp_initialize_instructions(
         WebMcpExecutionMode::Task => {
             "Use skill 'airlock-task-workflow' (autonomous milestone execution: finish full research+blueprint, hostile review, or implement+verify before stopping; pause only on design ambiguity or destructive risk); save `session_checkpoint(op='save', stage=...)` at milestone end to refresh `.airlock/HANDOFF.md`."
         }
+        WebMcpExecutionMode::Efficiency => {
+            "EFFICIENCY MODE: Minimize round-trips & token output. Batch reads in 1 `batch_inspect`, apply tight `multi_surgical_edit`, skip redundant exploration; escalate to Accuracy discipline if >3 files or >=2 errors."
+        }
+        WebMcpExecutionMode::Accuracy => {
+            "ACCURACY MODE (Zero-Assumption): Verify symbols/callers via `lsp_query` before editing, always use `post_check_lsp: true` & targeted `verify_command`, and never claim success without observed test/typecheck output."
+        }
+        WebMcpExecutionMode::Hardcore => {
+            "HARDCORE MODE (Deep Architecture/Debugging): Run impact analysis (`lsp_query`), atomic `multi_surgical_edit` with full verify pipeline, adversarial self-review via `delegate_local_agent(mode='read_only')`, and mandatory `session_checkpoint(op='save')` per phase."
+        }
     };
     let mode_tag = match execution_mode {
         WebMcpExecutionMode::Chat => "",
         WebMcpExecutionMode::Task => ", Mode: task",
+        WebMcpExecutionMode::Efficiency => ", Mode: efficiency",
+        WebMcpExecutionMode::Accuracy => ", Mode: accuracy",
+        WebMcpExecutionMode::Hardcore => ", Mode: hardcore",
     };
     let body = match profile {
         McpToolProfile::Compact => format!(

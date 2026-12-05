@@ -379,8 +379,7 @@ async fn process_mcp_post(
     };
     let tool_profile = extract_tool_profile(&headers, &query, &default_profile);
     let execution_mode = extract_execution_mode(&headers, &query, &default_mode);
-    let effective_sse_keepalive =
-        sse_keepalive_enabled || execution_mode == WebMcpExecutionMode::Task;
+    let effective_sse_keepalive = sse_keepalive_enabled || execution_mode.is_autonomous_like();
 
     let mcp_method_hdr = headers
         .get("mcp-method")
@@ -398,8 +397,8 @@ async fn process_mcp_post(
         let clean = pin.strip_prefix('@').unwrap_or(pin);
         note_parts.push(format!("ws: @{clean}"));
     }
-    if execution_mode == WebMcpExecutionMode::Task {
-        note_parts.push("mode: task".to_string());
+    if execution_mode != WebMcpExecutionMode::Chat {
+        note_parts.push(format!("mode: {}", execution_mode.as_str()));
     }
     if let Some(ref m) = mcp_method_hdr {
         note_parts.push(format!("Mcp-Method: {m}"));

@@ -1,6 +1,6 @@
 export type GuardrailMode = "read_only" | "safe_edit" | "autonomous";
 export type CommandExecutionPolicy = "guarded" | "allowlist" | "hitl";
-export type WebMcpExecutionMode = "chat" | "task";
+export type WebMcpExecutionMode = "chat" | "task" | "efficiency" | "accuracy" | "hardcore";
 export type AgentProvider = "gemini" | "openai_compat" | "anthropic";
 export type GeminiThinkingMode = "auto" | "off" | "low" | "medium" | "high";
 export type ExecutionMode = "direct" | "plan_first";

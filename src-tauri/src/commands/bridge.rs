@@ -323,7 +323,9 @@ pub async fn update_webmcp_settings(
         }
         if let Some(mode) = webmcp_execution_mode {
             let parsed = crate::config::WebMcpExecutionMode::parse(&mode).ok_or_else(|| {
-                format!("WebMCP execution mode tidak valid: '{mode}'. Pilih 'chat' atau 'task'.")
+                format!(
+                    "WebMCP execution mode tidak valid: '{mode}'. Pilih 'chat', 'task', 'efficiency', 'accuracy', atau 'hardcore'."
+                )
             })?;
             cfg.webmcp_execution_mode = parsed.as_str().to_string();
         }

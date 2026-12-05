@@ -22,7 +22,9 @@ describe("MCP Client Presets — ChatGPT Web & Dots (Jalur 1)", () => {
       true
     );
     expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=compact");
-    expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task");
+    expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=efficiency");
+    expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=accuracy");
+    expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=hardcore");
     expect(preset.content).toContain("https://airlock.example.ts.net/mcp?profile=full");
     expect(preset.content).not.toContain("super_secret_token_should_not_leak");
     expect(preset.instructions).toContain("chatgpt.com/plugins");

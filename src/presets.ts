@@ -111,7 +111,9 @@ export function generateClientPreset(
       tunnelBase && /\.trycloudflare\.com(?:\/|$)/i.test(tunnelBase)
     );
     const compactUrl = `${remoteBase}/mcp?profile=compact`;
-    const taskUrl = `${remoteBase}/mcp?profile=compact&mode=task`;
+    const efficiencyUrl = `${remoteBase}/mcp?profile=compact&mode=efficiency`;
+    const accuracyUrl = `${remoteBase}/mcp?profile=compact&mode=accuracy`;
+    const hardcoreUrl = `${remoteBase}/mcp?profile=compact&mode=hardcore`;
     const fullUrl = `${remoteBase}/mcp?profile=full`;
 
     const instructions = !tunnelBase
@@ -125,13 +127,19 @@ export function generateClientPreset(
       filename: "chatgpt.com/plugins (Jalur 1 — Remote OAuth)",
       instructions,
       content: [
-        `# 1. Recommended — Compact Profile (OAuth 2.1 DCR + PKCE S256, mengikuti switch UI AirLock):`,
+        `# 1. Recommended — Dynamic Compact Profile (Mengikuti dropdown Mode UI AirLock):`,
         compactUrl,
         ``,
-        `# 2. Dedicated Task Mode (Autonomous / Dots Background Workflow):`,
-        taskUrl,
+        `# 2. Dedicated Efficiency Mode (Hemat token, tugas rutin cepat):`,
+        efficiencyUrl,
         ``,
-        `# 3. Full Profile (Semua Tool Granular):`,
+        `# 3. Dedicated Accuracy Mode (Zero-assumption, wajib verifikasi LSP/test):`,
+        accuracyUrl,
+        ``,
+        `# 4. Dedicated Hardcore Mode (Arsitektural/multi-file, circuit-breaker + hostile review):`,
+        hardcoreUrl,
+        ``,
+        `# 5. Full Profile (Semua Tool Granular):`,
         fullUrl,
         ``,
         `# Catatan Penting ChatGPT Web & Dots:`,

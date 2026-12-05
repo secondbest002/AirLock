@@ -533,7 +533,12 @@ export function renderBridgeView(
 
   const webmcpBadge = $("bridge-webmcp-profile-badge");
   const isCompact = (snap.webmcp_default_profile ?? "compact") === "compact";
-  const execMode = snap.webmcp_execution_mode === "task" ? "task" : "chat";
+  const rawExecMode = snap.webmcp_execution_mode ?? "chat";
+  const execMode = (["chat", "task", "efficiency", "accuracy", "hardcore"] as const).includes(
+    rawExecMode
+  )
+    ? rawExecMode
+    : "chat";
   const modeTag = execMode.toUpperCase();
   const compactCount = 9 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
   webmcpBadge.textContent = isCompact
@@ -892,11 +897,16 @@ export function initBridgeView(
 
   $("webmcp-mode-select").addEventListener("change", async (e) => {
     const mode = (e.target as HTMLSelectElement).value;
+    const modeMessages: Record<string, string> = {
+      chat: "WebMCP Execution Mode: Chat Mode (multi-turn self-pacing).",
+      task: "WebMCP Execution Mode: Task Mode (autonomous milestone, 30 calls / 10k floor, auto-SSE).",
+      efficiency: "WebMCP Execution Mode: Efficiency Mode (hemat token, trunc <=4.5k, auto-escalate jika >3 file/error berulang).",
+      accuracy: "WebMCP Execution Mode: Accuracy Mode (zero-assumption, wajib verifikasi LSP/test, 10k floor, auto-SSE).",
+      hardcore: "WebMCP Execution Mode: Hardcore Mode (deep impact analysis, circuit-breaker 3x edit, hostile review, 14k floor).",
+    };
     await saveWebmcpSettings(
       { webmcpExecutionMode: mode },
-      mode === "task"
-        ? "WebMCP Execution Mode: Task Mode (autonomous milestone, 30 calls / 10k floor, auto-SSE)."
-        : "WebMCP Execution Mode: Chat Mode (multi-turn self-pacing)."
+      modeMessages[mode] ?? `WebMCP Execution Mode: ${mode}.`
     );
   });
 

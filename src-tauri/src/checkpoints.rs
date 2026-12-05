@@ -144,7 +144,12 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
     let details = format_checkpoint_metadata_lines(cp);
 
     let body = match (mode, stage.as_str()) {
-        (WebMcpExecutionMode::Task, "inspect") => format!(
+        (
+            WebMcpExecutionMode::Task
+            | WebMcpExecutionMode::Accuracy
+            | WebMcpExecutionMode::Hardcore,
+            "inspect",
+        ) => format!(
             "At workspace '@{}', resume Task Mode from checkpoint (`session_checkpoint(op=\"load\", workspace=\"{}\")` or `airlock://workspace/checkpoint`) and read `.airlock/HANDOFF.md`.\n\
              1. SKILLS: Call `list_skills`, load `airlock-task-workflow`, and {skills_hint}.\n\
              2. PRE-FLIGHT CHECKUP: Verify inspected files/symbols against the live codebase via `batch_inspect` + `lsp_query`.\n\
@@ -153,7 +158,12 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
             cp.workspace_alias,
             cp.workspace_alias,
         ),
-        (WebMcpExecutionMode::Task, "blueprint") => {
+        (
+            WebMcpExecutionMode::Task
+            | WebMcpExecutionMode::Accuracy
+            | WebMcpExecutionMode::Hardcore,
+            "blueprint",
+        ) => {
             let bp_target = if bp_ref.is_empty() {
                 "the target blueprint in '.gemini/blueprints/'".to_string()
             } else {
@@ -169,7 +179,12 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
                 cp.workspace_alias,
             )
         }
-        (WebMcpExecutionMode::Task, _) => {
+        (
+            WebMcpExecutionMode::Task
+            | WebMcpExecutionMode::Accuracy
+            | WebMcpExecutionMode::Hardcore,
+            _,
+        ) => {
             let bp_clause = if bp_ref.is_empty() {
                 String::new()
             } else {
@@ -184,7 +199,7 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
                 cp.workspace_alias,
             )
         }
-        (WebMcpExecutionMode::Chat, "inspect") => format!(
+        (WebMcpExecutionMode::Chat | WebMcpExecutionMode::Efficiency, "inspect") => format!(
             "At workspace '@{}', resume from checkpoint (`session_checkpoint(op=\"load\", workspace=\"{}\")` or `airlock://workspace/checkpoint`) and read `.airlock/HANDOFF.md`.\n\
              1. SKILLS: Call `list_skills`, load `airlock-blueprint-workflow`, and {skills_hint}.\n\
              2. PRE-FLIGHT CHECKUP: Verify the inspected files/symbols and `.airlock/HANDOFF.md` against the live codebase via `batch_inspect` before drafting.\n\
@@ -193,7 +208,7 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
             cp.workspace_alias,
             cp.workspace_alias,
         ),
-        (WebMcpExecutionMode::Chat, "blueprint") => {
+        (WebMcpExecutionMode::Chat | WebMcpExecutionMode::Efficiency, "blueprint") => {
             let bp_target = if bp_ref.is_empty() {
                 "the target blueprint in '.gemini/blueprints/'".to_string()
             } else {
@@ -209,7 +224,7 @@ pub(crate) fn build_webmcp_next_session_prompt_for_mode(
                 cp.workspace_alias,
             )
         }
-        (WebMcpExecutionMode::Chat, _) => {
+        (WebMcpExecutionMode::Chat | WebMcpExecutionMode::Efficiency, _) => {
             let bp_clause = if bp_ref.is_empty() {
                 String::new()
             } else {

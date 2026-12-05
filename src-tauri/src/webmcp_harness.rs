@@ -3,18 +3,24 @@ use crate::state::AppState;
 use crate::tools::ToolOutput;
 use crate::workspace::ResolvedWorkspace;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 const MAX_HARNESS_SESSIONS: usize = 16;
 const HARNESS_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
+const EFFICIENCY_CONTEXT_ROT_CALL_THRESHOLD: u32 = 10;
+const EFFICIENCY_CONTEXT_ROT_BYTE_THRESHOLD: usize = 35_000;
 const CONTEXT_ROT_CALL_THRESHOLD: u32 = 12;
 const CONTEXT_ROT_BYTE_THRESHOLD: usize = 45_000;
 const TASK_CONTEXT_ROT_CALL_THRESHOLD: u32 = 30;
 const TASK_CONTEXT_ROT_BYTE_THRESHOLD: usize = 120_000;
+const HARDCORE_CONTEXT_ROT_CALL_THRESHOLD: u32 = 45;
+const HARDCORE_CONTEXT_ROT_BYTE_THRESHOLD: usize = 180_000;
+const PER_FILE_EDIT_LOOP_THRESHOLD: u32 = 3;
+const EFFICIENCY_ESCALATION_FILE_THRESHOLD: usize = 3;
 const MAX_HINTS_PER_CALL: usize = 2;
-const MAX_TOTAL_HINT_CHARS: usize = 320;
+const MAX_TOTAL_HINT_CHARS: usize = 340;
 
 #[derive(Debug, Clone, Default)]
 struct WorkspaceHarnessState {
@@ -34,6 +40,9 @@ struct SessionHarnessState {
     consecutive_read_count: u32,
     last_error_key: Option<String>,
     consecutive_error_count: u32,
+    file_edit_counts: HashMap<String, u32>,
+    unverified_edits: u32,
+    touched_files_since_verify: HashSet<String>,
 }
 
 impl SessionHarnessState {
@@ -46,6 +55,9 @@ impl SessionHarnessState {
             consecutive_read_count: 0,
             last_error_key: None,
             consecutive_error_count: 0,
+            file_edit_counts: HashMap::new(),
+            unverified_edits: 0,
+            touched_files_since_verify: HashSet::new(),
         }
     }
 }
@@ -198,6 +210,59 @@ fn detect_blueprint_target(tool_name: &str, args: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn extract_edited_paths(tool_name: &str, args: &Value) -> Vec<String> {
+    match tool_name {
+        "multi_surgical_edit" => args
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("path")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().replace('\\', "/"))
+                            .filter(|s| !s.is_empty())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "surgical_edit" | "patch_and_verify" | "write_file_jailed" | "write_file" => {
+            let path = arg_str_norm(args, "path");
+            if path.is_empty() {
+                Vec::new()
+            } else {
+                vec![path.replace('\\', "/")]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn edit_included_verify_command(tool_name: &str, args: &Value) -> bool {
+    if tool_name != "multi_surgical_edit" && tool_name != "patch_and_verify" {
+        return false;
+    }
+    let has_single = args
+        .get("verify_command")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_pipeline = args
+        .get("verify_commands")
+        .and_then(|v| v.as_array())
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false);
+    has_single || has_pipeline
+}
+
+fn is_verification_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "run_command" | "run_command_compressed" | "start_command_job" | "lsp_query"
+    )
 }
 
 fn canonical_error_signature(tool_name: &str, ws_id: &str, args: &Value, err_text: &str) -> String {
@@ -371,6 +436,9 @@ impl WebMcpHarnessManager {
                     ws_state.bytes_since_checkpoint = 0;
                     ws_state.checkpoint_nudge_emitted = false;
                     ws_state.anchor_emitted = true;
+                    sess.file_edit_counts.clear();
+                    sess.unverified_edits = 0;
+                    sess.touched_files_since_verify.clear();
                     sess.last_read_key = None;
                     sess.consecutive_read_count = 0;
                     sess.last_error_key = None;
@@ -457,15 +525,87 @@ impl WebMcpHarnessManager {
                 None
             };
 
+            // Track per-file edit counts (doom-loop detector) and unverified edit gate state
+            let edited_paths = extract_edited_paths(tool_name, args);
+            let mut edit_loop_nudge: Option<String> = None;
+            let mut verify_gate_nudge: Option<String> = None;
+            let mut escalate_nudge: Option<String> = None;
+
+            if !edited_paths.is_empty() {
+                let mut worst_file: Option<(String, u32)> = None;
+                for p in &edited_paths {
+                    let count = sess
+                        .file_edit_counts
+                        .entry(p.clone())
+                        .and_modify(|c| *c = c.saturating_add(1))
+                        .or_insert(1);
+                    if *count >= PER_FILE_EDIT_LOOP_THRESHOLD
+                        && worst_file.as_ref().map(|(_, n)| *count > *n).unwrap_or(true)
+                    {
+                        worst_file = Some((p.clone(), *count));
+                    }
+                    if !is_failure {
+                        sess.touched_files_since_verify.insert(p.clone());
+                    }
+                }
+                if let Some((path, count)) = worst_file {
+                    let clipped_path = single_line_clip(&path, 42);
+                    edit_loop_nudge = Some(match mode {
+                        WebMcpExecutionMode::Hardcore => format!(
+                            "[HARNESS_GATE: Edited '{clipped_path}' {count}x in Hardcore Mode. Stop patching — inspect root cause via lsp_query/tests or rollback snapshot before next edit.]"
+                        ),
+                        _ => format!(
+                            "[HARNESS_HINT: Edited '{clipped_path}' {count}x (possible edit loop). Run lsp_query/tests or reconsider approach before editing again.]"
+                        ),
+                    });
+                }
+
+                if !is_failure {
+                    if edit_included_verify_command(tool_name, args) {
+                        sess.unverified_edits = 0;
+                        sess.touched_files_since_verify.clear();
+                        sess.file_edit_counts.clear();
+                    } else {
+                        sess.unverified_edits = sess.unverified_edits.saturating_add(1);
+                        verify_gate_nudge = match mode {
+                            WebMcpExecutionMode::Accuracy => Some(format!(
+                                "[HARNESS_GATE: accuracy | unverified_edits={} | Run post_check_lsp or targeted tests before completing.]",
+                                sess.unverified_edits
+                            )),
+                            WebMcpExecutionMode::Hardcore => Some(format!(
+                                "[HARNESS_GATE: hardcore | unverified_edits={} | Mandatory: lsp_query(diagnostics) + full verify + hostile self-review + session_checkpoint.]",
+                                sess.unverified_edits
+                            )),
+                            _ => None,
+                        };
+                    }
+                }
+            } else if !is_failure && is_verification_tool(tool_name) {
+                sess.unverified_edits = 0;
+                sess.touched_files_since_verify.clear();
+            }
+
+            if mode == WebMcpExecutionMode::Efficiency
+                && (sess.touched_files_since_verify.len() > EFFICIENCY_ESCALATION_FILE_THRESHOLD
+                    || sess.consecutive_error_count >= 2)
+            {
+                escalate_nudge = Some(
+                    "[HARNESS_ESCALATE: >3 files touched or repeated errors in Efficiency Mode — switch to Accuracy discipline: run lsp_query + targeted tests.]"
+                        .to_string(),
+                );
+            }
+
             // Nudge Antigravity handoff prompt when a blueprint/plan document is created or updated
             let blueprint_nudge: Option<String> = if !is_failure {
                 detect_blueprint_target(tool_name, args).map(|bp_path| {
                     let clipped_bp = single_line_clip(&bp_path, 48);
                     match mode {
-                        WebMcpExecutionMode::Chat => format!(
+                        WebMcpExecutionMode::Chat | WebMcpExecutionMode::Efficiency => format!(
                             "[HARNESS_HINT: Blueprint '{clipped_bp}' saved (1/turn). Call session_checkpoint(op=\"save\", stage=\"blueprint\"), output WEBMCP_NEXT_SESSION_PROMPT & ANTIGRAVITY_HANDOFF_PROMPT verbatim, & offer 2-4 choices.]"
                         ),
-                        WebMcpExecutionMode::Task => format!(
+                        WebMcpExecutionMode::Task
+                        | WebMcpExecutionMode::Accuracy
+                        | WebMcpExecutionMode::Hardcore => format!(
                             "[HARNESS_HINT: Blueprint '{clipped_bp}' saved. When the milestone finishes, call session_checkpoint(op=\"save\", stage=\"blueprint\") to update .airlock/HANDOFF.md.]"
                         ),
                     }
@@ -476,10 +616,20 @@ impl WebMcpHarnessManager {
 
             // Check context-rot checkpoint threshold per workspace
             let (rot_call_threshold, rot_byte_threshold) = match mode {
-                WebMcpExecutionMode::Chat => (CONTEXT_ROT_CALL_THRESHOLD, CONTEXT_ROT_BYTE_THRESHOLD),
-                WebMcpExecutionMode::Task => (
+                WebMcpExecutionMode::Efficiency => (
+                    EFFICIENCY_CONTEXT_ROT_CALL_THRESHOLD,
+                    EFFICIENCY_CONTEXT_ROT_BYTE_THRESHOLD,
+                ),
+                WebMcpExecutionMode::Chat => {
+                    (CONTEXT_ROT_CALL_THRESHOLD, CONTEXT_ROT_BYTE_THRESHOLD)
+                }
+                WebMcpExecutionMode::Task | WebMcpExecutionMode::Accuracy => (
                     TASK_CONTEXT_ROT_CALL_THRESHOLD,
                     TASK_CONTEXT_ROT_BYTE_THRESHOLD,
+                ),
+                WebMcpExecutionMode::Hardcore => (
+                    HARDCORE_CONTEXT_ROT_CALL_THRESHOLD,
+                    HARDCORE_CONTEXT_ROT_BYTE_THRESHOLD,
                 ),
             };
             let rot_nudge: Option<String> = {
@@ -516,9 +666,18 @@ impl WebMcpHarnessManager {
                 }
             };
 
-            // Assemble prioritized hints bounded to <= 2 lines and <= 320 chars total
-            let mut candidates: Vec<String> = Vec::with_capacity(5);
-            for opt in [error_nudge, read_nudge, blueprint_nudge, rot_nudge, anchor_nudge] {
+            // Assemble prioritized hints bounded to <= 2 lines and <= 340 chars total
+            let mut candidates: Vec<String> = Vec::with_capacity(8);
+            for opt in [
+                escalate_nudge,
+                edit_loop_nudge,
+                error_nudge,
+                verify_gate_nudge,
+                read_nudge,
+                blueprint_nudge,
+                rot_nudge,
+                anchor_nudge,
+            ] {
                 if let Some(h) = opt {
                     candidates.push(h);
                 }
@@ -1092,6 +1251,120 @@ mod tests {
         )
         .await;
         assert!(e2.text.contains("Repeated failure (2x)"), "got:\n{}", e2.text);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn harness_per_file_edit_loop_and_accuracy_hardcore_gates() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_harness_mode_gates_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let state = AppState::new(temp_dir.clone());
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .unwrap();
+        let mgr = WebMcpHarnessManager::default();
+        let edit_args = json!({
+            "files": [{ "path": "src/app.rs", "edits": [{ "search": "a", "replace": "b" }] }]
+        });
+
+        // 1. Accuracy Mode emits verification gate after edit without verify_command
+        let mut out1 = ToolOutput {
+            text: "Applied edit".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call_with_mode(
+            &state,
+            Some("sess-acc-gate"),
+            Some(&ws),
+            "multi_surgical_edit",
+            &edit_args,
+            WebMcpExecutionMode::Accuracy,
+            &mut out1,
+        )
+        .await;
+        assert!(
+            out1.text.contains("[HARNESS_GATE: accuracy | unverified_edits=1"),
+            "got:\n{}",
+            out1.text
+        );
+
+        // 2. Running a successful verification command clears unverified_edits
+        let mut verify_out = ToolOutput {
+            text: "EXIT CODE: 0".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call_with_mode(
+            &state,
+            Some("sess-acc-gate"),
+            Some(&ws),
+            "run_command",
+            &json!({ "action": "run", "command": "cargo test" }),
+            WebMcpExecutionMode::Accuracy,
+            &mut verify_out,
+        )
+        .await;
+        assert!(!verify_out.text.contains("[HARNESS_GATE:"));
+
+        // 3. Hardcore Mode emits strict circuit-breaker gate on 3rd edit to the same file
+        for attempt in 1..=3 {
+            let mut h_out = ToolOutput {
+                text: format!("Applied edit #{attempt}"),
+                is_error: false,
+                extra_content: Vec::new(),
+            };
+            mgr.after_tool_call_with_mode(
+                &state,
+                Some("sess-hc-loop"),
+                Some(&ws),
+                "multi_surgical_edit",
+                &edit_args,
+                WebMcpExecutionMode::Hardcore,
+                &mut h_out,
+            )
+            .await;
+            if attempt == 3 {
+                assert!(
+                    h_out.text.contains("Edited 'src/app.rs' 3x in Hardcore Mode"),
+                    "got:\n{}",
+                    h_out.text
+                );
+            }
+        }
+
+        // 4. Efficiency Mode auto-escalates when >3 distinct files are edited without verify
+        let multi_files_args = json!({
+            "files": [
+                { "path": "src/a.rs", "edits": [] },
+                { "path": "src/b.rs", "edits": [] },
+                { "path": "src/c.rs", "edits": [] },
+                { "path": "src/d.rs", "edits": [] }
+            ]
+        });
+        let mut eff_out = ToolOutput {
+            text: "Applied 4-file edit".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call_with_mode(
+            &state,
+            Some("sess-eff-escalate"),
+            Some(&ws),
+            "multi_surgical_edit",
+            &multi_files_args,
+            WebMcpExecutionMode::Efficiency,
+            &mut eff_out,
+        )
+        .await;
+        assert!(
+            eff_out.text.contains("[HARNESS_ESCALATE:"),
+            "got:\n{}",
+            eff_out.text
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

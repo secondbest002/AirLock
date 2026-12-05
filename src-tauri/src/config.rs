@@ -92,6 +92,9 @@ pub enum WebMcpExecutionMode {
     #[default]
     Chat,
     Task,
+    Efficiency,
+    Accuracy,
+    Hardcore,
 }
 
 impl WebMcpExecutionMode {
@@ -99,6 +102,9 @@ impl WebMcpExecutionMode {
         match self {
             Self::Chat => "chat",
             Self::Task => "task",
+            Self::Efficiency => "efficiency",
+            Self::Accuracy => "accuracy",
+            Self::Hardcore => "hardcore",
         }
     }
 
@@ -106,8 +112,15 @@ impl WebMcpExecutionMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "chat" => Some(Self::Chat),
             "task" => Some(Self::Task),
+            "efficiency" | "fast" => Some(Self::Efficiency),
+            "accuracy" | "accurate" => Some(Self::Accuracy),
+            "hardcore" | "deep" => Some(Self::Hardcore),
             _ => None,
         }
+    }
+
+    pub fn is_autonomous_like(self) -> bool {
+        matches!(self, Self::Task | Self::Accuracy | Self::Hardcore)
     }
 }
 
@@ -422,7 +435,13 @@ impl AppConfig {
     pub fn effective_webmcp_max_output_chars_for_mode(&self, mode: WebMcpExecutionMode) -> usize {
         match mode {
             WebMcpExecutionMode::Chat => self.effective_webmcp_max_output_chars(),
-            WebMcpExecutionMode::Task => self.webmcp_max_output_chars.max(10_000).clamp(3000, 20_000),
+            WebMcpExecutionMode::Efficiency => self.effective_webmcp_max_output_chars().min(4500),
+            WebMcpExecutionMode::Task | WebMcpExecutionMode::Accuracy => {
+                self.webmcp_max_output_chars.max(10_000).clamp(3000, 20_000)
+            }
+            WebMcpExecutionMode::Hardcore => {
+                self.webmcp_max_output_chars.max(14_000).clamp(3000, 24_000)
+            }
         }
     }
     /// Returns `<data_dir>/config.json` (portable `airlock-data` or `~/.smart-tauri-hub`).
