@@ -133,14 +133,15 @@ pub fn mcp_tools_list() -> Value {
                     },
                     "read_slices": {
                         "type": "array",
-                        "description": "Up to 6 { workspace?, path, start_line?, end_line? } line-range file reads (default 120 lines, max 160 lines per slice on WebMCP)",
+                        "description": "Up to 6 { workspace?, path, start_line?, end_line?, hashline? } line-range file reads (default 120 lines, max 160 lines per slice on WebMCP; set hashline=true for LINE#HH anchors)",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "workspace": { "type": "string" },
                                 "path": { "type": "string" },
                                 "start_line": { "type": "integer" },
-                                "end_line": { "type": "integer" }
+                                "end_line": { "type": "integer" },
+                                "hashline": { "type": "boolean" }
                             },
                             "required": ["path"]
                         }
@@ -219,9 +220,11 @@ pub fn mcp_tools_list() -> Value {
                                         "properties": {
                                             "search": { "type": "string" },
                                             "replace": { "type": "string" },
-                                            "replace_all": { "type": "boolean" }
+                                            "replace_all": { "type": "boolean" },
+                                            "anchor_start": { "type": "string", "description": "Optional Hashline start anchor 'LINE#HH' from batch_inspect(hashline=true)" },
+                                            "anchor_end": { "type": "string", "description": "Optional Hashline end anchor 'LINE#HH' (defaults to anchor_start)" }
                                         },
-                                        "required": ["search", "replace"]
+                                        "required": ["replace"]
                                     }
                                 }
                             },

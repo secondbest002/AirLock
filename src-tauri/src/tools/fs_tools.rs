@@ -24,10 +24,15 @@ use tokio::task::JoinSet;
 
 #[derive(Debug, Deserialize)]
 struct EditOp {
+    #[serde(default)]
     search: String,
     replace: String,
     #[serde(default)]
     replace_all: bool,
+    #[serde(default)]
+    anchor_start: Option<String>,
+    #[serde(default)]
+    anchor_end: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +42,75 @@ struct BatchReadItem {
     path: String,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    #[serde(default)]
+    hashline: bool,
+}
+
+/// Deterministic 2-char uppercase hex hash for Hash-Anchored Editing (Hashline).
+pub(crate) fn hashline_tag(line: &str) -> String {
+    let norm = line.trim_end_matches('\r').trim();
+    let mut h: u32 = 0x811c_9dc5;
+    for b in norm.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    let folded = ((h ^ (h >> 16)) & 0xFF) as u8;
+    format!("{folded:02X}")
+}
+
+fn parse_hashline_anchor(raw: &str) -> Result<(usize, String), String> {
+    let trimmed = raw.trim();
+    let Some((line_str, hash_str)) = trimmed.split_once('#') else {
+        return Err(format!(
+            "Format anchor '{trimmed}' tidak valid; gunakan 'LINE#HH' (contoh: '12#A7')."
+        ));
+    };
+    let line_no: usize = line_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("Nomor baris pada anchor '{trimmed}' tidak valid."))?;
+    let hash_clean = hash_str.trim().to_ascii_uppercase();
+    if line_no == 0 || hash_clean.len() != 2 || !hash_clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Anchor '{trimmed}' tidak valid; nomor baris >= 1 dan hash 2-char hex."
+        ));
+    }
+    Ok((line_no, hash_clean))
+}
+
+/// Whitespace-tolerant unique line-span matcher (exact `trim_end`, then `trim` fallback).
+fn find_whitespace_tolerant_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let hay_lines: Vec<&str> = haystack.split('\n').collect();
+    let needle_lines: Vec<&str> = needle.split('\n').collect();
+    if needle_lines.is_empty() || needle_lines.len() > hay_lines.len() {
+        return None;
+    }
+
+    for mode_trim_both in [false, true] {
+        let mut matched_starts: Vec<usize> = Vec::new();
+        let max_start = hay_lines.len() - needle_lines.len();
+        for start in 0..=max_start {
+            let all_match = (0..needle_lines.len()).all(|offset| {
+                let h = hay_lines[start + offset];
+                let n = needle_lines[offset];
+                if mode_trim_both {
+                    h.trim() == n.trim()
+                } else {
+                    h.trim_end() == n.trim_end()
+                }
+            });
+            if all_match {
+                matched_starts.push(start);
+                if matched_starts.len() > 1 {
+                    break;
+                }
+            }
+        }
+        if matched_starts.len() == 1 {
+            return Some((matched_starts[0], matched_starts[0] + needle_lines.len()));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Deserialize)]
@@ -799,17 +873,80 @@ fn prepare_surgical_edits(
     let mut updated_lf = original_lf.clone();
 
     for (idx, op) in edits.iter().enumerate() {
-        let search_lf = op.search.replace("\r\n", "\n");
         let replace_lf = op.replace.replace("\r\n", "\n");
+
+        // Mode 1: Hash-Anchored Edit (Hashline: anchor_start + optional anchor_end)
+        if let Some(ref start_anchor_raw) = op.anchor_start {
+            let (start_line, start_hash) = parse_hashline_anchor(start_anchor_raw)
+                .map_err(|e| format!("'{rel_path}' Edit #{idx}: {e}"))?;
+            let (end_line, end_hash) = match op.anchor_end.as_deref() {
+                Some(end_raw) if !end_raw.trim().is_empty() => parse_hashline_anchor(end_raw)
+                    .map_err(|e| format!("'{rel_path}' Edit #{idx}: {e}"))?,
+                _ => (start_line, start_hash.clone()),
+            };
+
+            let mut lines: Vec<String> = updated_lf.split('\n').map(String::from).collect();
+            if start_line > end_line || end_line > lines.len() {
+                return Err(format!(
+                    "ERR STALE_RANGE path='{rel_path}' start={start_line} end={end_line} total_lines={} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: 1, end_line: 120, hashline: true}}]) to refresh anchors.",
+                    lines.len()
+                ));
+            }
+
+            let actual_start_hash = hashline_tag(&lines[start_line - 1]);
+            if actual_start_hash != start_hash {
+                let hint_start = start_line.saturating_sub(5).max(1);
+                let hint_end = (start_line + 15).min(lines.len());
+                return Err(format!(
+                    "ERR STALE_HASH path='{rel_path}' line={start_line} expected={start_hash} actual={actual_start_hash} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: {hint_start}, end_line: {hint_end}, hashline: true}}]) to refresh anchors."
+                ));
+            }
+            let actual_end_hash = hashline_tag(&lines[end_line - 1]);
+            if actual_end_hash != end_hash {
+                let hint_start = end_line.saturating_sub(5).max(1);
+                let hint_end = (end_line + 15).min(lines.len());
+                return Err(format!(
+                    "ERR STALE_HASH path='{rel_path}' line={end_line} expected={end_hash} actual={actual_end_hash} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: {hint_start}, end_line: {hint_end}, hashline: true}}]) to refresh anchors."
+                ));
+            }
+
+            let replacement_lines: Vec<String> = if replace_lf.is_empty() {
+                Vec::new()
+            } else {
+                replace_lf.split('\n').map(String::from).collect()
+            };
+            lines.splice((start_line - 1)..end_line, replacement_lines);
+            updated_lf = lines.join("\n");
+            continue;
+        }
+
+        // Mode 2: Classic search/replace with unique whitespace-tolerant fallback
+        let search_lf = op.search.replace("\r\n", "\n");
         if search_lf.is_empty() {
             return Err(format!(
-                "'{rel_path}' Edit #{idx}: field 'search' tidak boleh kosong."
+                "'{rel_path}' Edit #{idx}: field 'search' atau 'anchor_start' wajib diisi."
             ));
         }
         let match_count = updated_lf.matches(&search_lf).count();
         if match_count == 0 {
+            if !op.replace_all {
+                if let Some((span_start, span_end)) =
+                    find_whitespace_tolerant_span(&updated_lf, &search_lf)
+                {
+                    let mut lines: Vec<String> =
+                        updated_lf.split('\n').map(String::from).collect();
+                    let replacement_lines: Vec<String> = if replace_lf.is_empty() {
+                        Vec::new()
+                    } else {
+                        replace_lf.split('\n').map(String::from).collect()
+                    };
+                    lines.splice(span_start..span_end, replacement_lines);
+                    updated_lf = lines.join("\n");
+                    continue;
+                }
+            }
             return Err(format!(
-                "Edit #{idx}: blok 'search' tidak ditemukan di '{rel_path}'."
+                "Edit #{idx}: blok 'search' tidak ditemukan di '{rel_path}'. HINT: baca ulang dengan batch_inspect(read_slices=[{{path: '{rel_path}', hashline: true}}]) dan gunakan anchor_start/anchor_end atau blok search persis."
             ));
         }
         if match_count > 1 && !op.replace_all {
@@ -1569,13 +1706,23 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                         item.path.clone()
                     };
                     let mut out = Vec::new();
+                    let hl_tag = if item.hashline { " [hashline]" } else { "" };
                     out.push(format!(
-                        "FILE: {} (lines {}-{} of {})",
-                        label, start, end, total_lines
+                        "FILE: {} (lines {}-{} of {}){}",
+                        label, start, end, total_lines, hl_tag
                     ));
                     if start <= total_lines {
                         for lidx in (start - 1)..end {
-                            out.push(format!("{:>4} | {}", lidx + 1, lines[lidx]));
+                            if item.hashline {
+                                out.push(format!(
+                                    "{:>4}#{} | {}",
+                                    lidx + 1,
+                                    hashline_tag(lines[lidx]),
+                                    lines[lidx]
+                                ));
+                            } else {
+                                out.push(format!("{:>4} | {}", lidx + 1, lines[lidx]));
+                            }
                         }
                     }
                     if is_webmcp && raw_end > start + 159 && start + 159 < total_lines {
@@ -2551,5 +2698,60 @@ mod list_skills_tests {
         assert!(empty_match.contains("Tidak ada Agent Skill aktif yang cocok dengan filter"));
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_hashline_anchor_edit_stale_hash_and_fuzzy_fallback() {
+        let dir = std::env::temp_dir().join("smart_mcp_hashline_unit_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.rs");
+        std::fs::write(&file, "fn alpha() {\n    let x = 1;\n    let y = 2;\n}\n").unwrap();
+
+        let h2 = hashline_tag("    let x = 1;");
+        let h3 = hashline_tag("    let y = 2;");
+
+        // 1. Valid anchor edit succeeds
+        let ok_res = prepare_surgical_edits(
+            "sample.rs",
+            file.clone(),
+            &json!([{
+                "anchor_start": format!("2#{h2}"),
+                "anchor_end": format!("3#{h3}"),
+                "replace": "    let x = 10;\n    let y = 20;"
+            }]),
+        )
+        .unwrap();
+        assert!(ok_res.final_content.contains("let x = 10;"));
+        assert!(ok_res.final_content.contains("let y = 20;"));
+
+        // 2. Stale hash is rejected with actionable ERR STALE_HASH
+        let wrong_hash = if h2 == "00" { "FF" } else { "00" };
+        let err = prepare_surgical_edits(
+            "sample.rs",
+            file.clone(),
+            &json!([{
+                "anchor_start": format!("2#{wrong_hash}"),
+                "replace": "    let x = 99;"
+            }]),
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("ERR STALE_HASH"), "got: {err}");
+        assert!(err.contains("hashline: true"), "got: {err}");
+
+        // 3. Whitespace-tolerant fallback matches uniquely when indentation differs
+        let fuzzy_res = prepare_surgical_edits(
+            "sample.rs",
+            file.clone(),
+            &json!([{
+                "search": "  let x = 1;  \n  let y = 2;",
+                "replace": "    let z = 3;"
+            }]),
+        )
+        .unwrap();
+        assert!(fuzzy_res.final_content.contains("let z = 3;"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

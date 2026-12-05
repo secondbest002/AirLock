@@ -1,12 +1,122 @@
 use crate::jobs;
 use crate::process_util::{build_shell_command, ChildTreeGuard};
-use crate::security::{compress_output, validate_command_with_policy};
+use crate::security::{compress_output, sha256_hex, validate_command_with_policy};
 use crate::state::{AppState, AuditEntry};
 use crate::workspace::ResolvedWorkspace;
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
+
+fn is_test_or_build_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.contains("cargo test")
+        || lower.contains("cargo check")
+        || lower.contains("cargo clippy")
+        || lower.contains("vitest")
+        || lower.contains("jest")
+        || lower.contains("npm test")
+        || lower.contains("npm run test")
+        || lower.contains("pytest")
+}
+
+fn is_noisy_passing_line(trimmed: &str) -> bool {
+    (trimmed.starts_with("test ") && trimmed.ends_with(" ... ok"))
+        || trimmed.starts_with("Compiling ")
+        || trimmed.starts_with("Downloading ")
+        || trimmed.starts_with("Downloaded ")
+        || trimmed.starts_with("Fresh ")
+        || trimmed.starts_with("Checking ")
+        || trimmed.starts_with("✓ ")
+        || trimmed.starts_with("PASS ")
+}
+
+/// RTK-style semantic command/test output summarizer:
+/// collapses repeated lines, strips passing-test/compiler progress noise on test/build commands,
+/// and applies deterministic head+tail truncation.
+pub(crate) fn summarize_command_output_rtk(
+    command: &str,
+    raw_output: &str,
+    max_lines: usize,
+) -> (String, usize) {
+    let raw_bytes = raw_output.len();
+    let is_tb = is_test_or_build_command(command);
+    let mut deduped: Vec<String> = Vec::new();
+    let mut stripped_pass_count: usize = 0;
+
+    let mut prev_line: Option<&str> = None;
+    let mut repeat_count: usize = 0;
+
+    let flush_repeats = |out: &mut Vec<String>, prev: Option<&str>, count: usize| {
+        if let Some(p) = prev {
+            out.push(p.to_string());
+            if count > 1 {
+                out.push(format!("  [repeated {}x]", count - 1));
+            }
+        }
+    };
+
+    for line in raw_output.lines() {
+        let trimmed = line.trim();
+        if is_tb && is_noisy_passing_line(trimmed) {
+            stripped_pass_count += 1;
+            continue;
+        }
+        if prev_line == Some(line) {
+            repeat_count += 1;
+        } else {
+            flush_repeats(&mut deduped, prev_line, repeat_count);
+            prev_line = Some(line);
+            repeat_count = 1;
+        }
+    }
+    flush_repeats(&mut deduped, prev_line, repeat_count);
+
+    let effective_max = max_lines.max(12);
+    let mut final_lines: Vec<String> = if deduped.len() > effective_max {
+        let head_n = (effective_max * 2) / 5;
+        let tail_n = effective_max.saturating_sub(head_n).saturating_sub(1);
+        let omitted = deduped.len().saturating_sub(head_n + tail_n);
+        let mut combined = Vec::with_capacity(effective_max + 2);
+        combined.extend_from_slice(&deduped[..head_n]);
+        combined.push(format!("... [{omitted} lines omitted by RTK summarizer] ..."));
+        combined.extend_from_slice(&deduped[deduped.len().saturating_sub(tail_n)..]);
+        combined
+    } else {
+        deduped
+    };
+
+    if stripped_pass_count > 0 {
+        final_lines.push(format!(
+            "[RTK: filtered {stripped_pass_count} passing/progress lines]"
+        ));
+    }
+
+    let summarized = final_lines.join("\n");
+    let saved = raw_bytes.saturating_sub(summarized.len());
+    (summarized, saved)
+}
+
+/// Writes full raw output to `<workspace>/.airlock/cache/cmd_<sha12>.log` when significantly
+/// compressed, returning a deterministic 1-line Tee Recovery pointer for `batch_inspect`.
+fn write_tee_recovery_log(ws_root: &Path, raw: &str, summarized_len: usize) -> Option<String> {
+    if raw.len() <= summarized_len.saturating_add(240) {
+        return None;
+    }
+    let hash = sha256_hex(raw.as_bytes());
+    let sha12 = &hash[..12.min(hash.len())];
+    let cache_dir = ws_root.join(".airlock").join("cache");
+    std::fs::create_dir_all(&cache_dir).ok()?;
+    let rel_path = format!(".airlock/cache/cmd_{sha12}.log");
+    let full_path = cache_dir.join(format!("cmd_{sha12}.log"));
+    std::fs::write(&full_path, raw).ok()?;
+    let saved_pct = ((raw.len().saturating_sub(summarized_len)) * 100) / raw.len().max(1);
+    Some(format!(
+        "[TEE_RECOVERY: raw_bytes={} saved={}% — full log saved at '{rel_path}'; inspect via batch_inspect(read_slices=[{{path: '{rel_path}', start_line: 1, end_line: 120}}])]",
+        raw.len(),
+        saved_pct
+    ))
+}
 
 pub(crate) async fn run_shell_raw(
     root: &Path,
@@ -268,11 +378,16 @@ async fn run_command_with_tool_name(
         if finished_in_time {
             let (code, compressed, saved_approx) =
                 if let Some((_, exit_opt, _, out, _)) =
-                    jobs::get_job_snapshot_output(state, &summary.job_id, max_lines).await
+                    jobs::get_job_snapshot_output(state, &summary.job_id, max_lines.max(200)).await
                 {
                     let c = exit_opt.unwrap_or(0);
-                    let saved = out.len() / 2;
-                    (c, out, saved)
+                    let (mut rtk_out, saved_bytes) =
+                        summarize_command_output_rtk(&cmd_display, &out, max_lines);
+                    if let Some(tee) = write_tee_recovery_log(&ws.canon_root, &out, rtk_out.len()) {
+                        rtk_out.push('\n');
+                        rtk_out.push_str(&tee);
+                    }
+                    (c, rtk_out, saved_bytes / 4)
                 } else {
                     (0, String::new(), 0)
                 };
@@ -384,7 +499,22 @@ async fn run_command_with_tool_name(
         .clamp(1, max_timeout);
 
     let (exit_code, stdout, stderr) = run_shell_raw(&ws.canon_root, command, timeout_secs).await?;
-    let (compressed, saved_bytes) = compress_output(&stdout, &stderr, max_lines);
+    let combined_raw = if stderr.is_empty() {
+        stdout.clone()
+    } else if stdout.is_empty() {
+        stderr.clone()
+    } else {
+        format!("{stdout}\n[stderr]\n{stderr}")
+    };
+    let (mut compressed, saved_bytes) = if is_test_or_build_command(command) {
+        summarize_command_output_rtk(command, &combined_raw, max_lines)
+    } else {
+        compress_output(&stdout, &stderr, max_lines)
+    };
+    if let Some(tee) = write_tee_recovery_log(&ws.canon_root, &combined_raw, compressed.len()) {
+        compressed.push('\n');
+        compressed.push_str(&tee);
+    }
     let tokens_saved = saved_bytes / 4;
 
     state
@@ -415,4 +545,39 @@ async fn run_command_with_tool_name(
         .await;
 
     Ok(format!("EXIT CODE: {exit_code}\n{compressed}"))
+}
+
+#[cfg(test)]
+mod rtk_tests {
+    use super::*;
+
+    #[test]
+    fn test_rtk_summarizer_filters_passing_tests_dedups_and_writes_tee() {
+        let mut raw = String::new();
+        raw.push_str("   Compiling tauri-mcp-hub v0.3.5\n");
+        for i in 1..=25 {
+            raw.push_str(&format!("test suite::case_{i} ... ok\n"));
+        }
+        raw.push_str("test suite::failing_case ... FAILED\n");
+        for _ in 0..4 {
+            raw.push_str("assertion failed: left == right\n");
+        }
+        raw.push_str("test result: FAILED. 25 passed; 1 failed; 0 ignored\n");
+
+        let (summary, saved) = summarize_command_output_rtk("cargo test", &raw, 30);
+        assert!(saved > 0);
+        assert!(!summary.contains("test suite::case_1 ... ok"));
+        assert!(summary.contains("test suite::failing_case ... FAILED"));
+        assert!(summary.contains("[repeated 3x]"));
+        assert!(summary.contains("test result: FAILED. 25 passed; 1 failed"));
+        assert!(summary.contains("[RTK: filtered 26 passing/progress lines]"));
+
+        let dir = std::env::temp_dir().join("smart_mcp_rtk_tee_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tee = write_tee_recovery_log(&dir, &raw, summary.len()).unwrap();
+        assert!(tee.contains("[TEE_RECOVERY:"));
+        assert!(tee.contains(".airlock/cache/cmd_"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
