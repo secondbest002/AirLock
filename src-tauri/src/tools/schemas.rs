@@ -945,7 +945,6 @@ pub fn mcp_tools_list_for_profile(
                 "git_ops",
                 "lsp_query",
                 "session_checkpoint",
-                "memory_ops",
             ];
             const SKILL_TOOLS: &[&str] = &["list_skills", "load_skill", "read_skill_resource"];
 
