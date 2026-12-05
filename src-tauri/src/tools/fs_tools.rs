@@ -1678,6 +1678,12 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         results.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
     };
 
+    let slice_memory_paths: Vec<String> = resolved_slices
+        .iter()
+        .map(|(_, item)| item.path.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+
     let slices_fut = async {
         let mut set: JoinSet<(usize, String)> = JoinSet::new();
         for (idx, (item_ws, item)) in resolved_slices.into_iter().enumerate() {
@@ -1832,12 +1838,7 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                 terms.push(p.to_string());
             }
         }
-        for (_, item) in &resolved_slices {
-            let p = item.path.trim();
-            if !p.is_empty() {
-                terms.push(p.to_string());
-            }
-        }
+        terms.extend(slice_memory_paths);
         for p in &outline_paths {
             let t = p.trim();
             if !t.is_empty() {

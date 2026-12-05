@@ -1832,6 +1832,7 @@ mod tests {
             "agent_inferred",
             "candidate",
         );
+        cand.covered_paths = vec!["src/cand.rs".to_string()];
         cand.strength = 2.0;
         cand.last_used_at = thirty_days_ago.clone();
         store.upsert_memory(cand).expect("insert candidate");
@@ -1844,6 +1845,7 @@ mod tests {
             "verified_run",
             "trusted",
         );
+        trusted.covered_paths = vec!["src/trusted.rs".to_string()];
         trusted.strength = 1.2;
         trusted.last_used_at = thirty_days_ago;
         store.upsert_memory(trusted).expect("insert trusted");
