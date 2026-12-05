@@ -21,6 +21,12 @@ pub fn resources_list() -> Value {
             "mimeType": "text/plain"
         },
         {
+            "uri": "workspace://repo-map",
+            "name": "Workspace Repo Map",
+            "description": "Bounded .gitignore-aware repository map with exported symbols and pre-flight token estimates.",
+            "mimeType": "text/plain"
+        },
+        {
             "uri": "workspace://git/diff",
             "name": "Git Working Tree Diff",
             "description": "Compressed git status and unstaged working tree diff.",
@@ -89,6 +95,12 @@ pub fn resource_templates_list() -> Value {
             "uriTemplate": "workspace://{alias}/overview",
             "name": "Mounted Workspace Overview",
             "description": "Jailed directory tree for a specific mounted workspace @alias.",
+            "mimeType": "text/plain"
+        },
+        {
+            "uriTemplate": "workspace://{alias}/repo-map",
+            "name": "Mounted Workspace Repo Map",
+            "description": "Bounded .gitignore-aware repository map with exported symbols and token estimates for @alias.",
             "mimeType": "text/plain"
         },
         {
@@ -235,6 +247,25 @@ pub async fn read_resource_with_context(
                     "uri": trimmed,
                     "mimeType": "text/plain",
                     "text": text
+                }]
+            }))
+        }
+        "workspace://repo-map" => {
+            let ws = resolve_workspace(state, None, pinned_ws).await?;
+            let root = ws.canon_root.clone();
+            let report = tokio::task::spawn_blocking(move || {
+                crate::repo_map::build_repo_map(
+                    &root,
+                    crate::repo_map::DEFAULT_REPO_MAP_MAX_TOKENS,
+                )
+            })
+            .await
+            .map_err(|e| format!("Gagal membuat repo-map: {e}"))??;
+            Ok(json!({
+                "contents": [{
+                    "uri": trimmed,
+                    "mimeType": "text/plain",
+                    "text": report.rendered
                 }]
             }))
         }
@@ -488,6 +519,23 @@ pub async fn read_resource_with_context(
                             "uri": other,
                             "mimeType": "text/plain",
                             "text": text
+                        }]
+                    }))
+                } else if rest == "repo-map" {
+                    let root = ws.canon_root.clone();
+                    let report = tokio::task::spawn_blocking(move || {
+                        crate::repo_map::build_repo_map(
+                            &root,
+                            crate::repo_map::DEFAULT_REPO_MAP_MAX_TOKENS,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("Gagal membuat repo-map: {e}"))??;
+                    Ok(json!({
+                        "contents": [{
+                            "uri": other,
+                            "mimeType": "text/plain",
+                            "text": report.rendered
                         }]
                     }))
                 } else if rest == "git/diff" {
@@ -830,11 +878,27 @@ mod tests {
         assert!(list_txt.contains("\"alias\": \"api\""));
         assert!(list_txt.contains("\"alias\": \"web\""));
 
-        // 2. Aliased overview & file read work for @web even when default is @api
+        // 2. Aliased overview, repo-map & file read work for @web even when default is @api
         let ov_web = read_resource_with_context(&state, "workspace://web/overview", None)
             .await
             .unwrap();
         assert!(ov_web["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("web_entry.ts"));
+
+        let map_default = read_resource_with_context(&state, "workspace://repo-map", None)
+            .await
+            .unwrap();
+        assert!(map_default["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("api_entry.rs"));
+
+        let map_web = read_resource_with_context(&state, "workspace://web/repo-map", None)
+            .await
+            .unwrap();
+        assert!(map_web["contents"][0]["text"]
             .as_str()
             .unwrap()
             .contains("web_entry.ts"));

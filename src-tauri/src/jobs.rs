@@ -945,6 +945,26 @@ pub async fn start_pipeline_job_for_source(
     Ok((summary, done_rx))
 }
 
+fn format_job_output_with_filter(
+    command: &str,
+    raw_output: &str,
+    max_lines: usize,
+    full_log_rel_path: Option<&str>,
+) -> String {
+    let filtered = crate::command_filters::compress_command_output(
+        command,
+        raw_output,
+        full_log_rel_path,
+    );
+    let candidate = if filtered.filter_applied {
+        filtered.text.as_str()
+    } else {
+        raw_output
+    };
+    let (compressed, _) = compress_output(candidate, "", max_lines);
+    compressed
+}
+
 pub async fn get_job_snapshot_output(
     state: &AppState,
     job_id: &str,
@@ -954,7 +974,7 @@ pub async fn get_job_snapshot_output(
     let guard = state.jobs.jobs.read().await;
     let job = guard.get(job_id)?;
     let raw = job.lines.join("\n");
-    let (compressed, _) = compress_output(&raw, "", effective_max);
+    let compressed = format_job_output_with_filter(&job.command, &raw, effective_max, None);
     let elapsed_secs = job
         .finished_elapsed_secs
         .unwrap_or_else(|| job.started_instant.elapsed().as_secs());
@@ -1042,7 +1062,8 @@ pub async fn poll_job_with_wait(
         let evicted = job.total_lines_seen.saturating_sub(job.lines.len());
         let local_start = from_line.saturating_sub(evicted).min(job.lines.len());
         let raw_slice = job.lines[local_start..].join("\n");
-        let (compressed, _) = compress_output(&raw_slice, "", effective_max);
+        let compressed =
+            format_job_output_with_filter(&job.command, &raw_slice, effective_max, None);
         (job.to_summary(), compressed, job.total_lines_seen)
     };
 
@@ -1498,5 +1519,29 @@ mod tests {
         assert_eq!(all_spans.len(), 4);
         assert_eq!(all_spans[0].status, "error");
         assert_eq!(all_spans[0].input_summary, "npm test");
+    }
+
+    #[test]
+    fn test_format_job_output_with_filter_integrates_command_filters_and_fails_open() {
+        let mut cargo_raw = String::from("running 6 tests\n");
+        for i in 0..5 {
+            cargo_raw.push_str(&format!("test suite::pass_{i} ... ok\n"));
+        }
+        cargo_raw.push_str("test suite::boom ... FAILED\n\nfailures:\n---- suite::boom stdout ----\npanicked at assertion failed\n\ntest result: FAILED. 5 passed; 1 failed; 0 ignored\n");
+
+        let compressed = format_job_output_with_filter(
+            "cargo test --lib",
+            &cargo_raw,
+            80,
+            Some(".airlock/logs/job-42.log"),
+        );
+        assert!(compressed.contains("5 passed, 1 failed, 0 ignored"));
+        assert!(!compressed.contains("test suite::pass_0 ... ok"));
+        assert!(compressed.contains("panicked at assertion failed"));
+        assert!(compressed.contains("[FULL_LOG: .airlock/logs/job-42.log]"));
+
+        let generic =
+            format_job_output_with_filter("echo hello_async_job", "hello_async_job", 80, None);
+        assert_eq!(generic, "hello_async_job");
     }
 }
