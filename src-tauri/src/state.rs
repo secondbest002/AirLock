@@ -103,6 +103,7 @@ pub struct OAuthCode {
     pub redirect_uri: String,
     pub challenge: Option<String>,
     pub method: String,
+    pub resource: Option<String>,
     pub expires_at: Instant,
 }
 

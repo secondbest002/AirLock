@@ -2851,3 +2851,159 @@ async fn test_prune_stale_oauth_clients_removes_only_untrusted_expired() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_chatgpt_dots_oauth_rfc8707_rfc9207_flow() {
+    let (state, temp_dir) = make_test_state();
+    let base = spawn_test_server(state.clone()).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Authorization server metadata advertises RFC 9207 iss support + PKCE S256
+    let as_meta: Value = client
+        .get(format!("{base}/.well-known/oauth-authorization-server"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(as_meta["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(
+        as_meta["authorization_response_iss_parameter_supported"],
+        json!(true)
+    );
+
+    // 2. Register ChatGPT Plugins public PKCE client via DCR
+    let chatgpt_redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let reg_resp: Value = client
+        .post(format!("{base}/oauth/register"))
+        .json(&json!({
+            "client_name": "ChatGPT Web & Dots",
+            "redirect_uris": [chatgpt_redirect],
+            "token_endpoint_auth_method": "none"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let client_id = reg_resp["client_id"].as_str().unwrap().to_string();
+
+    let code_verifier = "chatgpt_dots_pkce_verifier_secret_9876543210";
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+    let target_resource = format!("{base}/mcp?profile=compact");
+
+    // 3. Cross-origin RFC 8707 resource must be rejected with 400 invalid_target
+    let bad_res = client
+        .get(format!("{base}/oauth/authorize"))
+        .query(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", chatgpt_redirect),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("resource", "https://evil.example.com/mcp"),
+            ("state", "bad-res"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+    let bad_body: Value = bad_res.json().await.unwrap();
+    assert_eq!(bad_body["error"], json!("invalid_target"));
+
+    // 4. Valid RFC 8707 resource + user approval redirects with code, state, and RFC 9207 iss
+    let approve_task = tokio::spawn(approve_next_pending_oauth(
+        state.clone(),
+        OAuthDecision::ApproveAndTrust,
+    ));
+    let auth_resp = client
+        .get(format!("{base}/oauth/authorize"))
+        .query(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", chatgpt_redirect),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("resource", target_resource.as_str()),
+            ("state", "chatgpt-state-1"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    approve_task.await.unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::FOUND);
+
+    let loc = auth_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let parsed_loc = url::Url::parse(loc).unwrap();
+    let mut code_val = String::new();
+    let mut iss_val = String::new();
+    let mut state_val = String::new();
+    for (k, v) in parsed_loc.query_pairs() {
+        match k.as_ref() {
+            "code" => code_val = v.to_string(),
+            "iss" => iss_val = v.to_string(),
+            "state" => state_val = v.to_string(),
+            _ => {}
+        }
+    }
+    assert!(!code_val.is_empty());
+    assert_eq!(iss_val, base);
+    assert_eq!(state_val, "chatgpt-state-1");
+
+    // 5. Token exchange with matching resource returns access_token + echoed resource
+    let token_resp = client
+        .post(format!("{base}/oauth/token"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "authorization_code")
+                .append_pair("code", &code_val)
+                .append_pair("client_id", &client_id)
+                .append_pair("redirect_uri", chatgpt_redirect)
+                .append_pair("code_verifier", code_verifier)
+                .append_pair("resource", &target_resource)
+                .finish(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(token_resp.status(), StatusCode::OK);
+    let token_json: Value = token_resp.json().await.unwrap();
+    let access_token = token_json["access_token"].as_str().unwrap().to_string();
+    assert_eq!(token_json["resource"], json!(target_resource));
+
+    // 6. Initialize MCP call with minted Bearer token succeeds
+    let init_resp = client
+        .post(format!("{base}/mcp?profile=compact"))
+        .header("Origin", "https://chatgpt.com")
+        .header("Authorization", format!("Bearer {access_token}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "chatgpt-plugins", "version": "1.0" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    let init_json: Value = init_resp.json().await.unwrap();
+    assert_eq!(
+        init_json["result"]["protocolVersion"],
+        json!("2025-03-26")
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

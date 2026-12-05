@@ -95,8 +95,30 @@ pub async fn handle_oauth_authorization_server(
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true,
         "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"]
     }))
+}
+
+pub fn valid_oauth_resource(raw: &str, expected_base: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let (Ok(parsed), Ok(base_parsed)) = (url::Url::parse(trimmed), url::Url::parse(expected_base))
+    else {
+        return false;
+    };
+    if parsed.fragment().is_some() {
+        return false;
+    }
+    parsed.scheme().eq_ignore_ascii_case(base_parsed.scheme())
+        && parsed
+            .host_str()
+            .zip(base_parsed.host_str())
+            .map(|(a, b)| a.eq_ignore_ascii_case(b))
+            .unwrap_or(false)
+        && parsed.port_or_known_default() == base_parsed.port_or_known_default()
 }
 
 pub fn valid_redirect_uri(raw: &str) -> bool {
@@ -398,6 +420,23 @@ pub async fn handle_oauth_authorize(
     let challenge = Some(challenge_raw);
 
     let oauth_state = params.get("state").cloned();
+    let base = compute_base_url(&state, &headers).await;
+    let resource = params
+        .get("resource")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref res) = resource {
+        if !valid_oauth_resource(res, &base) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_target",
+                    "error_description": "Invalid RFC 8707 resource parameter for this MCP server"
+                })),
+            )
+                .into_response();
+        }
+    }
     let scope = params
         .get("scope")
         .cloned()
@@ -540,12 +579,12 @@ pub async fn handle_oauth_authorize(
                 redirect_uri: redirect_uri.clone(),
                 challenge,
                 method,
+                resource,
                 expires_at: Instant::now() + Duration::from_secs(600),
             },
         );
     }
 
-    let base = compute_base_url(&state, &headers).await;
     let mut target = match url::Url::parse(&redirect_uri) {
         Ok(u) => u,
         Err(_) => {
@@ -626,6 +665,23 @@ pub async fn handle_oauth_token(
         .unwrap_or("authorization_code");
 
     let now = AppState::now_epoch_secs();
+    let base = compute_base_url(&state, &headers).await;
+    let req_resource = form
+        .get("resource")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref res) = req_resource {
+        if !valid_oauth_resource(res, &base) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_target",
+                    "error_description": "Invalid RFC 8707 resource parameter"
+                })),
+            )
+                .into_response();
+        }
+    }
 
     if grant_type == "refresh_token" {
         let rt = form.get("refresh_token").cloned().unwrap_or_default();
@@ -706,17 +762,17 @@ pub async fn handle_oauth_token(
                 response_preview: None,
             })
             .await;
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "access_token": access,
-                "token_type": "Bearer",
-                "expires_in": 86400,
-                "refresh_token": rt,
-                "scope": "mcp"
-            })),
-        )
-            .into_response();
+        let mut refresh_body = json!({
+            "access_token": access,
+            "token_type": "Bearer",
+            "expires_in": 86400,
+            "refresh_token": rt,
+            "scope": "mcp"
+        });
+        if let Some(res) = req_resource {
+            refresh_body["resource"] = Value::String(res);
+        }
+        return (StatusCode::OK, Json(refresh_body)).into_response();
     }
 
     let code = form.get("code").cloned().unwrap_or_default();
@@ -750,6 +806,19 @@ pub async fn handle_oauth_token(
         )
             .into_response();
     }
+    if let (Some(code_res), Some(token_res)) = (rec.resource.as_deref(), req_resource.as_deref()) {
+        if code_res != token_res {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_target",
+                    "error_description": "resource parameter does not match authorization request"
+                })),
+            )
+                .into_response();
+        }
+    }
+    let effective_resource = req_resource.or(rec.resource.clone());
 
     let Some(challenge) = &rec.challenge else {
         return (
@@ -841,17 +910,18 @@ pub async fn handle_oauth_token(
         })
         .await;
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "access_token": access,
-            "token_type": "Bearer",
-            "expires_in": 86400,
-            "refresh_token": refresh,
-            "scope": "mcp"
-        })),
-    )
-        .into_response()
+    let mut token_body = json!({
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": 86400,
+        "refresh_token": refresh,
+        "scope": "mcp"
+    });
+    if let Some(res) = effective_resource {
+        token_body["resource"] = Value::String(res);
+    }
+
+    (StatusCode::OK, Json(token_body)).into_response()
 }
 
 pub async fn resolve_oauth_consent(

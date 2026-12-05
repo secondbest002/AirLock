@@ -15,6 +15,7 @@ export interface GeneratedPreset {
 export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
   { id: "acp-zed", label: "Zed / JetBrains (ACP Agent --acp)" },
   { id: "gemini-web", label: "Gemini Web (Remote OAuth / URL)" },
+  { id: "chatgpt-dots", label: "ChatGPT Web & Dots (Remote OAuth / Custom MCP)" },
   { id: "stdio-cli", label: "Local CLI Stdio Bridge (Claude / Cursor / Antigravity)" },
   { id: "claude-desktop", label: "Claude Desktop (mcpServers HTTP)" },
   { id: "cursor", label: "Cursor (.cursor/mcp.json)" },
@@ -100,6 +101,43 @@ export function generateClientPreset(
         ``,
         `# Bearer Header (opsional):`,
         `Authorization: Bearer ${snap.auth_token}`,
+      ].join("\n"),
+    };
+  }
+
+  if (presetId === "chatgpt-dots") {
+    const remoteBase = tunnelBase ?? "https://<TUNNEL-BELUM-AKTIF>";
+    const isQuickTunnel = Boolean(
+      tunnelBase && /\.trycloudflare\.com(?:\/|$)/i.test(tunnelBase)
+    );
+    const compactUrl = `${remoteBase}/mcp?profile=compact`;
+    const taskUrl = `${remoteBase}/mcp?profile=compact&mode=task`;
+    const fullUrl = `${remoteBase}/mcp?profile=full`;
+
+    const instructions = !tunnelBase
+      ? "Aktifkan Remote Tunnel permanen terlebih dahulu (direkomendasikan Cloudflare Named Tunnel via TUNNEL_TOKEN atau Tailscale Funnel) untuk mendapatkan URL HTTPS stabil bagi ChatGPT Web & Dots."
+      : isQuickTunnel
+        ? "PERINGATAN: Anda sedang memakai Cloudflare Quick Tunnel (*.trycloudflare.com). Hostname-nya berubah tiap restart, dibatasi 200 in-flight requests, dan kurang stabil untuk SSE. Untuk koneksi permanen ChatGPT Web & Dots, beralih ke Cloudflare Named Tunnel (TUNNEL_TOKEN) atau Tailscale Funnel. Di chatgpt.com/plugins -> Add custom MCP server -> Connection: Server URL -> pilih OAuth -> klik Approve & Trust di popup AirLock."
+        : "Buka chatgpt.com/plugins -> klik '+' -> Add custom MCP server -> Connection: Server URL -> tempel URL OAuth di bawah -> pilih autentikasi OAuth (DCR + PKCE S256) -> klik Approve & Trust di popup AirLock -> Create as a plugin & Install. Plugin aktif otomatis dibagikan ke ChatGPT Web & Dots.";
+
+    return {
+      title: "ChatGPT Web & Dots — Custom MCP Plugin (OAuth 2.1)",
+      filename: "chatgpt.com/plugins (Jalur 1 — Remote OAuth)",
+      instructions,
+      content: [
+        `# 1. Recommended — Compact Profile (OAuth 2.1 DCR + PKCE S256, mengikuti switch UI AirLock):`,
+        compactUrl,
+        ``,
+        `# 2. Dedicated Task Mode (Autonomous / Dots Background Workflow):`,
+        taskUrl,
+        ``,
+        `# 3. Full Profile (Semua Tool Granular):`,
+        fullUrl,
+        ``,
+        `# Catatan Penting ChatGPT Web & Dots:`,
+        `# - Pilih Authentication: OAuth (ChatGPT Web tidak mendukung static Bearer token pada Custom MCP Server).`,
+        `# - Redirect URI ChatGPT & RFC 9207 iss + RFC 8707 resource sudah didukung penuh oleh AirLock.`,
+        `# - Untuk Dots always-on 24/7, gunakan Cloudflare Named Tunnel atau Tailscale Funnel (bukan Quick Tunnel).`,
       ].join("\n"),
     };
   }
