@@ -46,6 +46,8 @@ pub struct SessionCheckpoint {
     pub blueprint_paths: Vec<String>,
     #[serde(default)]
     pub recommended_skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_summary: Option<crate::verification_ledger::EvidenceSummary>,
 }
 
 pub(crate) fn normalize_checkpoint_stage(raw: Option<&str>, bp_paths: &[String]) -> String {
@@ -775,6 +777,66 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
                 .map(|j| j.job_id)
                 .collect();
 
+            let strict_evidence_gate = args
+                .get("strict_evidence_gate")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let ledger_path = crate::verification_ledger::VerificationLedger::ledger_json_path(
+                &ws.canon_root,
+            );
+            let mut evidence_warning_line = String::new();
+            let evidence_summary = if ledger_path.is_file() {
+                match crate::verification_ledger::VerificationLedger::load_for_workspace(
+                    &ws.canon_root,
+                    &ws.id,
+                ) {
+                    Ok(mut ledger) => {
+                        let staled = ledger.refresh_stale_entries(&ws.canon_root);
+                        if !staled.is_empty() {
+                            let _ = ledger.save_to_json(&ledger_path);
+                        }
+                        let enforce_strict = strict_evidence_gate
+                            && status
+                                .as_deref()
+                                .map(|s| s.eq_ignore_ascii_case("completed"))
+                                .unwrap_or(false);
+                        match ledger.evaluate_evidence_gate(enforce_strict) {
+                            crate::verification_ledger::EvidenceGateOutcome::Block {
+                                reason,
+                                ..
+                            } => {
+                                return Err(format!("EVIDENCE_GATE_BLOCKED: {reason}"));
+                            }
+                            crate::verification_ledger::EvidenceGateOutcome::Warn {
+                                warning,
+                                summary,
+                            } => {
+                                evidence_warning_line = format!("\n{warning}");
+                                if summary.is_empty() {
+                                    None
+                                } else {
+                                    Some(summary)
+                                }
+                            }
+                            crate::verification_ledger::EvidenceGateOutcome::Allow { summary } => {
+                                if summary.is_empty() {
+                                    None
+                                } else {
+                                    Some(summary)
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        evidence_warning_line =
+                            format!("\n[EVIDENCE_WARNING] Failed to load verification ledger: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
             let updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
             let mut cp = SessionCheckpoint {
                 workspace_id: ws.id.clone(),
@@ -796,6 +858,7 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
                 stage: Some(stage.clone()),
                 blueprint_paths,
                 recommended_skills,
+                evidence_summary,
             };
 
             let path = checkpoint_file_path(state, &ws.id);
@@ -850,6 +913,9 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
             if let Some(hook_diag) = crate::hooks::run_on_handoff_hooks(state, ws).await {
                 handoff_line.push('\n');
                 handoff_line.push_str(&hook_diag);
+            }
+            if !evidence_warning_line.is_empty() {
+                handoff_line.push_str(&evidence_warning_line);
             }
 
             let webmcp_prompt = build_webmcp_next_session_prompt_for_mode(&cp, mode);
@@ -1354,6 +1420,7 @@ mod tests {
             stage: Some("blueprint".to_string()),
             blueprint_paths: vec![".gemini/blueprints/01-dual.md".to_string()],
             recommended_skills: vec!["test-driven-development".to_string()],
+            evidence_summary: None,
         };
 
         let chat_prompt = build_webmcp_next_session_prompt_for_mode(&cp, WebMcpExecutionMode::Chat);
@@ -1373,5 +1440,57 @@ mod tests {
         assert!(prompt.contains("@my-app"));
         assert!(prompt.contains(".airlock/HANDOFF.md"));
         assert!(prompt.contains("list_skills"));
+    }
+
+    #[test]
+    fn test_checkpoint_backward_compat_without_evidence_summary() {
+        let legacy_json = r#"{
+            "workspace_id": "ws-legacy",
+            "workspace_alias": "legacy",
+            "updated_at": "2026-12-05 10:00:00",
+            "goal": "Legacy checkpoint"
+        }"#;
+        let cp: SessionCheckpoint = serde_json::from_str(legacy_json).unwrap();
+        assert!(cp.evidence_summary.is_none());
+
+        let serialized = serde_json::to_string(&cp).unwrap();
+        assert!(!serialized.contains("evidence_summary"));
+    }
+
+    #[test]
+    fn test_checkpoint_evidence_summary_json_roundtrip() {
+        let summary = crate::verification_ledger::EvidenceSummary {
+            passed_checks: vec!["cargo-test".to_string()],
+            stale_checks: vec!["lint-check".to_string()],
+            failed_checks: vec![],
+            waived_checks: vec![("ui-snap".to_string(), "CI only".to_string())],
+            gate_warning: Some("[EVIDENCE_WARNING] Unverified checks detected (stale: lint-check).".to_string()),
+        };
+        let cp = SessionCheckpoint {
+            workspace_id: "ws-ev".to_string(),
+            workspace_alias: "repo".to_string(),
+            updated_at: "2026-12-05 10:00:00".to_string(),
+            goal: "Verify evidence summary serialization".to_string(),
+            status: Some("ready_to_verify".to_string()),
+            decisions: vec![],
+            completed: vec![],
+            next_steps: vec![],
+            open_issues: vec![],
+            model_notes: String::new(),
+            git_head_short: None,
+            git_status_short: vec![],
+            recent_touched_files: vec![],
+            running_job_ids: vec![],
+            last_audit_group_id: None,
+            blueprint_path: None,
+            stage: Some("implement".to_string()),
+            blueprint_paths: vec![],
+            recommended_skills: vec![],
+            evidence_summary: Some(summary.clone()),
+        };
+
+        let serialized = serde_json::to_string(&cp).unwrap();
+        let restored: SessionCheckpoint = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.evidence_summary, Some(summary));
     }
 }

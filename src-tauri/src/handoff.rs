@@ -842,6 +842,77 @@ fn render_handoff_md(
     }
     sections.push(cmd_sec.trim_end().to_string());
 
+    // Verification Evidence (BP-18 Pillar A)
+    if let Some(ev) = checkpoint.and_then(|cp| cp.evidence_summary.as_ref()) {
+        if !ev.is_empty() {
+            let mut ev_sec = String::from("## Verification Evidence\n\n");
+            if ev.has_issues() {
+                let warn = ev.gate_warning.as_deref().unwrap_or(
+                    "[EVIDENCE_WARNING] Stale or failed verification checks detected.",
+                );
+                ev_sec.push_str(&format!(
+                    "> **{}**\n\n",
+                    clip_chars(&redact_secrets(secrets, warn), 260)
+                ));
+            }
+            if !ev.passed_checks.is_empty() {
+                let passed: Vec<String> = ev
+                    .passed_checks
+                    .iter()
+                    .map(|id| format!("`{}`", redact_secrets(secrets, id)))
+                    .collect();
+                ev_sec.push_str(&format!(
+                    "- **Passed ({}):** {}\n",
+                    ev.passed_checks.len(),
+                    passed.join(", ")
+                ));
+            }
+            if !ev.stale_checks.is_empty() {
+                let stale: Vec<String> = ev
+                    .stale_checks
+                    .iter()
+                    .map(|id| format!("`{}`", redact_secrets(secrets, id)))
+                    .collect();
+                ev_sec.push_str(&format!(
+                    "- **Stale ({}):** {}\n",
+                    ev.stale_checks.len(),
+                    stale.join(", ")
+                ));
+            }
+            if !ev.failed_checks.is_empty() {
+                let failed: Vec<String> = ev
+                    .failed_checks
+                    .iter()
+                    .map(|id| format!("`{}`", redact_secrets(secrets, id)))
+                    .collect();
+                ev_sec.push_str(&format!(
+                    "- **Failed ({}):** {}\n",
+                    ev.failed_checks.len(),
+                    failed.join(", ")
+                ));
+            }
+            if !ev.waived_checks.is_empty() {
+                let waived: Vec<String> = ev
+                    .waived_checks
+                    .iter()
+                    .map(|(id, reason)| {
+                        format!(
+                            "`{}` ({})",
+                            redact_secrets(secrets, id),
+                            clip_chars(&redact_secrets(secrets, reason), 100)
+                        )
+                    })
+                    .collect();
+                ev_sec.push_str(&format!(
+                    "- **Waived ({}):** {}\n",
+                    ev.waived_checks.len(),
+                    waived.join(", ")
+                ));
+            }
+            sections.push(ev_sec.trim_end().to_string());
+        }
+    }
+
     // Live Git Working Tree
     let mut git_sec = String::from("## Live Git Working Tree\n\n");
     if status_lines.is_empty() {
@@ -2353,6 +2424,81 @@ mod tests {
             !prompts_file.exists(),
             "prompts.md must be removed after checkpoint clear"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_handoff_renders_evidence_warning_and_verification_section() {
+        let (base, ws_dir, state, ws) = setup_isolated_state("evidence_gate_warn", false).await;
+        fs::write(ws_dir.join("lib.rs"), "pub fn v1() {}\n").unwrap();
+
+        let mut ledger = crate::verification_ledger::VerificationLedger::new(&ws.id);
+        ledger
+            .record_verification(
+                &ws_dir,
+                "unit-pass",
+                "Core passes",
+                "cargo test core",
+                &["lib.rs".to_string()],
+                Some(0),
+                "ok",
+                None,
+            )
+            .unwrap();
+        ledger
+            .record_verification(
+                &ws_dir,
+                "lint-fail",
+                "Clippy passes",
+                "cargo clippy",
+                &["lib.rs".to_string()],
+                Some(1),
+                "warning treated as error",
+                None,
+            )
+            .unwrap();
+        // Modify lib.rs so unit-pass becomes stale on checkpoint save
+        fs::write(ws_dir.join("lib.rs"), "pub fn v2() {}\n").unwrap();
+        let ledger_path =
+            crate::verification_ledger::VerificationLedger::ledger_json_path(&ws_dir);
+        ledger.save_to_json(&ledger_path).unwrap();
+
+        let save_out = execute_tool(
+            &state,
+            "WebMCP",
+            "session_checkpoint",
+            json!({
+                "op": "save",
+                "status": "ready_to_verify",
+                "goal": "Check evidence warning in HANDOFF.md"
+            }),
+        )
+        .await;
+        assert!(!save_out.is_error, "soft gate should not block: {}", save_out.text);
+        assert!(save_out.text.contains("[EVIDENCE_WARNING]"));
+
+        let handoff_txt = fs::read_to_string(ws_dir.join(".airlock").join("HANDOFF.md")).unwrap();
+        assert!(handoff_txt.contains("## Verification Evidence"));
+        assert!(handoff_txt.contains("[EVIDENCE_WARNING]"));
+        assert!(handoff_txt.contains("`unit-pass`"));
+        assert!(handoff_txt.contains("`lint-fail`"));
+
+        // Strict gate blocks status="completed" when stale/failed checks remain
+        let strict_out = execute_tool(
+            &state,
+            "WebMCP",
+            "session_checkpoint",
+            json!({
+                "op": "save",
+                "status": "completed",
+                "strict_evidence_gate": true,
+                "goal": "Attempt strict completion"
+            }),
+        )
+        .await;
+        assert!(strict_out.is_error);
+        assert!(strict_out.text.contains("EVIDENCE_GATE_BLOCKED"));
 
         let _ = fs::remove_dir_all(&base);
     }

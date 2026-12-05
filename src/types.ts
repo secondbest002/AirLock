@@ -590,3 +590,74 @@ export interface CommandPaletteAction {
   hint: string;
   run: () => void | Promise<void>;
 }
+
+/* ==========================================================================
+   Blueprint 18 — Verification Ledger, Procedural Memory & Trace Spans
+   ========================================================================== */
+
+export type VerificationStatus = "Pass" | "Fail" | "Stale" | "Waived";
+
+export interface VerificationEntry {
+  id: string;
+  workspace_id: string;
+  claim: string;
+  command: string;
+  covered_paths: string[];
+  covered_hashes: Record<string, string>;
+  last_exit_code: number | null;
+  last_output_excerpt: string;
+  status: VerificationStatus;
+  waiver_reason: string | null;
+  verified_at: string;
+  git_head: string | null;
+}
+
+export interface EvidenceSummary {
+  passed_checks: string[];
+  stale_checks: string[];
+  failed_checks: string[];
+  waived_checks: Array<[string, string]>;
+}
+
+export type MemoryTier = "recipe" | "playbook";
+
+export type MemoryProvenance = "user_rule" | "verified_run" | "agent_inferred";
+
+export type MemoryTrustLevel = "trusted" | "candidate" | "quarantined";
+
+export interface MemoryRecord {
+  id: string;
+  workspace_id: string | null;
+  tier: MemoryTier;
+  trigger_pattern: string;
+  steps: string;
+  outcome: string;
+  lesson: string;
+  covered_paths: string[];
+  code_hash: string | null;
+  strength: number;
+  reuse_count: number;
+  provenance: MemoryProvenance;
+  trust_level: MemoryTrustLevel;
+  valid_from: string;
+  valid_until: string | null;
+  supersedes_id: string | null;
+  last_used_at: string;
+  created_at: string;
+}
+
+export type TraceSpanStatus = "ok" | "error" | "reverted" | "blocked";
+
+export interface TraceSpanRecord {
+  id: string;
+  session_id: string;
+  workspace_id: string;
+  parent_span_id: string | null;
+  tool_name: string;
+  status: TraceSpanStatus;
+  duration_ms: number;
+  tokens_est: number;
+  input_summary: string;
+  output_summary: string;
+  created_at: string;
+}

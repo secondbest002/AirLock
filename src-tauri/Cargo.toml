@@ -46,6 +46,7 @@ sha2 = "0.10"
 subtle = "2"
 base64 = "0.22"
 url = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
 tree-sitter = { version = "0.25", optional = true }
 tree-sitter-rust = { version = "0.24", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }
