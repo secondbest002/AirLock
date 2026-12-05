@@ -661,3 +661,68 @@ export interface TraceSpanRecord {
   output_summary: string;
   created_at: string;
 }
+
+/* ==========================================================================
+   Blueprint 19 — Plugin & Skill Security Scanner + Manifest-Driven Manager
+   ========================================================================== */
+
+export type ScanSeverity = "info" | "low" | "medium" | "high" | "critical";
+
+export interface SecurityFinding {
+  rule_id: string;
+  severity: ScanSeverity;
+  rel_path: string;
+  line: number | null;
+  summary: string;
+  snippet: string;
+}
+
+export interface SecurityScanReport {
+  target_id: string;
+  scanned_files: number;
+  max_severity: ScanSeverity;
+  findings: SecurityFinding[];
+  content_hash: string;
+  scanned_at: string;
+}
+
+export type PluginDoctorCategory =
+  | "file_drift"
+  | "missing_binary"
+  | "missing_secret"
+  | "name_collision"
+  | "security_rescan"
+  | (string & {});
+
+export interface PluginDoctorIssue {
+  plugin_id: string;
+  category: PluginDoctorCategory;
+  severity: ScanSeverity;
+  path?: string | null;
+  message: string;
+  repairable: boolean;
+  recommended_action?: "repair" | "update" | "rescan" | "configure_secret" | null;
+}
+
+export interface PluginDoctorReport {
+  checked_plugins: number;
+  checked_skills: number;
+  healthy: boolean;
+  max_severity: ScanSeverity;
+  issues: PluginDoctorIssue[];
+  security_reports?: SecurityScanReport[];
+  checked_at: string;
+}
+
+export interface PluginUpdatePreview {
+  plugin_id: string;
+  current_version: string;
+  next_version: string;
+  current_ref: string | null;
+  next_ref: string | null;
+  added_files: string[];
+  modified_files: string[];
+  removed_files: string[];
+  security_scan: SecurityScanReport;
+  has_updates: boolean;
+}

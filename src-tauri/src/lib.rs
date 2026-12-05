@@ -18,6 +18,7 @@ pub mod mcp_server;
 pub mod mcp_tasks;
 pub mod memory_store;
 pub mod oauth;
+pub mod plugin_scanner;
 pub mod plugins;
 pub mod process_util;
 pub mod providers;

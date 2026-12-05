@@ -191,11 +191,47 @@ pub async fn confirm_install_plugin(
     staging_id: String,
     enable_immediately: bool,
     secrets: HashMap<String, String>,
+    selected_skills: Option<Vec<String>>,
+    selected_mcp_servers: Option<Vec<String>>,
+    allow_critical_override: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
-    plugins::confirm_install_plugin(&state, &staging_id, enable_immediately, secrets).await?;
+    plugins::confirm_install_plugin(
+        &state,
+        &staging_id,
+        enable_immediately,
+        secrets,
+        selected_skills,
+        selected_mcp_servers,
+        allow_critical_override.unwrap_or(false),
+    )
+    .await?;
     let snap = state.snapshot().await;
     state.emit_dashboard().await;
     Ok(snap)
+}
+
+#[tauri::command]
+pub async fn scan_plugin_or_skills(
+    state: State<'_, Arc<AppState>>,
+    target: Option<String>,
+) -> Result<Vec<crate::plugin_scanner::SecurityScanReport>, String> {
+    plugins::scan_plugin_or_skills(&state, target.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn run_plugin_doctor(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: Option<String>,
+) -> Result<plugins::PluginDoctorReport, String> {
+    plugins::run_plugin_doctor(&state, plugin_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn update_plugin_preview(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+) -> Result<plugins::PluginUpdatePreview, String> {
+    plugins::preview_plugin_update(&state, &plugin_id).await
 }
 
 #[tauri::command]

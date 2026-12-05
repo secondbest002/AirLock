@@ -1,5 +1,9 @@
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_hub::sanitize_namespace;
+use crate::plugin_scanner::{
+    compute_owned_file_hashes, evaluate_install_policy, scan_directory, InstallPolicyDecision,
+    ScanSeverity, SecurityScanReport,
+};
 use crate::secrets::ProviderSecrets;
 use crate::security::resolve_jailed_path;
 use crate::skills::{scan_plugin_skills_preview, SkillEntry, SkillScope, SkillSummary};
@@ -131,7 +135,7 @@ pub struct PluginMcpFile {
     pub mcp_servers: HashMap<String, PluginMcpServerDef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InstalledPluginRecord {
     pub id: String,
     pub name: String,
@@ -148,6 +152,22 @@ pub struct InstalledPluginRecord {
     pub required_secrets: Vec<String>,
     #[serde(default)]
     pub installed_at: String,
+    #[serde(default)]
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub selected_skills: Vec<String>,
+    #[serde(default)]
+    pub selected_mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub owned_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_scan_severity: Option<ScanSeverity>,
+    #[serde(default)]
+    pub last_scan_hash: Option<String>,
+    #[serde(default)]
+    pub tool_schema_hashes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +187,9 @@ pub struct PluginSummary {
     pub missing_secrets: Vec<String>,
     pub configured_secrets: Vec<String>,
     pub installed_at: String,
+    pub source_kind: String,
+    pub last_scan_severity: Option<ScanSeverity>,
+    pub owned_files_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,6 +216,8 @@ pub struct PluginInstallPreview {
     pub skills: Vec<SkillSummary>,
     pub required_secrets: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub security_scan: Option<SecurityScanReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -202,11 +227,48 @@ pub struct PluginStagingEntry {
     pub cleanup_dir: Option<PathBuf>,
     pub source_dir: PathBuf,
     pub source_label: String,
+    pub source_kind: String,
+    pub source_ref: Option<String>,
     pub manifest: PluginManifest,
     pub manifest_sha256: String,
     pub mcp_server_keys: Vec<String>,
+    pub skill_names: Vec<String>,
     pub required_secrets: Vec<String>,
+    pub security_scan: Option<SecurityScanReport>,
     pub created_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginDoctorIssue {
+    pub plugin_id: Option<String>,
+    pub category: String,
+    pub severity: ScanSeverity,
+    pub message: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginDoctorReport {
+    pub checked_plugins: usize,
+    pub healthy_plugins: usize,
+    pub issues: Vec<PluginDoctorIssue>,
+    pub rescanned_reports: Vec<SecurityScanReport>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginUpdatePreview {
+    pub plugin_id: String,
+    pub staging_id: String,
+    pub current_version: String,
+    pub next_version: String,
+    pub current_ref: Option<String>,
+    pub next_ref: Option<String>,
+    pub added_files: Vec<String>,
+    pub modified_files: Vec<String>,
+    pub removed_files: Vec<String>,
+    pub security_scan: Option<SecurityScanReport>,
+    pub warnings: Vec<String>,
 }
 
 pub fn sanitize_plugin_slug(raw: &str) -> String {
@@ -460,6 +522,14 @@ pub fn materialize_plugin_mcp_configs(
     let mut out = Vec::with_capacity(sorted_servers.len());
 
     for (server_key, def) in sorted_servers {
+        if !plugin.selected_mcp_servers.is_empty()
+            && !plugin
+                .selected_mcp_servers
+                .iter()
+                .any(|selected| selected.eq_ignore_ascii_case(&server_key))
+        {
+            continue;
+        }
         let url_interp = def
             .url
             .as_deref()
@@ -662,7 +732,7 @@ pub async fn inspect_plugin_source(
             alive
         });
     }
-    let (cleanup_dir, base_dir, source_label) = match stype.as_str() {
+    let (cleanup_dir, base_dir, source_label, source_kind, source_ref) = match stype.as_str() {
         "local" => {
             let path = PathBuf::from(loc_trim);
             let canon = fs::canonicalize(&path).map_err(|e| {
@@ -671,7 +741,13 @@ pub async fn inspect_plugin_source(
             if !canon.is_dir() {
                 return Err(format!("'{loc_trim}' bukan direktori."));
             }
-            (None, canon.clone(), format!("local:{}", clean_path_string(&canon)))
+            (
+                None,
+                canon.clone(),
+                format!("local:{}", clean_path_string(&canon)),
+                "local_dir".to_string(),
+                None,
+            )
         }
         "git" => {
             let validated_url = validate_git_url(loc_trim)?;
@@ -714,16 +790,39 @@ pub async fn inspect_plugin_source(
                 return Err(format!("Git clone plugin gagal: {}", stderr.trim()));
             }
             let canon = fs::canonicalize(&staging_root).unwrap_or_else(|_| staging_root.clone());
+
+            let mut rev_cmd = Command::new("git");
+            rev_cmd
+                .arg("-C")
+                .arg(&canon)
+                .args(["rev-parse", "HEAD"])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(target_os = "windows")]
+            rev_cmd.creation_flags(0x08000000);
+            let git_sha = tokio::time::timeout(Duration::from_secs(5), rev_cmd.output())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+
             (
                 Some(canon.clone()),
                 canon,
                 format!("git:{validated_url}"),
+                "git".to_string(),
+                git_sha,
             )
         }
         other => return Err(format!("source_type plugin tidak dikenal: '{other}' (gunakan 'local' atau 'git').")),
     };
 
-    let inspected_res = (|| -> Result<(PathBuf, PluginManifest, String, Vec<PluginMcpPreviewItem>, Vec<SkillSummary>, Vec<String>, Vec<String>), String> {
+    let inspected_res = (|| -> Result<(PathBuf, PluginManifest, String, Vec<PluginMcpPreviewItem>, Vec<SkillSummary>, Vec<String>, Vec<String>, Option<SecurityScanReport>), String> {
         let source_dir = resolve_optional_subdir(&base_dir, subdir)?;
         let has_manifest = find_first_existing_rel(&source_dir, PLUGIN_MANIFEST_CANDIDATES).is_some();
         let mcp_opt = load_plugin_mcp_file(&source_dir)?;
@@ -747,6 +846,28 @@ pub async fn inspect_plugin_source(
             ));
         }
 
+        let security_scan = match scan_directory(&manifest.name, &source_dir) {
+            Ok(report) => {
+                if !report.findings.is_empty()
+                    && matches!(
+                        report.max_severity,
+                        ScanSeverity::Medium | ScanSeverity::High | ScanSeverity::Critical
+                    )
+                {
+                    warnings.push(format!(
+                        "Security scanner menemukan {} temuan (max severity: {:?}).",
+                        report.findings.len(),
+                        report.max_severity
+                    ));
+                }
+                Some(report)
+            }
+            Err(err) => {
+                warnings.push(format!("Security scan tidak dapat diselesaikan: {err}"));
+                None
+            }
+        };
+
         let manifest_sha256 = compute_plugin_manifest_hash(&source_dir);
         Ok((
             source_dir,
@@ -756,6 +877,7 @@ pub async fn inspect_plugin_source(
             bundled_skills,
             required_secrets,
             warnings,
+            security_scan,
         ))
     })();
 
@@ -767,6 +889,7 @@ pub async fn inspect_plugin_source(
         skills,
         required_secrets,
         warnings,
+        security_scan,
     ) = match inspected_res {
         Ok(v) => v,
         Err(e) => {
@@ -778,15 +901,20 @@ pub async fn inspect_plugin_source(
     };
 
     let mcp_server_keys: Vec<String> = mcp_servers.iter().map(|m| m.server_key.clone()).collect();
+    let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
     let entry = PluginStagingEntry {
         staging_id: staging_id.clone(),
         cleanup_dir,
         source_dir,
         source_label,
+        source_kind,
+        source_ref,
         manifest: manifest.clone(),
         manifest_sha256: manifest_sha256.clone(),
         mcp_server_keys,
+        skill_names,
         required_secrets: required_secrets.clone(),
+        security_scan: security_scan.clone(),
         created_at: Instant::now(),
     };
     state
@@ -806,6 +934,7 @@ pub async fn inspect_plugin_source(
         skills,
         required_secrets,
         warnings,
+        security_scan,
     })
 }
 
@@ -888,12 +1017,40 @@ pub async fn confirm_install_plugin(
     staging_id: &str,
     enable_immediately: bool,
     secrets: HashMap<String, String>,
+    selected_skills: Option<Vec<String>>,
+    selected_mcp_servers: Option<Vec<String>>,
+    allow_critical_override: bool,
 ) -> Result<InstalledPluginRecord, String> {
+    let key = staging_id.trim();
+
+    // Enforce security policy gate BEFORE removing the staging entry so the user can retry with override
+    {
+        let staging_guard = state.plugin_staging.read().await;
+        let staged_ref = staging_guard
+            .get(key)
+            .ok_or_else(|| "Sesi preview/staging plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
+        let scan_report = match &staged_ref.security_scan {
+            Some(rep) => Some(rep.clone()),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+        };
+        if let Some(ref rep) = scan_report {
+            if let InstallPolicyDecision::Blocked {
+                critical_count,
+                summary,
+            } = evaluate_install_policy(rep, allow_critical_override)
+            {
+                return Err(format!(
+                    "Instalasi plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+                ));
+            }
+        }
+    }
+
     let staged = state
         .plugin_staging
         .write()
         .await
-        .remove(staging_id.trim())
+        .remove(key)
         .ok_or_else(|| "Sesi preview/staging plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
 
     let plugins_root = state.plugins_dir();
@@ -926,11 +1083,60 @@ pub async fn confirm_install_plugin(
     }
 
     let canon_target = fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
-    let mcp_server_ids: Vec<String> = staged
-        .mcp_server_keys
+    let owned_files = compute_owned_file_hashes(&canon_target).unwrap_or_default();
+
+    // Filter MCP servers if user provided a non-empty selective list
+    let normalized_selected_mcp: Vec<String> = selected_mcp_servers
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let effective_mcp_keys: Vec<String> = if normalized_selected_mcp.is_empty() {
+        staged.mcp_server_keys.clone()
+    } else {
+        staged
+            .mcp_server_keys
+            .iter()
+            .filter(|k| {
+                normalized_selected_mcp
+                    .iter()
+                    .any(|sel| sel.eq_ignore_ascii_case(k))
+            })
+            .cloned()
+            .collect()
+    };
+    let mcp_server_ids: Vec<String> = effective_mcp_keys
         .iter()
         .map(|k| format!("{plugin_id}::{k}"))
         .collect();
+    let recorded_selected_mcp = if normalized_selected_mcp.is_empty() {
+        Vec::new()
+    } else {
+        effective_mcp_keys
+    };
+
+    // Selective skill filtering: keep all files on disk, disable unselected skills in config
+    let normalized_selected_skills: Vec<String> = selected_skills
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let unselected_skills: Vec<String> = if normalized_selected_skills.is_empty() {
+        Vec::new()
+    } else {
+        staged
+            .skill_names
+            .iter()
+            .filter(|name| {
+                !normalized_selected_skills
+                    .iter()
+                    .any(|sel| sel.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+            .collect()
+    };
 
     let record = InstalledPluginRecord {
         id: plugin_id.clone(),
@@ -945,6 +1151,14 @@ pub async fn confirm_install_plugin(
         mcp_server_ids,
         required_secrets: staged.required_secrets,
         installed_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        source_kind: staged.source_kind,
+        source_ref: staged.source_ref,
+        selected_skills: normalized_selected_skills,
+        selected_mcp_servers: recorded_selected_mcp,
+        owned_files,
+        last_scan_severity: staged.security_scan.as_ref().map(|r| r.max_severity),
+        last_scan_hash: staged.security_scan.as_ref().map(|r| r.content_hash.clone()),
+        tool_schema_hashes: BTreeMap::new(),
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&record) {
@@ -970,6 +1184,17 @@ pub async fn confirm_install_plugin(
 
     {
         let mut cfg = state.config.write().await;
+        for skill_name in &unselected_skills {
+            let norm = skill_name.trim().to_ascii_lowercase();
+            if !norm.is_empty()
+                && !cfg
+                    .disabled_skills
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&norm))
+            {
+                cfg.disabled_skills.push(norm);
+            }
+        }
         cfg.installed_plugins.push(record.clone());
     }
     state.save_config_state().await;
@@ -1081,6 +1306,39 @@ pub async fn update_plugin_secrets(
     Ok(())
 }
 
+fn remove_empty_dirs_bottom_up(root: &Path, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            remove_empty_dirs_bottom_up(root, &path);
+        }
+    }
+    if let Ok(mut remaining) = fs::read_dir(dir) {
+        if remaining.next().is_none() && (dir == root || dir.starts_with(root)) {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+fn is_safe_relative_owned_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    if p.is_absolute() || rel.trim().is_empty() {
+        return false;
+    }
+    for comp in p.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
 pub async fn uninstall_plugin(state: &AppState, plugin_id: &str) -> Result<(), String> {
     let removed = {
         let mut cfg = state.config.write().await;
@@ -1105,13 +1363,554 @@ pub async fn uninstall_plugin(state: &AppState, plugin_id: &str) -> Result<(), S
     let install_path = PathBuf::from(&removed.install_dir);
     if let Ok(canon_install) = fs::canonicalize(&install_path) {
         if canon_install.starts_with(&plugins_root) && canon_install != plugins_root {
-            let _ = fs::remove_dir_all(canon_install);
+            if !removed.owned_files.is_empty() {
+                for rel_path in removed.owned_files.keys() {
+                    if !is_safe_relative_owned_path(rel_path) {
+                        continue;
+                    }
+                    let candidate = canon_install.join(rel_path);
+                    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+                        if meta.file_type().is_file() || meta.file_type().is_symlink() {
+                            let _ = fs::remove_file(&candidate);
+                        }
+                    }
+                }
+                let meta_file = canon_install.join(".airlock-meta.json");
+                if meta_file.is_file() {
+                    let _ = fs::remove_file(&meta_file);
+                }
+                remove_empty_dirs_bottom_up(&canon_install, &canon_install);
+            } else {
+                // Backward-compat fallback for legacy plugins without owned_files manifest
+                let _ = fs::remove_dir_all(canon_install);
+            }
         }
     }
 
     state.save_config_state().await;
     let _ = state.refresh_skills().await;
     Ok(())
+}
+
+fn command_exists_on_path(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if trimmed.contains('/') || trimmed.contains('\\') || path.is_absolute() {
+        if path.is_file() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if path.extension().is_none() {
+                for ext in [".exe", ".cmd", ".bat", ".com"] {
+                    let with_ext = PathBuf::from(format!("{trimmed}{ext}"));
+                    if with_ext.is_file() {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+        .split(';')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if Path::new(trimmed).extension().is_none() {
+                for ext in &exts {
+                    let with_ext = dir.join(format!("{trimmed}{ext}"));
+                    if with_ext.is_file() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub async fn scan_plugin_or_skills(
+    state: &AppState,
+    target: Option<&str>,
+) -> Result<Vec<SecurityScanReport>, String> {
+    let target_trim = target.map(str::trim).filter(|s| !s.is_empty());
+    let mut reports = Vec::new();
+
+    if let Some(t) = target_trim {
+        if t.eq_ignore_ascii_case("global_skills") || t.eq_ignore_ascii_case("skills") {
+            let Some(gdir) = state.global_skills_dir() else {
+                return Err("Direktori global skills tidak tersedia.".to_string());
+            };
+            if gdir.is_dir() {
+                reports.push(scan_directory("global_skills", &gdir)?);
+            }
+            return Ok(reports);
+        }
+
+        let matched_plugin = {
+            let cfg = state.config.read().await;
+            cfg.installed_plugins.iter().find(|p| p.id == t).cloned()
+        };
+        if let Some(plugin) = matched_plugin {
+            let dir = PathBuf::from(&plugin.install_dir);
+            if !dir.is_dir() {
+                return Err(format!("Direktori plugin '{}' tidak ditemukan di disk.", plugin.id));
+            }
+            let report = scan_directory(&plugin.id, &dir)?;
+            {
+                let mut cfg = state.config.write().await;
+                if let Some(rec) = cfg.installed_plugins.iter_mut().find(|p| p.id == plugin.id) {
+                    rec.last_scan_severity = Some(report.max_severity);
+                    rec.last_scan_hash = Some(report.content_hash.clone());
+                }
+            }
+            state.save_config_state().await;
+            reports.push(report);
+            return Ok(reports);
+        }
+
+        let dir_path = PathBuf::from(t);
+        if dir_path.is_dir() {
+            reports.push(scan_directory(t, &dir_path)?);
+            return Ok(reports);
+        }
+
+        return Err(format!("Target security scan '{t}' tidak ditemukan."));
+    }
+
+    // Scan all installed plugins + global skills dir
+    let plugins = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins.clone()
+    };
+    let mut updated_scans: HashMap<String, (ScanSeverity, String)> = HashMap::new();
+    for plugin in &plugins {
+        let dir = PathBuf::from(&plugin.install_dir);
+        if dir.is_dir() {
+            if let Ok(report) = scan_directory(&plugin.id, &dir) {
+                updated_scans.insert(
+                    plugin.id.clone(),
+                    (report.max_severity, report.content_hash.clone()),
+                );
+                reports.push(report);
+            }
+        }
+    }
+    if !updated_scans.is_empty() {
+        {
+            let mut cfg = state.config.write().await;
+            for rec in &mut cfg.installed_plugins {
+                if let Some((sev, hash)) = updated_scans.get(&rec.id) {
+                    rec.last_scan_severity = Some(*sev);
+                    rec.last_scan_hash = Some(hash.clone());
+                }
+            }
+        }
+        state.save_config_state().await;
+    }
+
+    if let Some(gdir) = state.global_skills_dir() {
+        if gdir.is_dir() {
+            if let Ok(report) = scan_directory("global_skills", &gdir) {
+                reports.push(report);
+            }
+        }
+    }
+
+    Ok(reports)
+}
+
+pub async fn run_plugin_doctor(
+    state: &AppState,
+    plugin_id: Option<&str>,
+) -> Result<PluginDoctorReport, String> {
+    let (all_plugins, manual_mcps) = {
+        let cfg = state.config.read().await;
+        (cfg.installed_plugins.clone(), cfg.downstream_mcps.clone())
+    };
+    let secrets_snapshot = state.provider_secrets.read().await.clone();
+
+    let target_plugins: Vec<InstalledPluginRecord> = match plugin_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pid) => {
+            let found = all_plugins
+                .iter()
+                .find(|p| p.id == pid)
+                .cloned()
+                .ok_or_else(|| format!("Plugin '{pid}' tidak ditemukan."))?;
+            vec![found]
+        }
+        None => all_plugins.clone(),
+    };
+
+    let mut issues: Vec<PluginDoctorIssue> = Vec::new();
+    let mut rescanned_reports: Vec<SecurityScanReport> = Vec::new();
+    let mut unhealthy_ids: HashSet<String> = HashSet::new();
+    let mut updated_scans: HashMap<String, (ScanSeverity, String)> = HashMap::new();
+
+    for plugin in &target_plugins {
+        let install_dir = PathBuf::from(&plugin.install_dir);
+        if !install_dir.is_dir() {
+            unhealthy_ids.insert(plugin.id.clone());
+            issues.push(PluginDoctorIssue {
+                plugin_id: Some(plugin.id.clone()),
+                category: "file_drift".to_string(),
+                severity: ScanSeverity::High,
+                message: format!("Direktori instalasi plugin '{}' hilang dari disk.", plugin.name),
+                path: Some(plugin.install_dir.clone()),
+            });
+            continue;
+        }
+
+        // 1. Check owned_files integrity (modified, missing, untracked)
+        let mut drift_detected = false;
+        let current_hashes = compute_owned_file_hashes(&install_dir).unwrap_or_default();
+        if !plugin.owned_files.is_empty() {
+            for (rel, expected_hash) in &plugin.owned_files {
+                match current_hashes.get(rel) {
+                    None => {
+                        drift_detected = true;
+                        unhealthy_ids.insert(plugin.id.clone());
+                        issues.push(PluginDoctorIssue {
+                            plugin_id: Some(plugin.id.clone()),
+                            category: "file_drift".to_string(),
+                            severity: ScanSeverity::High,
+                            message: format!("File plugin hilang: {rel}"),
+                            path: Some(rel.clone()),
+                        });
+                    }
+                    Some(actual_hash) if actual_hash != expected_hash => {
+                        drift_detected = true;
+                        unhealthy_ids.insert(plugin.id.clone());
+                        issues.push(PluginDoctorIssue {
+                            plugin_id: Some(plugin.id.clone()),
+                            category: "file_drift".to_string(),
+                            severity: ScanSeverity::High,
+                            message: format!("File plugin dimodifikasi di luar manifest (hash drift): {rel}"),
+                            path: Some(rel.clone()),
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+            for rel in current_hashes.keys() {
+                if rel == ".airlock-meta.json" {
+                    continue;
+                }
+                if !plugin.owned_files.contains_key(rel) {
+                    drift_detected = true;
+                    unhealthy_ids.insert(plugin.id.clone());
+                    issues.push(PluginDoctorIssue {
+                        plugin_id: Some(plugin.id.clone()),
+                        category: "file_drift".to_string(),
+                        severity: ScanSeverity::Medium,
+                        message: format!("File tidak tercatat di manifest plugin (untracked): {rel}"),
+                        path: Some(rel.clone()),
+                    });
+                }
+            }
+        }
+
+        // 2. Check runtime binary prerequisites in mcp.json
+        if let Ok(Some(mcp_file)) = load_plugin_mcp_file(&install_dir) {
+            let empty_secs = HashMap::new();
+            for (server_key, def) in &mcp_file.mcp_servers {
+                if !plugin.selected_mcp_servers.is_empty()
+                    && !plugin
+                        .selected_mcp_servers
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(server_key))
+                {
+                    continue;
+                }
+                let url_val = def.url.as_deref().map(str::trim).unwrap_or("");
+                let cmd_raw = def.command.as_deref().map(str::trim).unwrap_or("");
+                let is_stdio = match def.transport.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+                    Some(t) if t == "http" || t == "streamable-http" || t == "sse" => false,
+                    Some(t) if t == "stdio" => true,
+                    _ => url_val.is_empty(),
+                };
+                if is_stdio && !cmd_raw.is_empty() {
+                    let resolved_cmd = interpolate_plugin_vars(cmd_raw, &install_dir, &empty_secs);
+                    if !command_exists_on_path(&resolved_cmd) {
+                        unhealthy_ids.insert(plugin.id.clone());
+                        issues.push(PluginDoctorIssue {
+                            plugin_id: Some(plugin.id.clone()),
+                            category: "missing_binary".to_string(),
+                            severity: ScanSeverity::Medium,
+                            message: format!(
+                                "Binary '{resolved_cmd}' untuk MCP server '{server_key}' tidak ditemukan di PATH."
+                            ),
+                            path: Some(resolved_cmd),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 3. Check ${SECRET:...} completeness in DPAPI vault
+        let stored_secrets = secrets_snapshot.plugin_secrets.get(&plugin.id);
+        for req_secret in &plugin.required_secrets {
+            let present = stored_secrets
+                .and_then(|m| m.get(req_secret))
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            if !present {
+                unhealthy_ids.insert(plugin.id.clone());
+                issues.push(PluginDoctorIssue {
+                    plugin_id: Some(plugin.id.clone()),
+                    category: "missing_secret".to_string(),
+                    severity: ScanSeverity::Medium,
+                    message: format!("Secret '${{SECRET:{req_secret}}}' belum dikonfigurasi."),
+                    path: None,
+                });
+            }
+        }
+
+        // 4. Security re-scan when hash drift is detected or plugin has no previous scan hash
+        if drift_detected || plugin.last_scan_hash.is_none() {
+            match scan_directory(&plugin.id, &install_dir) {
+                Ok(report) => {
+                    let hash_changed = plugin.last_scan_hash.as_deref() != Some(report.content_hash.as_str());
+                    if hash_changed || drift_detected {
+                        updated_scans.insert(
+                            plugin.id.clone(),
+                            (report.max_severity, report.content_hash.clone()),
+                        );
+                        if !report.findings.is_empty() {
+                            unhealthy_ids.insert(plugin.id.clone());
+                            issues.push(PluginDoctorIssue {
+                                plugin_id: Some(plugin.id.clone()),
+                                category: "security_scan".to_string(),
+                                severity: report.max_severity,
+                                message: format!(
+                                    "Security re-scan menemukan {} temuan (max severity: {:?}).",
+                                    report.findings.len(),
+                                    report.max_severity
+                                ),
+                                path: None,
+                            });
+                        }
+                        rescanned_reports.push(report);
+                    }
+                }
+                Err(err) => {
+                    unhealthy_ids.insert(plugin.id.clone());
+                    issues.push(PluginDoctorIssue {
+                        plugin_id: Some(plugin.id.clone()),
+                        category: "security_scan".to_string(),
+                        severity: ScanSeverity::Medium,
+                        message: format!("Gagal menjalankan security re-scan: {err}"),
+                        path: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. Name collision detection: skills & MCP namespaces across installed plugins + manual MCPs
+    let mut skill_owners: HashMap<String, Vec<String>> = HashMap::new();
+    let mut ns_owners: HashMap<String, Vec<String>> = HashMap::new();
+
+    for m in &manual_mcps {
+        if m.enabled {
+            let ns = sanitize_namespace(&m.namespace);
+            ns_owners.entry(ns).or_default().push(format!("manual:{}", m.name));
+        }
+    }
+
+    for plugin in &all_plugins {
+        let dir = PathBuf::from(&plugin.install_dir);
+        if !dir.is_dir() {
+            continue;
+        }
+        for sk in scan_plugin_skills_preview(&dir) {
+            skill_owners
+                .entry(sk.name.to_ascii_lowercase())
+                .or_default()
+                .push(plugin.id.clone());
+        }
+        if let Ok(Some(mcp_file)) = load_plugin_mcp_file(&dir) {
+            for server_key in mcp_file.mcp_servers.keys() {
+                if !plugin.selected_mcp_servers.is_empty()
+                    && !plugin
+                        .selected_mcp_servers
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(server_key))
+                {
+                    continue;
+                }
+                let ns = sanitize_namespace(server_key);
+                ns_owners.entry(ns).or_default().push(plugin.id.clone());
+            }
+        }
+    }
+
+    let target_ids: HashSet<&str> = target_plugins.iter().map(|p| p.id.as_str()).collect();
+    for (skill_name, owners) in skill_owners {
+        if owners.len() > 1 && owners.iter().any(|o| target_ids.contains(o.as_str())) {
+            for owner in &owners {
+                if target_ids.contains(owner.as_str()) {
+                    unhealthy_ids.insert(owner.clone());
+                }
+            }
+            issues.push(PluginDoctorIssue {
+                plugin_id: owners.iter().find(|o| target_ids.contains(o.as_str())).cloned(),
+                category: "name_collision".to_string(),
+                severity: ScanSeverity::Low,
+                message: format!(
+                    "Tabrakan nama skill '{skill_name}' antar plugin: {}",
+                    owners.join(", ")
+                ),
+                path: None,
+            });
+        }
+    }
+
+    for (ns, owners) in ns_owners {
+        if owners.len() > 1 && owners.iter().any(|o| target_ids.contains(o.as_str())) {
+            for owner in &owners {
+                if target_ids.contains(owner.as_str()) {
+                    unhealthy_ids.insert(owner.clone());
+                }
+            }
+            issues.push(PluginDoctorIssue {
+                plugin_id: owners.iter().find(|o| target_ids.contains(o.as_str())).cloned(),
+                category: "name_collision".to_string(),
+                severity: ScanSeverity::Low,
+                message: format!(
+                    "Tabrakan namespace MCP '{ns}' pada: {}",
+                    owners.join(", ")
+                ),
+                path: None,
+            });
+        }
+    }
+
+    if !updated_scans.is_empty() {
+        {
+            let mut cfg = state.config.write().await;
+            for rec in &mut cfg.installed_plugins {
+                if let Some((sev, hash)) = updated_scans.get(&rec.id) {
+                    rec.last_scan_severity = Some(*sev);
+                    rec.last_scan_hash = Some(hash.clone());
+                }
+            }
+        }
+        state.save_config_state().await;
+    }
+
+    let checked_plugins = target_plugins.len();
+    let healthy_plugins = target_plugins
+        .iter()
+        .filter(|p| !unhealthy_ids.contains(&p.id))
+        .count();
+
+    Ok(PluginDoctorReport {
+        checked_plugins,
+        healthy_plugins,
+        issues,
+        rescanned_reports,
+        checked_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+pub async fn preview_plugin_update(
+    state: &AppState,
+    plugin_id: &str,
+) -> Result<PluginUpdatePreview, String> {
+    let plugin = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .cloned()
+            .ok_or_else(|| format!("Plugin '{plugin_id}' tidak ditemukan."))?
+    };
+
+    let git_url = plugin
+        .source
+        .strip_prefix("git:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Update preview otomatis hanya didukung untuk plugin bersumber Git (sumber saat ini: '{}').",
+                plugin.source
+            )
+        })?;
+    let validated_url = validate_git_url(git_url)?;
+
+    let preview = inspect_plugin_source(state, "git", &validated_url, None).await?;
+
+    let (staged_dir, next_ref) = {
+        let guard = state.plugin_staging.read().await;
+        let entry = guard
+            .get(&preview.staging_id)
+            .ok_or_else(|| "Staging update plugin tidak ditemukan.".to_string())?;
+        (entry.source_dir.clone(), entry.source_ref.clone())
+    };
+
+    let next_hashes = compute_owned_file_hashes(&staged_dir).unwrap_or_default();
+    let current_hashes = if !plugin.owned_files.is_empty() {
+        plugin.owned_files.clone()
+    } else {
+        compute_owned_file_hashes(&PathBuf::from(&plugin.install_dir)).unwrap_or_default()
+    };
+
+    let mut added_files = Vec::new();
+    let mut modified_files = Vec::new();
+    let mut removed_files = Vec::new();
+
+    for (rel, next_hash) in &next_hashes {
+        if rel == ".airlock-meta.json" {
+            continue;
+        }
+        match current_hashes.get(rel) {
+            None => added_files.push(rel.clone()),
+            Some(cur_hash) if cur_hash != next_hash => modified_files.push(rel.clone()),
+            Some(_) => {}
+        }
+    }
+    for rel in current_hashes.keys() {
+        if rel == ".airlock-meta.json" {
+            continue;
+        }
+        if !next_hashes.contains_key(rel) {
+            removed_files.push(rel.clone());
+        }
+    }
+
+    Ok(PluginUpdatePreview {
+        plugin_id: plugin.id,
+        staging_id: preview.staging_id,
+        current_version: plugin.version,
+        next_version: preview.manifest.version,
+        current_ref: plugin.source_ref,
+        next_ref,
+        added_files,
+        modified_files,
+        removed_files,
+        security_scan: preview.security_scan,
+        warnings: preview.warnings,
+    })
 }
 
 pub fn cleanup_stale_staging(plugins_dir: &Path) {
@@ -1179,6 +1978,9 @@ pub fn build_plugin_summaries(
                 missing_secrets: missing,
                 configured_secrets: configured,
                 installed_at: p.installed_at.clone(),
+                source_kind: p.source_kind.clone(),
+                last_scan_severity: p.last_scan_severity,
+                owned_files_count: p.owned_files.len(),
             }
         })
         .collect()
@@ -1257,7 +2059,7 @@ mod tests {
         sec_vals.insert("API_KEY".to_string(), "super-secret-api-key-value".to_string());
         sec_vals.insert("EXTRA_KEY".to_string(), "extra-secret-header-value".to_string());
 
-        let installed = confirm_install_plugin(&state, &preview.staging_id, false, sec_vals)
+        let installed = confirm_install_plugin(&state, &preview.staging_id, false, sec_vals, None, None, false)
             .await
             .unwrap();
         toggle_plugin(&state, &installed.id, true).await.unwrap();
@@ -1338,7 +2140,7 @@ mod tests {
         assert_eq!(preview.skills.len(), 1);
         assert_eq!(preview.mcp_servers.len(), 1);
 
-        let record = confirm_install_plugin(&state, &preview.staging_id, false, HashMap::new())
+        let record = confirm_install_plugin(&state, &preview.staging_id, false, HashMap::new(), None, None, false)
             .await
             .unwrap();
         assert!(!record.enabled);
@@ -1547,6 +2349,7 @@ mod tests {
             mcp_server_ids: vec!["plg_agent_reach_test::agent_reach".to_string()],
             required_secrets: vec!["GROQ_API_KEY".to_string()],
             installed_at: "2026-11-30 00:00:00".to_string(),
+            ..Default::default()
         };
 
         let mut secrets = HashMap::new();
@@ -1610,6 +2413,280 @@ mod tests {
         assert!(!dst.join("server/__pycache__").exists());
         assert!(!dst.join(".pytest_cache").exists());
         assert!(!dst.join("node_modules").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_installed_plugin_record_backward_compat_deserialization() {
+        let legacy_json = r#"{
+            "id": "plg_legacy_123456",
+            "name": "LegacyPack",
+            "version": "1.0.0",
+            "description": "Old format record",
+            "source": "local:/tmp/legacy",
+            "install_dir": "/tmp/plugins/plg_legacy_123456",
+            "enabled": true,
+            "trusted": true,
+            "manifest_sha256": "deadbeef",
+            "mcp_server_ids": ["plg_legacy_123456::srv"],
+            "required_secrets": ["API_KEY"],
+            "installed_at": "2026-11-01 10:00:00"
+        }"#;
+
+        let rec: InstalledPluginRecord =
+            serde_json::from_str(legacy_json).expect("legacy InstalledPluginRecord must deserialize");
+        assert_eq!(rec.id, "plg_legacy_123456");
+        assert!(rec.source_kind.is_empty());
+        assert!(rec.source_ref.is_none());
+        assert!(rec.selected_skills.is_empty());
+        assert!(rec.selected_mcp_servers.is_empty());
+        assert!(rec.owned_files.is_empty());
+        assert!(rec.last_scan_severity.is_none());
+        assert!(rec.last_scan_hash.is_none());
+        assert!(rec.tool_schema_hashes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_selective_skill_and_mcp_install_disables_unselected_skills() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_plugin_selective_install_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_dir = base.join("multi_plugin");
+        fs::create_dir_all(pkg_dir.join("skills/alpha-skill")).unwrap();
+        fs::create_dir_all(pkg_dir.join("skills/beta-skill")).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{"name":"MultiPack","version":"1.0.0","description":"Selective test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "srv_a": {"transport": "http", "url": "https://127.0.0.1:59991/mcp"},
+                "srv_b": {"transport": "http", "url": "https://127.0.0.1:59992/mcp"}
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("skills/alpha-skill/SKILL.md"),
+            "---\nname: alpha-skill\ndescription: Alpha skill\n---\nAlpha body",
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("skills/beta-skill/SKILL.md"),
+            "---\nname: beta-skill\ndescription: Beta skill\n---\nBeta body",
+        )
+        .unwrap();
+
+        let state = AppState::new_persistent(
+            base.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        );
+
+        let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        assert_eq!(preview.skills.len(), 2);
+        assert_eq!(preview.mcp_servers.len(), 2);
+
+        let record = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            Some(vec!["alpha-skill".to_string()]),
+            Some(vec!["srv_a".to_string()]),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // Both skill files copied to managed dir, owned_files populated
+        let install_dir = PathBuf::from(&record.install_dir);
+        assert!(install_dir.join("skills/alpha-skill/SKILL.md").is_file());
+        assert!(install_dir.join("skills/beta-skill/SKILL.md").is_file());
+        assert!(!record.owned_files.is_empty());
+        assert_eq!(record.source_kind, "local_dir");
+
+        // Unselected skill added to disabled_skills
+        let cfg = state.config.read().await;
+        assert!(cfg.disabled_skills.iter().any(|s| s == "beta-skill"));
+        assert!(!cfg.disabled_skills.iter().any(|s| s == "alpha-skill"));
+        drop(cfg);
+
+        // Only selected MCP server registered & materialized
+        assert_eq!(record.mcp_server_ids, vec![format!("{}::srv_a", record.id)]);
+        assert_eq!(record.selected_mcp_servers, vec!["srv_a".to_string()]);
+        let mut enabled_rec = record.clone();
+        enabled_rec.enabled = true;
+        let mut used_ns = HashSet::new();
+        let materialized = materialize_plugin_mcp_configs(&enabled_rec, None, &mut used_ns);
+        assert_eq!(materialized.len(), 1);
+        assert_eq!(materialized[0].id, format!("{}::srv_a", record.id));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_owned_file_uninstall_preserves_untracked_user_files() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_plugin_owned_uninstall_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_dir = base.join("owned_plugin");
+        fs::create_dir_all(pkg_dir.join("skills/clean-skill")).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{"name":"OwnedPack","version":"1.0.0","description":"Owned files test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("skills/clean-skill/SKILL.md"),
+            "---\nname: clean-skill\ndescription: Clean skill\n---\nBody",
+        )
+        .unwrap();
+
+        let state = AppState::new_persistent(
+            base.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        );
+
+        let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let record = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(!record.owned_files.is_empty());
+
+        let install_dir = PathBuf::from(&record.install_dir);
+        let user_note = install_dir.join("user_custom_notes.txt");
+        fs::write(&user_note, "keep me safe").unwrap();
+
+        uninstall_plugin(&state, &record.id).await.unwrap();
+
+        assert!(!install_dir.join("plugin.json").exists());
+        assert!(!install_dir.join("skills/clean-skill/SKILL.md").exists());
+        assert!(!install_dir.join(".airlock-meta.json").exists());
+        assert!(user_note.is_file(), "untracked user file must not be deleted by uninstall");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_plugin_doctor_detects_file_drift_and_missing_secrets() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_plugin_doctor_drift_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_dir = base.join("doctor_plugin");
+        fs::create_dir_all(pkg_dir.join("skills/doc-skill")).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{"name":"DoctorPack","version":"1.0.0","description":"Doctor test"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "api": {
+                  "transport": "http",
+                  "url": "https://127.0.0.1:59993/mcp",
+                  "headers": {
+                    "Authorization": "Bearer ${SECRET:DOCTOR_TOKEN}"
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("skills/doc-skill/SKILL.md"),
+            "---\nname: doc-skill\ndescription: Doc skill\n---\nOriginal body",
+        )
+        .unwrap();
+
+        let state = AppState::new_persistent(
+            base.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        );
+
+        let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let record = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let install_dir = PathBuf::from(&record.install_dir);
+        // Tamper with an owned file and add an untracked file
+        fs::write(
+            install_dir.join("skills/doc-skill/SKILL.md"),
+            "---\nname: doc-skill\ndescription: Doc skill\n---\nTampered body",
+        )
+        .unwrap();
+        fs::write(install_dir.join("stray.txt"), "untracked").unwrap();
+
+        let report = run_plugin_doctor(&state, Some(&record.id)).await.unwrap();
+        assert_eq!(report.checked_plugins, 1);
+        assert_eq!(report.healthy_plugins, 0);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.category == "file_drift" && i.message.contains("dimodifikasi")),
+            "expected modified file_drift issue"
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.category == "file_drift" && i.message.contains("untracked")),
+            "expected untracked file_drift issue"
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.category == "missing_secret" && i.message.contains("DOCTOR_TOKEN")),
+            "expected missing_secret issue"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

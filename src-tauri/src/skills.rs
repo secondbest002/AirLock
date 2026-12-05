@@ -1452,6 +1452,7 @@ mod tests {
             mcp_server_ids: vec![],
             required_secrets: vec![],
             installed_at: "2026-11-24".to_string(),
+            ..Default::default()
         }];
 
         let mut disabled = HashSet::new();
@@ -1574,6 +1575,7 @@ mod tests {
             mcp_server_ids: vec![],
             required_secrets: vec![],
             installed_at: String::new(),
+            ..Default::default()
         }];
 
         let discovered = discover_skills(&[], &plugins, None, &HashSet::new());
