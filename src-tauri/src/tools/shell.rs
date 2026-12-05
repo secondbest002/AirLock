@@ -1,6 +1,7 @@
 use crate::jobs;
 use crate::process_util::{build_shell_command, ChildTreeGuard};
-use crate::security::{compress_output, sha256_hex, validate_command_with_policy};
+use crate::security::{compress_output, validate_command_with_policy};
+use crate::tools::guardrail::sha256_hex;
 use crate::state::{AppState, AuditEntry};
 use crate::workspace::ResolvedWorkspace;
 use serde_json::Value;

@@ -751,6 +751,10 @@ pub(crate) async fn exec_read_file_range(
                 .get("end_line")
                 .and_then(|v| v.as_u64())
                 .map(|n| n as usize),
+            hashline: args
+                .get("hashline")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         });
     } else {
         return Err("Wajib mengisi 'path' atau 'batch_paths'.".to_string());
