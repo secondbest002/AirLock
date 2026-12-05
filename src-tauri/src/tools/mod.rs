@@ -1205,12 +1205,7 @@ async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, S
         }
     }
     if scope == "all" || scope == "builtin" {
-        if let Value::Array(builtins) = schemas::tool_definitions_for_profile(
-            crate::config::McpToolProfile::Full,
-            false,
-            true,
-            true,
-        ) {
+        if let Value::Array(builtins) = schemas::mcp_tools_list() {
             for tool in builtins {
                 catalog.push(("builtin", tool));
             }
