@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -128,6 +129,9 @@ pub fn create_worktree(base_repo_root: &Path, run_id: &str) -> Result<WorktreeHa
         base_repo_root,
         &["worktree", "add", "-b", &branch_name, &wt_str, "HEAD"],
     )?;
+
+    // Best-effort sync of explicitly listed gitignored files from .worktreeinclude
+    let _ = sync_worktree_includes(base_repo_root, &worktree_path);
 
     Ok(WorktreeHandle {
         run_id: clean_id,
@@ -265,6 +269,252 @@ pub fn prune_orphan_worktrees(base_repo_root: &Path, active_run_ids: &HashSet<St
     removed
 }
 
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Parses `.worktreeinclude` lines into safe relative paths.
+/// Ignores blank lines and `#` comments, rejects path traversal (`..`),
+/// absolute paths (POSIX/Windows), and `.git/hooks/*` escape targets.
+pub fn parse_worktree_include(content: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.contains('\0') {
+            continue;
+        }
+
+        let normalized = trimmed.replace('\\', "/");
+        if normalized.starts_with('/') || is_windows_drive_path(&normalized) {
+            continue;
+        }
+
+        let mut clean_parts: Vec<&str> = Vec::new();
+        let mut invalid = false;
+        for part in normalized.split('/') {
+            match part {
+                "" | "." => continue,
+                ".." => {
+                    invalid = true;
+                    break;
+                }
+                seg => clean_parts.push(seg),
+            }
+        }
+        if invalid || clean_parts.is_empty() {
+            continue;
+        }
+
+        if clean_parts.len() >= 2
+            && clean_parts[0].eq_ignore_ascii_case(".git")
+            && clean_parts[1].eq_ignore_ascii_case("hooks")
+        {
+            continue;
+        }
+
+        let rel = clean_parts.join("/");
+        if seen.insert(rel.clone()) {
+            entries.push(rel);
+        }
+    }
+
+    entries
+}
+
+fn copy_jailed_include_entry(
+    canonical_main: &Path,
+    canonical_wt: &Path,
+    rel: &str,
+) -> Result<bool, String> {
+    let src_candidate = canonical_main.join(rel);
+    if !src_candidate.exists() {
+        return Ok(false);
+    }
+
+    let src_meta = std::fs::symlink_metadata(&src_candidate)
+        .map_err(|e| format!("Gagal membaca metadata '{}': {e}", rel))?;
+    if src_meta.file_type().is_symlink() {
+        return Err(format!(
+            "Entri .worktreeinclude '{}' adalah symlink dan ditolak demi keamanan.",
+            rel
+        ));
+    }
+
+    let src_canon = std::fs::canonicalize(&src_candidate)
+        .map_err(|e| format!("Gagal memverifikasi path sumber '{}': {e}", rel))?;
+    if !src_canon.starts_with(canonical_main) {
+        return Err(format!(
+            "Entri .worktreeinclude '{}' keluar dari root workspace utama.",
+            rel
+        ));
+    }
+
+    if !src_canon.is_file() {
+        return Ok(false);
+    }
+
+    let dst_candidate = canonical_wt.join(rel);
+    if let Some(parent) = dst_candidate.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat direktori tujuan untuk '{}': {e}", rel))?;
+        let parent_canon = std::fs::canonicalize(parent)
+            .map_err(|e| format!("Gagal memverifikasi direktori tujuan '{}': {e}", rel))?;
+        if !parent_canon.starts_with(canonical_wt) {
+            return Err(format!(
+                "Tujuan .worktreeinclude '{}' keluar dari root worktree.",
+                rel
+            ));
+        }
+    }
+
+    if let Ok(dst_meta) = std::fs::symlink_metadata(&dst_candidate) {
+        if dst_meta.file_type().is_symlink() {
+            return Err(format!(
+                "Target '{}' di worktree adalah symlink dan ditolak demi keamanan.",
+                rel
+            ));
+        }
+    }
+
+    std::fs::copy(&src_canon, &dst_candidate)
+        .map_err(|e| format!("Gagal menyalin '{}' ke worktree: {e}", rel))?;
+    Ok(true)
+}
+
+/// Copies gitignored files explicitly listed in `<main_root>/.worktreeinclude`
+/// into `<worktree_root>` with strict jail and symlink checks.
+pub fn sync_worktree_includes(
+    main_root: &Path,
+    worktree_root: &Path,
+) -> Result<Vec<String>, String> {
+    let include_file = main_root.join(".worktreeinclude");
+    if !include_file.is_file() {
+        return Ok(Vec::new());
+    }
+
+    let content = std::fs::read_to_string(&include_file)
+        .map_err(|e| format!("Gagal membaca .worktreeinclude: {e}"))?;
+    let entries = parse_worktree_include(&content);
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let canonical_main = std::fs::canonicalize(main_root)
+        .map_err(|e| format!("Gagal memverifikasi main_root: {e}"))?;
+    let canonical_wt = std::fs::canonicalize(worktree_root)
+        .map_err(|e| format!("Gagal memverifikasi worktree_root: {e}"))?;
+
+    let mut copied = Vec::new();
+    for rel in entries {
+        if copy_jailed_include_entry(&canonical_main, &canonical_wt, &rel)? {
+            copied.push(rel);
+        }
+    }
+    Ok(copied)
+}
+
+/// Deterministically maps a worktree slug to a local dev port in
+/// `[base_port, base_port + 999]` (saturating at `u16::MAX`) using SHA-256.
+pub fn hash_port(slug: &str, base_port: u16) -> u16 {
+    let digest = Sha256::digest(slug.as_bytes());
+    let hash_u16 = u16::from_be_bytes([digest[0], digest[1]]);
+    base_port.saturating_add(hash_u16 % 1000)
+}
+
+/// Builds shared build-cache and deterministic port environment variables
+/// (`CARGO_TARGET_DIR` and `AIRLOCK_WORKTREE_PORT`) for a parallel worktree agent.
+pub fn build_shared_cache_env(
+    main_root: &Path,
+    slug: &str,
+    base_port: u16,
+) -> BTreeMap<String, String> {
+    let target_dir = if main_root.join("src-tauri").join("Cargo.toml").is_file() {
+        main_root.join("src-tauri").join("target")
+    } else {
+        main_root.join("target")
+    };
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "CARGO_TARGET_DIR".to_string(),
+        target_dir.to_string_lossy().to_string(),
+    );
+    env.insert(
+        "AIRLOCK_WORKTREE_PORT".to_string(),
+        hash_port(slug, base_port).to_string(),
+    );
+    env
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorktreeHookStage {
+    PostStart,
+    PreMerge,
+    PostMerge,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeLifecycleConfig {
+    #[serde(default, alias = "post-start")]
+    pub post_start: Vec<String>,
+    #[serde(default, alias = "pre-merge")]
+    pub pre_merge: Vec<String>,
+    #[serde(default, alias = "post-merge")]
+    pub post_merge: Vec<String>,
+}
+
+/// Optionally loads `.airlock/worktree-hooks.json` from `main_root`.
+pub fn load_worktree_lifecycle_config(
+    main_root: &Path,
+) -> Result<Option<WorktreeLifecycleConfig>, String> {
+    let config_path = main_root.join(".airlock").join("worktree-hooks.json");
+    if !config_path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&config_path)
+        .map_err(|e| format!("Gagal membaca .airlock/worktree-hooks.json: {e}"))?;
+    let parsed: WorktreeLifecycleConfig = serde_json::from_str(&raw)
+        .map_err(|e| format!("Format JSON .airlock/worktree-hooks.json tidak valid: {e}"))?;
+    Ok(Some(parsed))
+}
+
+/// Resolves lifecycle hook commands for the requested stage, rejecting execution
+/// if AirLock's guardrail policy does not allow shell commands.
+pub fn resolve_hooks_for_stage(
+    config: &WorktreeLifecycleConfig,
+    stage: WorktreeHookStage,
+    guardrail_allows_shell: bool,
+) -> Result<Vec<String>, String> {
+    let raw_hooks = match stage {
+        WorktreeHookStage::PostStart => &config.post_start,
+        WorktreeHookStage::PreMerge => &config.pre_merge,
+        WorktreeHookStage::PostMerge => &config.post_merge,
+    };
+
+    let hooks: Vec<String> = raw_hooks
+        .iter()
+        .map(|cmd| cmd.trim().to_string())
+        .filter(|cmd| !cmd.is_empty())
+        .collect();
+
+    if hooks.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if !guardrail_allows_shell {
+        return Err(format!(
+            "Eksekusi lifecycle hook worktree ({:?}) ditolak oleh guardrail karena shell tidak diizinkan.",
+            stage
+        ));
+    }
+
+    Ok(hooks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +560,207 @@ mod tests {
         discard_worktree(&wt_b).unwrap();
         assert!(!temp_dir.join("beta.txt").exists());
         assert!(!wt_b.worktree_path.exists());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_worktree_include_filters_comments_traversal_and_git_hooks() {
+        let content = r#"
+# Local environment and cargo overrides
+.env.local
+./.env.local
+src-tauri/.cargo/config.toml
+nested\win\path.txt
+
+# Unsafe entries that must be rejected
+../outside.env
+foo/../../secret.txt
+..\windows_traversal.env
+/etc/passwd
+\Windows\System32\drivers\etc\hosts
+C:\Users\dev\.env
+D:/secrets/token.txt
+.git/hooks/pre-commit
+./.GIT/Hooks/post-checkout
+.git/hooks
+"#;
+
+        let parsed = parse_worktree_include(content);
+        assert_eq!(
+            parsed,
+            vec![
+                ".env.local".to_string(),
+                "src-tauri/.cargo/config.toml".to_string(),
+                "nested/win/path.txt".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_sync_worktree_includes_copies_gitignored_files() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_worktree_include_sync_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        run_git_capture(&temp_dir, &["init"]).unwrap();
+        run_git_capture(&temp_dir, &["config", "user.email", "test@airlock.local"]).unwrap();
+        run_git_capture(&temp_dir, &["config", "user.name", "AirLock Test"]).unwrap();
+        std::fs::write(
+            temp_dir.join(".gitignore"),
+            ".env.local\nsrc-tauri/.cargo/config.toml\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.join(".worktreeinclude"),
+            "# Sync gitignored dev config\n.env.local\nsrc-tauri/.cargo/config.toml\nmissing.optional\n../escape.env\n.git/hooks/pre-commit\n",
+        )
+        .unwrap();
+        std::fs::write(temp_dir.join("README.md"), "init\n").unwrap();
+        run_git_capture(&temp_dir, &["add", ".gitignore", ".worktreeinclude", "README.md"])
+            .unwrap();
+        run_git_capture(&temp_dir, &["commit", "-m", "init"]).unwrap();
+
+        // Create gitignored files in main_root
+        std::fs::write(temp_dir.join(".env.local"), "API_MODE=local\n").unwrap();
+        let cargo_cfg_dir = temp_dir.join("src-tauri").join(".cargo");
+        std::fs::create_dir_all(&cargo_cfg_dir).unwrap();
+        std::fs::write(cargo_cfg_dir.join("config.toml"), "[build]\njobs = 4\n").unwrap();
+
+        // create_worktree invokes sync_worktree_includes automatically (best-effort)
+        let wt = create_worktree(&temp_dir, "run_include_sync").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.worktree_path.join(".env.local")).unwrap(),
+            "API_MODE=local\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                wt.worktree_path
+                    .join("src-tauri")
+                    .join(".cargo")
+                    .join("config.toml")
+            )
+            .unwrap(),
+            "[build]\njobs = 4\n"
+        );
+
+        // Calling sync_worktree_includes directly returns the synced relative paths
+        let synced = sync_worktree_includes(&temp_dir, &wt.worktree_path).unwrap();
+        assert_eq!(
+            synced,
+            vec![
+                ".env.local".to_string(),
+                "src-tauri/.cargo/config.toml".to_string(),
+            ]
+        );
+
+        // Gitignored synced files must not pollute worktree diff
+        let diff = get_worktree_diff(&wt).unwrap();
+        assert!(!diff.has_changes);
+
+        discard_worktree(&wt).unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_hash_port_determinism_and_range() {
+        let base = 4000u16;
+        let p1 = hash_port("feat-worktree-alpha", base);
+        let p2 = hash_port("feat-worktree-alpha", base);
+        let p3 = hash_port("feat-worktree-beta", base);
+
+        assert_eq!(p1, p2);
+        assert!(p1 >= base && p1 < base + 1000);
+        assert!(p3 >= base && p3 < base + 1000);
+        assert_ne!(p1, p3);
+
+        // Cross-check against explicit SHA-256 formula
+        let digest = Sha256::digest(b"feat-worktree-alpha");
+        let expected = base + (u16::from_be_bytes([digest[0], digest[1]]) % 1000);
+        assert_eq!(p1, expected);
+
+        // Saturating behavior near u16::MAX
+        assert_eq!(hash_port("edge-slug", u16::MAX), u16::MAX);
+    }
+
+    #[test]
+    fn test_build_shared_cache_env_sets_target_dir_and_port() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_worktree_cache_env_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // Non-Tauri layout -> <main_root>/target
+        let env_root = build_shared_cache_env(&temp_dir, "agent-1", 5000);
+        assert_eq!(
+            env_root.get("CARGO_TARGET_DIR").unwrap(),
+            &temp_dir.join("target").to_string_lossy().to_string()
+        );
+        assert_eq!(
+            env_root.get("AIRLOCK_WORKTREE_PORT").unwrap(),
+            &hash_port("agent-1", 5000).to_string()
+        );
+
+        // Tauri layout (src-tauri/Cargo.toml exists) -> <main_root>/src-tauri/target
+        let src_tauri = temp_dir.join("src-tauri");
+        std::fs::create_dir_all(&src_tauri).unwrap();
+        std::fs::write(src_tauri.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+        let env_tauri = build_shared_cache_env(&temp_dir, "agent-1", 5000);
+        assert_eq!(
+            env_tauri.get("CARGO_TARGET_DIR").unwrap(),
+            &src_tauri.join("target").to_string_lossy().to_string()
+        );
+        assert_eq!(
+            env_tauri.get("AIRLOCK_WORKTREE_PORT").unwrap(),
+            &hash_port("agent-1", 5000).to_string()
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_worktree_lifecycle_hooks_and_guardrail_gate() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_worktree_hooks_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let airlock_dir = temp_dir.join(".airlock");
+        std::fs::create_dir_all(&airlock_dir).unwrap();
+
+        // Missing config returns Ok(None)
+        assert_eq!(load_worktree_lifecycle_config(&temp_dir).unwrap(), None);
+
+        std::fs::write(
+            airlock_dir.join("worktree-hooks.json"),
+            r#"{
+                "post-start": ["  npm ci  ", ""],
+                "pre-merge": ["cargo test"],
+                "post-merge": []
+            }"#,
+        )
+        .unwrap();
+
+        let cfg = load_worktree_lifecycle_config(&temp_dir)
+            .unwrap()
+            .expect("config should load");
+
+        // Allowed when guardrail permits shell
+        assert_eq!(
+            resolve_hooks_for_stage(&cfg, WorktreeHookStage::PostStart, true).unwrap(),
+            vec!["npm ci".to_string()]
+        );
+        assert_eq!(
+            resolve_hooks_for_stage(&cfg, WorktreeHookStage::PreMerge, true).unwrap(),
+            vec!["cargo test".to_string()]
+        );
+
+        // Rejected when guardrail blocks shell and hooks exist
+        let err = resolve_hooks_for_stage(&cfg, WorktreeHookStage::PostStart, false).unwrap_err();
+        assert!(err.contains("guardrail"));
+        assert!(resolve_hooks_for_stage(&cfg, WorktreeHookStage::PreMerge, false).is_err());
+
+        // Empty stage succeeds even when shell is disallowed
+        assert!(resolve_hooks_for_stage(&cfg, WorktreeHookStage::PostMerge, false)
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -20,6 +20,8 @@ pub mod mcp_server;
 pub mod mcp_tasks;
 pub mod memory_store;
 pub mod oauth;
+pub mod os_sandbox;
+pub mod phantom_proxy;
 pub mod plugin_scanner;
 pub mod plugins;
 pub mod probe_search;
