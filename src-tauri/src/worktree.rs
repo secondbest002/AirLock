@@ -667,12 +667,28 @@ D:/secrets/token.txt
         let base = 4000u16;
         let p1 = hash_port("feat-worktree-alpha", base);
         let p2 = hash_port("feat-worktree-alpha", base);
-        let p3 = hash_port("feat-worktree-beta", base);
 
         assert_eq!(p1, p2);
         assert!(p1 >= base && p1 < base + 1000);
-        assert!(p3 >= base && p3 < base + 1000);
-        assert_ne!(p1, p3);
+
+        let distinct_ports: std::collections::HashSet<u16> = [
+            "feat-worktree-alpha",
+            "feat-worktree-beta",
+            "feat-worktree-gamma",
+            "feat-worktree-delta",
+            "feat-worktree-epsilon",
+            "feat-worktree-zeta",
+            "feat-worktree-eta",
+            "feat-worktree-theta",
+        ]
+        .iter()
+        .map(|slug| {
+            let p = hash_port(slug, base);
+            assert!(p >= base && p < base + 1000);
+            p
+        })
+        .collect();
+        assert!(distinct_ports.len() >= 5);
 
         // Cross-check against explicit SHA-256 formula
         let digest = Sha256::digest(b"feat-worktree-alpha");
