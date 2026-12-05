@@ -176,13 +176,17 @@ fn strip_rust_visibility(line: &str) -> Option<&str> {
 }
 
 fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut push_unique = |kind: &str, name: &str| {
+    fn push_unique_symbol(out: &mut Vec<String>, kind: &str, name: &str) {
+        if out.len() >= MAX_SYMBOLS_PER_FILE {
+            return;
+        }
         let label = format!("{kind} {name}");
         if !out.contains(&label) {
             out.push(label);
         }
-    };
+    }
+
+    let mut out = Vec::new();
 
     for line in content.lines() {
         if out.len() >= MAX_SYMBOLS_PER_FILE {
@@ -200,7 +204,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                 }
                 if let Some(next) = rest.strip_prefix("const fn ") {
                     if let Some(name) = take_ident(next) {
-                        push_unique("fn", name);
+                        push_unique_symbol(&mut out, "fn", name);
                     }
                     continue;
                 }
@@ -216,7 +220,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                 ] {
                     if let Some(next) = rest.strip_prefix(kw) {
                         if let Some(name) = take_ident(next) {
-                            push_unique(kind, name);
+                            push_unique_symbol(&mut out, kind, name);
                         }
                         break;
                     }
@@ -244,7 +248,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                 ] {
                     if let Some(next) = rest.strip_prefix(kw) {
                         if let Some(name) = take_ident(next) {
-                            push_unique(kind, name);
+                            push_unique_symbol(&mut out, kind, name);
                         }
                         break;
                     }
@@ -264,7 +268,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                 if let Some((kind, next)) = rest {
                     if let Some(name) = take_ident(next) {
                         if !name.starts_with('_') {
-                            push_unique(kind, name);
+                            push_unique_symbol(&mut out, kind, name);
                         }
                     }
                 }
@@ -287,7 +291,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                             .map(|c| c.is_uppercase())
                             .unwrap_or(false)
                         {
-                            push_unique("fn", name);
+                            push_unique_symbol(&mut out, "fn", name);
                         }
                     }
                 } else if let Some(next) = line.strip_prefix("type ") {
@@ -298,7 +302,7 @@ fn extract_symbols_lightweight(ext: &str, content: &str) -> Vec<String> {
                             .map(|c| c.is_uppercase())
                             .unwrap_or(false)
                         {
-                            push_unique("type", name);
+                            push_unique_symbol(&mut out, "type", name);
                         }
                     }
                 }
