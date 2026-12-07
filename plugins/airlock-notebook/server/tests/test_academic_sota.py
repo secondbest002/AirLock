@@ -68,15 +68,31 @@ def test_provenance_imrad_two_column_reading_order_and_references_isolation(tmp_
     pdf_path = ws / "two_col_study.pdf"
 
     doc = fitz.open()
-    # Page 1: two-column layout with method content + highlight annotation
+    # Page 1: true two-column layout (x in [45, 230] vs [330, 520] on width=600)
     p1 = doc.new_page(width=600, height=800)
-    # Left column blocks (x <= 270)
-    p1.insert_text((45, 90), "LEFT_ALPHA\nPLS-SEM methodology evaluates 180 respondents carefully.")
-    p1.insert_text((45, 210), "LEFT_BETA\nReliability alpha exceeds 0.82 across constructs.")
-    # Right column blocks (x >= 320)
-    p1.insert_text((330, 90), "RIGHT_GAMMA\nConstruct validity confirms convergent loading thresholds.")
-    p1.insert_text((330, 210), "RIGHT_DELTA\nStructural path coefficients remain statistically robust.")
-    annot = p1.add_highlight_annot(fitz.Rect(42, 78, 280, 120))
+    # Left column blocks (nx1 <= 0.54)
+    p1.insert_text(
+        (45, 90),
+        "LEFT_ALPHA\nPLS-SEM methodology evaluates\n180 respondents carefully.",
+        fontsize=10,
+    )
+    p1.insert_text(
+        (45, 210),
+        "LEFT_BETA\nReliability alpha exceeds\n0.82 across constructs.",
+        fontsize=10,
+    )
+    # Right column blocks (nx0 >= 0.46)
+    p1.insert_text(
+        (330, 90),
+        "RIGHT_GAMMA\nConstruct validity confirms\nconvergent loading thresholds.",
+        fontsize=10,
+    )
+    p1.insert_text(
+        (330, 210),
+        "RIGHT_DELTA\nStructural path coefficients\nremain statistically robust.",
+        fontsize=10,
+    )
+    annot = p1.add_highlight_annot(fitz.Rect(42, 78, 240, 130))
     annot.set_info(content="Key sample metric")
     annot.update()
 
