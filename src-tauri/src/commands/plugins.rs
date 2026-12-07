@@ -299,3 +299,21 @@ pub async fn uninstall_plugin(
     state.emit_dashboard().await;
     Ok(snap)
 }
+
+#[tauri::command]
+pub async fn invoke_pack_tool(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    tool_name: String,
+    args: Option<Value>,
+    workspace: Option<String>,
+) -> Result<plugins::PackToolCallResult, String> {
+    plugins::invoke_pack_tool(
+        &state,
+        &plugin_id,
+        &tool_name,
+        args.unwrap_or_else(|| serde_json::json!({})),
+        workspace.as_deref(),
+    )
+    .await
+}

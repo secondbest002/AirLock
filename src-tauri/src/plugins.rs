@@ -287,6 +287,8 @@ pub struct PluginSummary {
     pub has_ui: bool,
     pub ui_title: Option<String>,
     pub ui_icon: Option<String>,
+    pub ui_entry: Option<String>,
+    pub ui_nav_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2935,10 +2937,489 @@ pub fn build_plugin_summaries_with_runtime(
                     .as_ref()
                     .is_some_and(|u| !u.entry.trim().is_empty()),
                 ui_title: effective_ui.as_ref().and_then(|u| u.title.clone()),
-                ui_icon: effective_ui.and_then(|u| u.icon),
+                ui_icon: effective_ui.as_ref().and_then(|u| u.icon.clone()),
+                ui_entry: effective_ui
+                    .as_ref()
+                    .map(|u| u.entry.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                ui_nav_group: effective_ui.and_then(|u| {
+                    u.nav_group
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                }),
             }
         })
         .collect()
+}
+
+pub const PACK_UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';";
+const MAX_PACK_UI_ASSET_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackUiAssetResponse {
+    pub body: Vec<u8>,
+    pub content_type: &'static str,
+    pub csp: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackUiAssetError {
+    pub status: u16,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PackToolCallResult {
+    pub text: String,
+    pub is_error: bool,
+    pub content: Vec<serde_json::Value>,
+}
+
+fn percent_decode_strict(raw: &str) -> Result<String, PackUiAssetError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(PackUiAssetError {
+                    status: 400,
+                    message: "Percent-encoding tidak valid pada URI pack UI.".to_string(),
+                });
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            let (Some(hi), Some(lo)) = (hi, lo) else {
+                return Err(PackUiAssetError {
+                    status: 400,
+                    message: "Karakter heksadesimal percent-encoding tidak valid.".to_string(),
+                });
+            };
+            let decoded_byte = ((hi << 4) | lo) as u8;
+            if decoded_byte == 0 {
+                return Err(PackUiAssetError {
+                    status: 403,
+                    message: "Byte NUL ditolak pada path pack UI.".to_string(),
+                });
+            }
+            out.push(decoded_byte);
+            i += 3;
+        } else {
+            if bytes[i] == 0 {
+                return Err(PackUiAssetError {
+                    status: 403,
+                    message: "Byte NUL ditolak pada path pack UI.".to_string(),
+                });
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| PackUiAssetError {
+        status: 400,
+        message: "Encoding UTF-8 URI pack UI tidak valid.".to_string(),
+    })
+}
+
+fn parse_pack_ui_uri(raw_uri: &str) -> Result<(String, String), PackUiAssetError> {
+    let without_frag = raw_uri.split('#').next().unwrap_or("");
+    let cleaned = without_frag.split('?').next().unwrap_or("").trim();
+    if cleaned.is_empty() || cleaned.contains('\\') || cleaned.contains('\0') {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "URI pack UI tidak valid atau mengandung karakter terlarang.".to_string(),
+        });
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    let (raw_plugin_id, raw_rest) = if lower.starts_with("http://airlock-pack.localhost")
+        || lower.starts_with("https://airlock-pack.localhost")
+    {
+        let prefix_len = if lower.starts_with("https://") {
+            "https://airlock-pack.localhost".len()
+        } else {
+            "http://airlock-pack.localhost".len()
+        };
+        let after_host = &cleaned[prefix_len..];
+        let trimmed_path = after_host.trim_start_matches('/');
+        if after_host.is_empty() || !after_host.starts_with('/') || trimmed_path.is_empty() {
+            return Err(PackUiAssetError {
+                status: 404,
+                message: "Plugin ID tidak disertakan pada URI pack UI.".to_string(),
+            });
+        }
+        match trimmed_path.split_once('/') {
+            Some((pid, rest)) => (pid, rest),
+            None => (trimmed_path, ""),
+        }
+    } else if lower.starts_with("airlock-pack://") {
+        let after_scheme = &cleaned["airlock-pack://".len()..];
+        let (authority, rest_after_auth) = match after_scheme.split_once('/') {
+            Some((auth, rest)) => (auth, rest),
+            None => (after_scheme, ""),
+        };
+        if authority.eq_ignore_ascii_case("localhost") {
+            let trimmed_path = rest_after_auth.trim_start_matches('/');
+            if trimmed_path.is_empty() {
+                return Err(PackUiAssetError {
+                    status: 404,
+                    message: "Plugin ID tidak disertakan pada URI pack UI.".to_string(),
+                });
+            }
+            match trimmed_path.split_once('/') {
+                Some((pid, rest)) => (pid, rest),
+                None => (trimmed_path, ""),
+            }
+        } else {
+            (authority, rest_after_auth)
+        }
+    } else {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Skema atau host URI pack UI tidak diizinkan.".to_string(),
+        });
+    };
+
+    let decoded_plugin_id = percent_decode_strict(raw_plugin_id)?;
+    let plugin_id = validate_plugin_id_segment(&decoded_plugin_id).map_err(|msg| PackUiAssetError {
+        status: 403,
+        message: msg,
+    })?;
+
+    let mut trimmed_rest = raw_rest.trim_start_matches('/');
+    if trimmed_rest.ends_with('/') {
+        trimmed_rest = trimmed_rest.trim_end_matches('/');
+    }
+    if trimmed_rest.is_empty() {
+        return Ok((plugin_id, String::new()));
+    }
+
+    let mut clean_segments = Vec::new();
+    for raw_seg in trimmed_rest.split('/') {
+        let seg = percent_decode_strict(raw_seg)?;
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.contains('/')
+            || seg.contains('\\')
+            || seg.contains('\0')
+            || seg.contains(':')
+        {
+            return Err(PackUiAssetError {
+                status: 403,
+                message: format!("Segmen path pack UI ditolak: '{seg}'"),
+            });
+        }
+        clean_segments.push(seg);
+    }
+
+    Ok((plugin_id, clean_segments.join("/")))
+}
+
+fn mime_type_for_pack_asset(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("txt" | "md") => "text/plain; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn resolve_pack_ui_asset_sync(
+    plugins_root: &Path,
+    plugin: &InstalledPluginRecord,
+    rel_path: &str,
+) -> Result<PackUiAssetResponse, PackUiAssetError> {
+    let ui_manifest = effective_plugin_ui(plugin).ok_or_else(|| PackUiAssetError {
+        status: 404,
+        message: format!("Plugin '{}' tidak menyediakan antarmuka UI.", plugin.name),
+    })?;
+    let entry_rel = ui_manifest.entry.trim();
+    if entry_rel.is_empty() {
+        return Err(PackUiAssetError {
+            status: 404,
+            message: "Manifest UI plugin tidak memiliki entry HTML.".to_string(),
+        });
+    }
+    if entry_rel.contains('\\') || entry_rel.contains('\0') || entry_rel.contains(':') {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Entry UI plugin mengandung karakter terlarang.".to_string(),
+        });
+    }
+    for comp in Path::new(entry_rel).components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(PackUiAssetError {
+                status: 403,
+                message: "Entry UI plugin tidak boleh keluar dari direktori plugin.".to_string(),
+            });
+        }
+    }
+
+    let canon_plugins_root = fs::canonicalize(plugins_root).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: "Direktori plugins tidak ditemukan.".to_string(),
+    })?;
+    let canon_install = fs::canonicalize(&plugin.install_dir).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("Direktori instalasi plugin '{}' tidak ditemukan.", plugin.id),
+    })?;
+    if !canon_install.starts_with(&canon_plugins_root) || canon_install == canon_plugins_root {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Direktori plugin berada di luar root instalasi.".to_string(),
+        });
+    }
+
+    let entry_candidate = canon_install.join(entry_rel);
+    let canon_entry = fs::canonicalize(&entry_candidate).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("File entry UI plugin '{entry_rel}' tidak ditemukan."),
+    })?;
+    if !canon_entry.starts_with(&canon_install) {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Entry UI plugin berada di luar direktori instalasi.".to_string(),
+        });
+    }
+    if !canon_entry.is_file() {
+        return Err(PackUiAssetError {
+            status: 404,
+            message: "Entry UI plugin bukan file reguler.".to_string(),
+        });
+    }
+
+    let canon_ui_root = canon_entry
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| PackUiAssetError {
+            status: 403,
+            message: "UI root plugin tidak valid.".to_string(),
+        })?;
+    if !canon_ui_root.starts_with(&canon_install) {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "UI root plugin berada di luar direktori instalasi.".to_string(),
+        });
+    }
+
+    let default_entry_file = canon_entry
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| PackUiAssetError {
+            status: 404,
+            message: "Nama file entry UI tidak valid.".to_string(),
+        })?;
+
+    let is_plugin_root = canon_ui_root == canon_install;
+    let target_rel = if rel_path.is_empty() {
+        default_entry_file
+    } else {
+        rel_path
+    };
+
+    if is_plugin_root {
+        let forbidden_root_files = [
+            "plugin.json",
+            "mcp.json",
+            "mcp_config.json",
+            "gemini-extension.json",
+        ];
+        for seg in target_rel.split('/') {
+            if seg.starts_with('.')
+                || forbidden_root_files
+                    .iter()
+                    .any(|f| seg.eq_ignore_ascii_case(f))
+            {
+                return Err(PackUiAssetError {
+                    status: 403,
+                    message: "Akses langsung ke file konfigurasi plugin ditolak.".to_string(),
+                });
+            }
+        }
+    }
+
+    let candidate = canon_ui_root.join(target_rel);
+    if fs::symlink_metadata(&candidate).is_err() {
+        return Err(PackUiAssetError {
+            status: 404,
+            message: format!("Aset UI plugin '{target_rel}' tidak ditemukan."),
+        });
+    }
+    let canon_file = fs::canonicalize(&candidate).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("Aset UI plugin '{target_rel}' tidak dapat diakses."),
+    })?;
+    if !canon_file.starts_with(&canon_ui_root) {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Akses ditolak: path atau symlink keluar dari UI root plugin.".to_string(),
+        });
+    }
+    let meta = fs::metadata(&canon_file).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("Metadata aset UI '{target_rel}' gagal dibaca."),
+    })?;
+    if !meta.is_file() {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Target aset UI bukan file reguler.".to_string(),
+        });
+    }
+    if meta.len() > MAX_PACK_UI_ASSET_BYTES {
+        return Err(PackUiAssetError {
+            status: 413,
+            message: "Ukuran aset UI melebihi batas 10 MB.".to_string(),
+        });
+    }
+
+    let body = fs::read(&canon_file).map_err(|e| PackUiAssetError {
+        status: 500,
+        message: format!("Gagal membaca aset UI plugin: {e}"),
+    })?;
+
+    Ok(PackUiAssetResponse {
+        body,
+        content_type: mime_type_for_pack_asset(&canon_file),
+        csp: PACK_UI_CSP,
+    })
+}
+
+pub async fn resolve_pack_ui_asset(
+    state: &AppState,
+    raw_uri: &str,
+) -> Result<PackUiAssetResponse, PackUiAssetError> {
+    let (plugin_id, rel_path) = parse_pack_ui_uri(raw_uri)?;
+    let plugin = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .cloned()
+            .ok_or_else(|| PackUiAssetError {
+                status: 404,
+                message: format!("Plugin '{plugin_id}' tidak ditemukan."),
+            })?
+    };
+
+    if !plugin.enabled || !plugin.trusted {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Plugin dinonaktifkan atau belum tepercaya.".to_string(),
+        });
+    }
+
+    let plugins_root = state.plugins_dir();
+    tokio::task::spawn_blocking(move || resolve_pack_ui_asset_sync(&plugins_root, &plugin, &rel_path))
+        .await
+        .map_err(|e| PackUiAssetError {
+            status: 500,
+            message: format!("Task resolver aset UI gagal dijalankan: {e}"),
+        })?
+}
+
+pub async fn invoke_pack_tool(
+    state: &AppState,
+    plugin_id: &str,
+    tool_name: &str,
+    args: serde_json::Value,
+    workspace: Option<&str>,
+) -> Result<PackToolCallResult, String> {
+    let clean_plugin_id = validate_plugin_id_segment(plugin_id)?;
+    let plugin = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == clean_plugin_id)
+            .cloned()
+            .ok_or_else(|| format!("Plugin '{clean_plugin_id}' tidak ditemukan."))?
+    };
+    if !plugin.enabled || !plugin.trusted {
+        return Err(format!(
+            "Plugin '{}' sedang nonaktif atau belum tepercaya.",
+            plugin.name
+        ));
+    }
+
+    let trimmed_tool = tool_name.trim();
+    let Some((ns, raw_tool)) = trimmed_tool.split_once("__") else {
+        return Err(format!(
+            "Pack UI tidak diizinkan memanggil built-in tool atau nama tool tidak ber-namespace: '{trimmed_tool}'"
+        ));
+    };
+    if ns.is_empty() || raw_tool.is_empty() {
+        return Err(format!(
+            "Format namespaced tool pack UI tidak valid: '{trimmed_tool}'"
+        ));
+    }
+
+    let configs = state.resolved_downstream_mcps().await;
+    let Some(cfg) = configs
+        .iter()
+        .find(|c| c.enabled && sanitize_namespace(&c.namespace) == ns)
+    else {
+        return Err(format!(
+            "Server MCP untuk namespace '{ns}' tidak ditemukan atau nonaktif."
+        ));
+    };
+
+    if cfg.plugin_id.as_deref() != Some(clean_plugin_id.as_str()) {
+        return Err(format!(
+            "Akses ditolak: tool '{trimmed_tool}' bukan milik plugin '{clean_plugin_id}'."
+        ));
+    }
+
+    if !cfg.is_tool_allowed(raw_tool) {
+        return Err(format!(
+            "Tool '{trimmed_tool}' diblokir oleh filter manifest plugin."
+        ));
+    }
+
+    let normalized_args = if args.is_null() {
+        serde_json::json!({})
+    } else if args.is_object() {
+        args
+    } else {
+        return Err("Argumen tool harus berupa objek JSON.".to_string());
+    };
+
+    let out = state
+        .mcp_hub
+        .call_downstream_tool_for_workspace(
+            state,
+            &format!("PackUI:{clean_plugin_id}"),
+            trimmed_tool,
+            normalized_args,
+            workspace,
+        )
+        .await;
+
+    Ok(PackToolCallResult {
+        content: out.to_mcp_content_json(),
+        text: out.text,
+        is_error: out.is_error,
+    })
 }
 
 #[cfg(test)]
@@ -3943,6 +4424,333 @@ fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));
         assert!(!c_dir.exists());
         assert!(!PathBuf::from(&rec.install_dir).exists());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_pack_ui_protocol_serves_assets_and_blocks_traversal_symlinks_and_disabled() {
+        let base = std::env::temp_dir().join("smart_mcp_pack_ui_protocol_test");
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_dir = base.join("pkg_pack_ui");
+        let ui_dir = pkg_dir.join("ui");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&ui_dir).unwrap();
+
+        let outside_secret = base.join("outside_secret.txt");
+        fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_SANDBOX").unwrap();
+        fs::write(pkg_dir.join("secret.txt"), "PACKAGE_ROOT_SECRET").unwrap();
+        fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{
+              "name": "pack-ui-probe",
+              "version": "0.1.0",
+              "description": "Pack UI protocol security probe",
+              "ui": { "entry": "ui/index.html", "title": "UI Probe", "icon": "book-open", "nav_group": "apps" }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            ui_dir.join("index.html"),
+            "<!doctype html><html><body>Probe</body></html>",
+        )
+        .unwrap();
+        fs::write(ui_dir.join("app.js"), "console.log('pack ui ready');").unwrap();
+        fs::write(ui_dir.join("styles.css"), "body { color: inherit; }").unwrap();
+
+        let state = Arc::new(AppState::new_persistent(
+            base.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        ));
+
+        let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let rec = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+        // Disabled plugin must be blocked with 403
+        let disabled_err = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/", rec.id))
+            .await
+            .expect_err("disabled plugin UI must return 403");
+        assert_eq!(disabled_err.status, 403);
+
+        // Enable plugin and verify valid asset serving across platform URL forms
+        toggle_plugin(&state, &rec.id, true).await.unwrap();
+
+        let index_res = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/", rec.id))
+            .await
+            .unwrap();
+        assert_eq!(index_res.content_type, "text/html; charset=utf-8");
+        assert_eq!(index_res.csp, PACK_UI_CSP);
+        assert!(index_res.csp.contains("connect-src 'none'"));
+        assert_eq!(
+            String::from_utf8(index_res.body).unwrap(),
+            "<!doctype html><html><body>Probe</body></html>"
+        );
+
+        let js_res = resolve_pack_ui_asset(
+            &state,
+            &format!("http://airlock-pack.localhost/{}/app.js?v=1", rec.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(js_res.content_type, "application/javascript; charset=utf-8");
+        assert_eq!(
+            String::from_utf8(js_res.body).unwrap(),
+            "console.log('pack ui ready');"
+        );
+
+        let css_res = resolve_pack_ui_asset(
+            &state,
+            &format!("airlock-pack://localhost/{}/styles.css", rec.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(css_res.content_type, "text/css; charset=utf-8");
+
+        // Block path traversal & backslash escapes
+        for bad_uri in [
+            format!("airlock-pack://{}/../plugin.json", rec.id),
+            format!("airlock-pack://{}/%2e%2e/secret.txt", rec.id),
+            format!("airlock-pack://{}/..\\plugin.json", rec.id),
+            format!("http://airlock-pack.localhost/{}/../../etc/passwd", rec.id),
+            format!("airlock-pack://%2e%2e/secret.txt"),
+            format!("https://evil.example/{}/index.html", rec.id),
+        ] {
+            let err = resolve_pack_ui_asset(&state, &bad_uri)
+                .await
+                .expect_err(&format!("expected 403 for {bad_uri}"));
+            assert_eq!(err.status, 403, "unexpected status for {bad_uri}: {err:?}");
+        }
+
+        // Non-existent file returns 404
+        let missing = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/missing.js", rec.id))
+            .await
+            .expect_err("expected 404 for missing asset");
+        assert_eq!(missing.status, 404);
+
+        // Symlink escape inside installed ui/ dir must return 403 when OS permits symlink creation
+        let installed_escape = PathBuf::from(&rec.install_dir).join("ui").join("escape.txt");
+        #[cfg(unix)]
+        let symlink_res = std::os::unix::fs::symlink(&outside_secret, &installed_escape);
+        #[cfg(windows)]
+        let symlink_res = std::os::windows::fs::symlink_file(&outside_secret, &installed_escape);
+        if symlink_res.is_ok() {
+            let esc_err = resolve_pack_ui_asset(
+                &state,
+                &format!("airlock-pack://{}/escape.txt", rec.id),
+            )
+            .await
+            .expect_err("symlink escaping UI root must be rejected with 403");
+            assert_eq!(esc_err.status, 403);
+        }
+
+        // Verify summary includes ui_entry and ui_nav_group
+        let summaries = build_plugin_summaries(&[rec.clone()], &ProviderSecrets::default(), &[]);
+        assert_eq!(summaries[0].ui_entry.as_deref(), Some("ui/index.html"));
+        assert_eq!(summaries[0].ui_nav_group.as_deref(), Some("apps"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_invoke_pack_tool_enforces_namespace_pinning_and_blocks_builtins_and_cross_plugin() {
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+
+        async fn mock_mcp_handler(Json(payload): Json<Value>) -> Json<Value> {
+            let id = payload.get("id").cloned().unwrap_or_else(|| json!(1));
+            let method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let result = match method {
+                "initialize" => json!({
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": { "name": "mock-alpha", "version": "0.1.0" },
+                    "capabilities": { "tools": {} }
+                }),
+                "tools/list" => json!({
+                    "tools": [
+                        {
+                            "name": "ping",
+                            "description": "Read-only ping",
+                            "inputSchema": { "type": "object", "properties": {} },
+                            "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                        },
+                        {
+                            "name": "mutate",
+                            "description": "Mutating tool",
+                            "inputSchema": { "type": "object", "properties": {} },
+                            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+                        }
+                    ]
+                }),
+                "tools/call" => {
+                    let tool = payload
+                        .get("params")
+                        .and_then(|p| p.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown");
+                    json!({
+                        "content": [{ "type": "text", "text": format!("pong-from-alpha:{tool}") }],
+                        "isError": false
+                    })
+                }
+                _ => json!({}),
+            };
+            Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new().route("/mcp", post(mock_mcp_handler));
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let base = std::env::temp_dir().join("smart_mcp_invoke_pack_tool_test");
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_a = base.join("pkg_alpha");
+        let pkg_b = base.join("pkg_beta");
+        let ws_dir = base.join("workspace");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&pkg_a).unwrap();
+        fs::create_dir_all(&pkg_b).unwrap();
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let mcp_url = format!("http://{addr}/mcp");
+        fs::write(
+            pkg_a.join("plugin.json"),
+            r#"{"name":"AlphaPack","version":"0.1.0","description":"Alpha UI pack"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_a.join("mcp.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "alpha": { "transport": "http", "url": mcp_url }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        fs::write(
+            pkg_b.join("plugin.json"),
+            r#"{"name":"BetaPack","version":"0.1.0","description":"Beta UI pack"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_b.join("mcp.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "beta": { "transport": "http", "url": mcp_url }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state = Arc::new(AppState::new_persistent(
+            ws_dir,
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        ));
+        *state.guardrail_mode.write().await = "autonomous".to_string();
+        state.config.write().await.guardrail_mode = "autonomous".to_string();
+
+        let prev_a = inspect_plugin_source(&state, "local", pkg_a.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let plg_a = confirm_install_plugin(&state, &prev_a.staging_id, true, HashMap::new(), None, None, false)
+            .await
+            .unwrap();
+
+        let prev_b = inspect_plugin_source(&state, "local", pkg_b.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let _plg_b = confirm_install_plugin(&state, &prev_b.staging_id, true, HashMap::new(), None, None, false)
+            .await
+            .unwrap();
+
+        // Manual downstream server (plugin_id == None) must also be inaccessible from a Pack UI
+        {
+            let mut cfg = state.config.write().await;
+            cfg.downstream_mcps.push(DownstreamMcpConfig {
+                id: "manual_srv".to_string(),
+                name: "Manual".to_string(),
+                namespace: "manual_ns".to_string(),
+                transport: "http".to_string(),
+                url: mcp_url.clone(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: HashMap::new(),
+                headers: HashMap::new(),
+                plugin_id: None,
+                pack_id: None,
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                idle_timeout_secs: 60,
+                lazy: false,
+            });
+        }
+
+        // 1. Core built-ins must never be invocable from Pack UI
+        assert!(invoke_pack_tool(&state, &plg_a.id, "run_command", json!({}), None)
+            .await
+            .is_err());
+        assert!(invoke_pack_tool(&state, &plg_a.id, "write_file_jailed", json!({}), None)
+            .await
+            .is_err());
+
+        // 2. Cross-plugin & manual downstream calls must be rejected
+        assert!(invoke_pack_tool(&state, &plg_a.id, "beta__ping", json!({}), None)
+            .await
+            .is_err());
+        assert!(invoke_pack_tool(&state, &plg_a.id, "manual_ns__ping", json!({}), None)
+            .await
+            .is_err());
+
+        // 3. Owning plugin's namespaced tool succeeds
+        let ok_res = invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({"q": "ok"}), None)
+            .await
+            .unwrap();
+        assert!(!ok_res.is_error, "unexpected error: {:?}", ok_res);
+        assert!(ok_res.text.contains("pong-from-alpha:ping"));
+
+        // 4. Guardrail enforcement applies: in read_only, alpha__ping works while alpha__mutate is blocked
+        *state.guardrail_mode.write().await = "read_only".to_string();
+        state.config.write().await.guardrail_mode = "read_only".to_string();
+
+        let ro_ping = invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({}), None)
+            .await
+            .unwrap();
+        assert!(!ro_ping.is_error);
+
+        let ro_mutate = invoke_pack_tool(&state, &plg_a.id, "alpha__mutate", json!({}), None)
+            .await
+            .unwrap();
+        assert!(ro_mutate.is_error, "mutating tool must be blocked in read_only");
+
+        // 5. Disabled plugin cannot invoke its own tools
+        toggle_plugin(&state, &plg_a.id, false).await.unwrap();
+        assert!(invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({}), None)
+            .await
+            .is_err());
+
+        server_task.abort();
         let _ = fs::remove_dir_all(&base);
     }
 }

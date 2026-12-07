@@ -3,6 +3,68 @@ import { setToast } from "./dom";
 export type ColorSchemePreference = "system" | "dark" | "light";
 export type UiDensity = "default" | "compact";
 
+export interface ResolvedAppearancePayload {
+  preference: ColorSchemePreference;
+  colorScheme: "dark" | "light";
+  density: UiDensity;
+  cssVars: Record<string, string>;
+}
+
+const PACK_SYNC_CSS_VARS: readonly string[] = [
+  "--bg-canvas",
+  "--bg-rail",
+  "--bg-surface",
+  "--bg-elevated",
+  "--bg-elevated-hover",
+  "--bg-code",
+  "--bg-glass",
+  "--bg-glass-elevated",
+  "--surface-bento",
+  "--border-subtle",
+  "--border-soft",
+  "--border-default",
+  "--border-strong",
+  "--text-primary",
+  "--text-secondary",
+  "--text-muted",
+  "--accent",
+  "--accent-hover",
+  "--accent-fg",
+  "--accent-2",
+  "--on-accent",
+  "--accent-tint",
+  "--accent-border",
+  "--status-ok",
+  "--status-ok-bg",
+  "--status-ok-border",
+  "--status-warn",
+  "--status-warn-bg",
+  "--status-warn-border",
+  "--status-info",
+  "--status-info-bg",
+  "--status-info-border",
+  "--status-danger",
+  "--status-danger-bg",
+  "--status-danger-border",
+  "--font-display",
+  "--font-ui",
+  "--font-mono",
+  "--space-1",
+  "--space-2",
+  "--space-3",
+  "--space-4",
+  "--space-5",
+  "--space-6",
+  "--space-7",
+  "--space-8",
+  "--radius-sm",
+  "--radius-md",
+  "--radius-lg",
+  "--radius-xl",
+  "--radius-pill",
+  "--focus-ring",
+];
+
 export const COLOR_SCHEME_ORDER: readonly ColorSchemePreference[] = [
   "system",
   "dark",
@@ -31,10 +93,49 @@ const DENSITY_STORAGE_KEY = "airlock_density";
 let currentColorScheme: ColorSchemePreference = "system";
 let currentDensity: UiDensity = "default";
 let listenersMounted = false;
+const appearanceListeners = new Set<(payload: ResolvedAppearancePayload) => void>();
 
 export function resolveSystemColorScheme(): "dark" | "light" {
   if (typeof window.matchMedia !== "function") return "dark";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+export function collectAppearancePayload(): ResolvedAppearancePayload {
+  const colorScheme =
+    currentColorScheme === "system" ? resolveSystemColorScheme() : currentColorScheme;
+  const cssVars: Record<string, string> = {};
+  if (typeof getComputedStyle === "function" && document.documentElement) {
+    const computed = getComputedStyle(document.documentElement);
+    for (const token of PACK_SYNC_CSS_VARS) {
+      const val = computed.getPropertyValue(token).trim();
+      if (val) {
+        cssVars[token] = val;
+      }
+    }
+  }
+  return {
+    preference: currentColorScheme,
+    colorScheme,
+    density: currentDensity,
+    cssVars,
+  };
+}
+
+export function onAppearanceChange(
+  listener: (payload: ResolvedAppearancePayload) => void
+): () => void {
+  appearanceListeners.add(listener);
+  return () => {
+    appearanceListeners.delete(listener);
+  };
+}
+
+function notifyAppearanceListeners(): void {
+  if (appearanceListeners.size === 0) return;
+  const payload = collectAppearancePayload();
+  for (const listener of appearanceListeners) {
+    listener(payload);
+  }
 }
 
 function getOrCreateColorSchemeMeta(): HTMLMetaElement | null {
@@ -77,6 +178,7 @@ function applyAppearanceToDocument(): void {
   }
 
   cleanLegacyThemeAttributes();
+  notifyAppearanceListeners();
 }
 
 export function getColorScheme(): ColorSchemePreference {
@@ -304,6 +406,9 @@ function attachAppearanceListeners(): void {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onSystemChange = (): void => {
       syncAppearanceUI();
+      if (currentColorScheme === "system") {
+        notifyAppearanceListeners();
+      }
     };
     if (typeof mq.addEventListener === "function") {
       mq.addEventListener("change", onSystemChange);

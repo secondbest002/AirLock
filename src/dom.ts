@@ -95,10 +95,29 @@ export function formatDurationCompact(secs: number): string {
   return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
 }
 
+let currentActiveTab = "agent";
+const tabChangeListeners = new Set<(tabName: string) => void>();
+
+export function getActiveTab(): string {
+  return currentActiveTab;
+}
+
+export function onTabChange(listener: (tabName: string) => void): () => void {
+  tabChangeListeners.add(listener);
+  return () => {
+    tabChangeListeners.delete(listener);
+  };
+}
+
 export function syncRailIndicator(): void {
   const activeBtn = document.querySelector<HTMLElement>(".rail-btn.active");
   const indicator = document.getElementById("rail-indicator");
-  if (!activeBtn || !indicator) return;
+  if (!indicator) return;
+  if (!activeBtn || activeBtn.parentElement !== indicator.parentElement) {
+    indicator.style.opacity = "0";
+    return;
+  }
+  indicator.style.opacity = "";
   const y = activeBtn.offsetTop + 8;
   indicator.style.transform = `translateY(${y}px)`;
 }
@@ -116,24 +135,31 @@ export function positionGuardrailGlider(): void {
 }
 
 export function switchTab(tabName: string): void {
+  const isPackTab = tabName.startsWith("pack:");
+  const targetPanelId = isPackTab ? "panel-pack-host" : `panel-${tabName}`;
+  const targetHeadingId = isPackTab ? "heading-pack-host" : `heading-${tabName}`;
   const currentActive = document.querySelector<HTMLElement>(".view-panel.active");
-  if (currentActive?.id === `panel-${tabName}`) {
+  if (currentActiveTab === tabName && currentActive?.id === targetPanelId) {
     return;
   }
 
   const applySwitch = (): void => {
+    currentActiveTab = tabName;
     document.querySelectorAll<HTMLButtonElement>(".rail-btn").forEach((btn) => {
       const active = btn.dataset.tab === tabName;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
     document.querySelectorAll<HTMLElement>(".view-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `panel-${tabName}`);
+      panel.classList.toggle("active", panel.id === targetPanelId);
     });
     syncRailIndicator();
+    for (const listener of tabChangeListeners) {
+      listener(tabName);
+    }
   };
 
-  const targetHeading = document.getElementById(`heading-${tabName}`);
+  const targetHeading = document.getElementById(targetHeadingId);
   const doc = document as Document & {
     startViewTransition?: (cb: () => void) => {
       ready?: Promise<void>;

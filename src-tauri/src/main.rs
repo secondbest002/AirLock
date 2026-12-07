@@ -17,6 +17,38 @@ fn default_workspace_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+async fn build_pack_ui_http_response(
+    state: &AppState,
+    raw_uri: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    match plugins::resolve_pack_ui_asset(state, raw_uri).await {
+        Ok(asset) => tauri::http::Response::builder()
+            .status(tauri::http::StatusCode::OK)
+            .header(tauri::http::header::CONTENT_TYPE, asset.content_type)
+            .header("Content-Security-Policy", asset.csp)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Referrer-Policy", "no-referrer")
+            .header(
+                "Permissions-Policy",
+                "camera=(), geolocation=(), microphone=()",
+            )
+            .header("Access-Control-Allow-Origin", "*")
+            .body(asset.body)
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        Err(err) => {
+            let status = tauri::http::StatusCode::from_u16(err.status)
+                .unwrap_or(tauri::http::StatusCode::FORBIDDEN);
+            tauri::http::Response::builder()
+                .status(status)
+                .header(tauri::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header("Content-Security-Policy", "default-src 'none'")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(err.message.into_bytes())
+                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+        }
+    }
+}
+
 fn main() {
     process_util::suppress_windows_error_dialogs();
     if std::env::args().any(|a| a == "--stdio") {
@@ -56,6 +88,14 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(app_state)
+        .register_asynchronous_uri_scheme_protocol("airlock-pack", |ctx, request, responder| {
+            let state = ctx.app_handle().state::<Arc<AppState>>().inner().clone();
+            let raw_uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                let response = build_pack_ui_http_response(&state, &raw_uri).await;
+                responder.respond(response);
+            });
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<Arc<AppState>>();
@@ -305,6 +345,7 @@ fn main() {
             commands::plugins::get_plugin_disk_usage,
             commands::plugins::purge_plugin_runtime,
             commands::plugins::uninstall_plugin,
+            commands::plugins::invoke_pack_tool,
             commands::plugins::scan_plugin_or_skills,
             commands::plugins::run_plugin_doctor,
             commands::plugins::update_plugin_preview,

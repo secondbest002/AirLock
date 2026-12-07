@@ -288,6 +288,15 @@
               </button>
             </nav>
 
+            <!-- Dynamic Installed Pack Apps -->
+            <div id="rail-apps-section" class="rail-apps" hidden>
+              <div class="rail-section-hdr-row telemetry-full">
+                <span class="rail-section-hdr">Apps</span>
+                <span id="rail-apps-count" class="rail-pill">0</span>
+              </div>
+              <div id="rail-apps-list" class="rail-apps-list" role="tablist" aria-label="Installed pack apps"></div>
+            </div>
+
             <!-- Integrated Recent Sessions List -->
             <div id="rail-sessions-section" class="rail-sessions telemetry-full">
               <div class="rail-section-hdr-row">
@@ -1510,6 +1519,27 @@
                   <pre id="auto-detail-output" class="mono-pre insp-pre">-</pre>
                 </div>
               </div>
+            </div>
+          </section>
+
+          <!-- VIEW 7: SANDBOXED PACK MICRO-UI HOST -->
+          <section id="panel-pack-host" role="tabpanel" aria-labelledby="heading-pack-host" class="view-panel pack-host-panel">
+            <div class="view-header pack-host-header">
+              <div class="pack-host-title-block">
+                <div class="title-pill-row">
+                  <h1 id="heading-pack-host" class="view-title" tabindex="-1">Pack App</h1>
+                  <span id="pack-host-badge" class="badge badge-muted">Sandboxed</span>
+                </div>
+                <p id="pack-host-subtitle" class="view-subtitle">Isolated micro-UI connected via namespace-pinned AirLock bridge.</p>
+              </div>
+              <div class="btn-row pack-host-actions">
+                <button id="btn-pack-copy-webmcp" type="button" class="btn btn-secondary btn-xs" hidden>Copy WebMCP URL</button>
+                <button id="btn-pack-reload" type="button" class="btn btn-secondary btn-xs">Reload</button>
+                <button id="btn-pack-settings" type="button" class="btn btn-secondary btn-xs">Plugin Settings</button>
+              </div>
+            </div>
+            <div id="pack-host-stage" class="pack-host-stage">
+              <div id="pack-host-empty" class="chat-empty">Select an enabled pack app from the Apps sidebar to open its sandboxed dashboard.</div>
             </div>
           </section>
         </main>

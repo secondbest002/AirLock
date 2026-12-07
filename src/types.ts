@@ -363,6 +363,14 @@ export interface PluginSummary {
   has_ui?: boolean;
   ui_title?: string | null;
   ui_icon?: string | null;
+  ui_entry?: string | null;
+  ui_nav_group?: string | null;
+}
+
+export interface PackToolCallResult {
+  text: string;
+  is_error: boolean;
+  content: unknown[];
 }
 
 export interface PluginManifest {

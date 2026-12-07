@@ -93,6 +93,7 @@ import {
   openInstallPluginModal,
   renderPluginsView,
 } from "./views/plugins";
+import { initPackHost, openPackApp, renderPackHostView } from "./views/pack-host";
 import { initWorkspaceView, renderWorkspaceView } from "./views/workspace";
 
 let currentSnapshot: DashboardSnapshot | null = null;
@@ -167,6 +168,7 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   renderAgentView(snap);
   renderBridgeView(snap, renderSnapshot);
   renderPluginsView(snap, renderSnapshot);
+  renderPackHostView(snap);
   renderAuditList(snap.audit_logs, getSnap);
   renderAutomationsView(snap);
 
@@ -521,6 +523,18 @@ function buildPaletteActions(): CommandPaletteAction[] {
     }
   }
 
+  for (const plg of snap?.plugins ?? []) {
+    if (plg.enabled && plg.trusted !== false && plg.has_ui) {
+      const appTitle = plg.ui_title ?? plg.pack_display_name ?? plg.name;
+      actions.push({
+        id: `open-pack-app-${plg.id}`,
+        label: `Open App: ${appTitle}`,
+        hint: plg.pack_id ? `Pack: ${plg.pack_id}` : "Pack App",
+        run: () => openPackApp(plg.id),
+      });
+    }
+  }
+
   for (const ws of snap?.pinned_workspaces ?? []) {
     actions.push({
       id: `switch-pin-${ws}`,
@@ -698,6 +712,7 @@ async function init(): Promise<void> {
   initWorkspaceView(getSnap, renderSnapshot);
   initBridgeView(getSnap, renderSnapshot, refreshDashboard);
   initPluginsView(getSnap, renderSnapshot);
+  initPackHost(getSnap);
   initAuditView(getSnap, refreshDashboard);
   initAutomationsView(getSnap, renderSnapshot);
   initArtifactsView({
