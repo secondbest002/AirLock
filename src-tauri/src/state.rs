@@ -400,6 +400,7 @@ pub struct AppState {
     pub model_catalog_cache: RwLock<Option<ModelCatalogCacheEntry>>,
     pub skills_cache: RwLock<Vec<crate::skills::SkillEntry>>,
     pub plugin_staging: RwLock<HashMap<String, crate::plugins::PluginStagingEntry>>,
+    pub plugin_disk_usage_cache: RwLock<HashMap<String, crate::plugins::PluginDiskUsage>>,
     pub jobs: JobManager,
     pub mcp_tasks: crate::mcp_tasks::McpTaskManager,
     pub mcp_hub: McpHubManager,
@@ -791,6 +792,7 @@ impl AppState {
             model_catalog_cache: RwLock::new(None),
             skills_cache: RwLock::new(Vec::new()),
             plugin_staging: RwLock::new(HashMap::new()),
+            plugin_disk_usage_cache: RwLock::new(HashMap::new()),
             jobs: JobManager::default(),
             mcp_tasks: crate::mcp_tasks::McpTaskManager::default(),
             mcp_hub: McpHubManager::default(),
@@ -923,6 +925,30 @@ impl AppState {
             .join("plugins")
     }
 
+    pub fn plugin_runtimes_root(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("airlock_ephemeral_plugins"))
+            .join("plugin-runtimes")
+    }
+
+    pub fn plugin_caches_root(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("airlock_ephemeral_plugins"))
+            .join("plugin-caches")
+    }
+
+    pub fn plugin_runtime_dir(&self, plugin_id: &str) -> Result<PathBuf, String> {
+        let seg = crate::plugins::validate_plugin_id_segment(plugin_id)?;
+        Ok(self.plugin_runtimes_root().join(seg))
+    }
+
+    pub fn plugin_cache_dir(&self, plugin_id: &str) -> Result<PathBuf, String> {
+        let seg = crate::plugins::validate_plugin_id_segment(plugin_id)?;
+        Ok(self.plugin_caches_root().join(seg))
+    }
+
     pub fn global_skills_dir(&self) -> Option<PathBuf> {
         self.data_dir.as_ref().map(|d| d.join("skills"))
     }
@@ -1049,10 +1075,14 @@ impl AppState {
             }
         }
         for plugin in &plugins {
-            let plg_mcps = crate::plugins::materialize_plugin_mcp_configs(
+            let rt_dir = self.plugin_runtime_dir(&plugin.id).ok();
+            let cache_dir = self.plugin_cache_dir(&plugin.id).ok();
+            let plg_mcps = crate::plugins::materialize_plugin_mcp_configs_with_runtime(
                 plugin,
                 secs.plugin_secrets.get(&plugin.id),
                 &mut used_namespaces,
+                rt_dir.as_deref(),
+                cache_dir.as_deref(),
             );
             list.extend(plg_mcps);
         }
@@ -1471,11 +1501,19 @@ impl AppState {
         let skills_entries = self.refresh_skills().await;
         let skills: Vec<crate::skills::SkillSummary> =
             skills_entries.iter().map(|s| s.summary.clone()).collect();
+        let disk_cache = self.plugin_disk_usage_cache.read().await.clone();
+        let runtimes_root = self.plugin_runtimes_root();
         let (plugins, external_skill_dirs, require_workspace_skill_trust) = {
             let cfg = self.config.read().await;
             let secs = self.provider_secrets.read().await;
             (
-                crate::plugins::build_plugin_summaries(&cfg.installed_plugins, &secs, &skills_entries),
+                crate::plugins::build_plugin_summaries_with_runtime(
+                    &cfg.installed_plugins,
+                    &secs,
+                    &skills_entries,
+                    &disk_cache,
+                    &runtimes_root,
+                ),
                 cfg.external_skill_dirs.clone(),
                 cfg.require_workspace_skill_trust,
             )

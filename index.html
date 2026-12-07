@@ -1239,7 +1239,7 @@
                         <tr>
                           <th scope="col">Plugin</th>
                           <th scope="col">Source</th>
-                          <th scope="col">Assets</th>
+                          <th scope="col">Assets / Runtime</th>
                           <th scope="col">Secrets</th>
                           <th scope="col">Status</th>
                           <th scope="col">Action</th>
@@ -1922,6 +1922,25 @@
         <div class="modal-footer">
           <button id="btn-cancel-plugin-secrets" type="button" class="btn btn-secondary">Cancel</button>
           <button id="btn-save-plugin-secrets" type="submit" class="btn btn-primary">Save Secrets</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Plugin Runtime & Extras Modal (closedby="none") -->
+    <dialog id="plugin-extras-dialog" closedby="none" class="modal-dialog" aria-labelledby="plugin-extras-title">
+      <form id="plugin-extras-form">
+        <div class="modal-header">
+          <h2 id="plugin-extras-title" class="card-heading">Plugin Runtime &amp; Extras</h2>
+          <p id="plugin-extras-meta" class="card-desc">-</p>
+        </div>
+        <div class="modal-body">
+          <div id="plugin-extras-disk-summary" class="plugin-disk-summary" role="status" aria-live="polite"></div>
+          <div id="plugin-extras-list" class="plugin-extras-list"></div>
+          <p id="plugin-extras-est" class="card-desc"></p>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-cancel-plugin-extras" type="button" class="btn btn-secondary" autofocus>Cancel</button>
+          <button id="btn-apply-plugin-extras" type="submit" class="btn btn-primary">Sync Runtime</button>
         </div>
       </form>
     </dialog>

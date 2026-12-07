@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
@@ -103,6 +103,61 @@ pub struct PluginPackManifest {
     pub builtin_allowlist: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginRuntimeExtra {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub est_mb: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginRuntimeManifest {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub project_dir: String,
+    #[serde(default)]
+    pub python: Option<String>,
+    #[serde(default)]
+    pub cache_env_vars: Vec<String>,
+    #[serde(default)]
+    pub extras: Vec<PluginRuntimeExtra>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginUiManifest {
+    #[serde(default)]
+    pub entry: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub nav_group: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginDiskUsage {
+    #[serde(default)]
+    pub runtime_bytes: u64,
+    #[serde(default)]
+    pub cache_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginRuntimeSyncResult {
+    pub plugin_id: String,
+    pub job: crate::jobs::JobSummary,
+    pub extras: Vec<String>,
+    pub venv_path: String,
+    pub cache_dir: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
     #[serde(default)]
@@ -119,6 +174,10 @@ pub struct PluginManifest {
     pub tags: Vec<String>,
     #[serde(default)]
     pub pack: Option<PluginPackManifest>,
+    #[serde(default)]
+    pub runtime: Option<PluginRuntimeManifest>,
+    #[serde(default)]
+    pub ui: Option<PluginUiManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +245,14 @@ pub struct InstalledPluginRecord {
     pub pack_display_name: Option<String>,
     #[serde(default)]
     pub pack_builtin_allowlist: Vec<String>,
+    #[serde(default)]
+    pub runtime: Option<PluginRuntimeManifest>,
+    #[serde(default)]
+    pub ui: Option<PluginUiManifest>,
+    #[serde(default)]
+    pub enabled_extras: Vec<String>,
+    #[serde(default)]
+    pub runtime_status: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,6 +275,18 @@ pub struct PluginSummary {
     pub source_kind: String,
     pub last_scan_severity: Option<ScanSeverity>,
     pub owned_files_count: usize,
+    pub pack_id: Option<String>,
+    pub pack_display_name: Option<String>,
+    pub runtime_kind: Option<String>,
+    pub runtime_status: String,
+    pub runtime_extras: Vec<PluginRuntimeExtra>,
+    pub enabled_extras: Vec<String>,
+    pub runtime_bytes: u64,
+    pub cache_bytes: u64,
+    pub total_disk_bytes: u64,
+    pub has_ui: bool,
+    pub ui_title: Option<String>,
+    pub ui_icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -484,6 +563,8 @@ fn load_or_synthesize_manifest(dir: &Path) -> Result<(PluginManifest, Vec<String
             homepage: None,
             tags: Vec::new(),
             pack: None,
+            runtime: None,
+            ui: None,
         },
         vec!["plugin.json tidak ditemukan — metadata nama/versi dibuat otomatis dari nama folder.".to_string()],
     ))
@@ -788,10 +869,82 @@ pub async fn resolve_pack_policy(state: &AppState, tool_pack: Option<&str>) -> P
     }
 }
 
+pub fn validate_plugin_id_segment(plugin_id: &str) -> Result<String, String> {
+    let trimmed = plugin_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "ID plugin tidak valid untuk direktori terisolasi: '{plugin_id}'"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn effective_plugin_runtime(plugin: &InstalledPluginRecord) -> Option<PluginRuntimeManifest> {
+    if let Some(ref rt) = plugin.runtime {
+        if !rt.kind.trim().is_empty() {
+            return Some(rt.clone());
+        }
+    }
+    let dir_trim = plugin.install_dir.trim();
+    if dir_trim.is_empty() {
+        return None;
+    }
+    let Ok((manifest, _)) = load_or_synthesize_manifest(Path::new(dir_trim)) else {
+        return None;
+    };
+    manifest
+        .runtime
+        .filter(|rt| !rt.kind.trim().is_empty())
+}
+
+pub fn effective_plugin_ui(plugin: &InstalledPluginRecord) -> Option<PluginUiManifest> {
+    if let Some(ref ui) = plugin.ui {
+        if !ui.entry.trim().is_empty() {
+            return Some(ui.clone());
+        }
+    }
+    let dir_trim = plugin.install_dir.trim();
+    if dir_trim.is_empty() {
+        return None;
+    }
+    let Ok((manifest, _)) = load_or_synthesize_manifest(Path::new(dir_trim)) else {
+        return None;
+    };
+    manifest
+        .ui
+        .filter(|ui| !ui.entry.trim().is_empty())
+}
+
+fn is_valid_env_var_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub fn materialize_plugin_mcp_configs(
     plugin: &InstalledPluginRecord,
     secret_map: Option<&HashMap<String, String>>,
     used_namespaces: &mut HashSet<String>,
+) -> Vec<DownstreamMcpConfig> {
+    materialize_plugin_mcp_configs_with_runtime(plugin, secret_map, used_namespaces, None, None)
+}
+
+pub fn materialize_plugin_mcp_configs_with_runtime(
+    plugin: &InstalledPluginRecord,
+    secret_map: Option<&HashMap<String, String>>,
+    used_namespaces: &mut HashSet<String>,
+    runtime_dir: Option<&Path>,
+    cache_dir: Option<&Path>,
 ) -> Vec<DownstreamMcpConfig> {
     if !plugin.enabled || !plugin.trusted {
         return Vec::new();
@@ -808,6 +961,7 @@ pub fn materialize_plugin_mcp_configs(
     let multi_server = sorted_servers.len() > 1;
     let plugin_slug = sanitize_plugin_slug(&plugin.name);
     let effective_pack_id = effective_plugin_pack(plugin).map(|p| p.id);
+    let effective_rt = effective_plugin_runtime(plugin);
     let mut out = Vec::with_capacity(sorted_servers.len());
 
     for (server_key, def) in sorted_servers {
@@ -853,9 +1007,52 @@ pub fn materialize_plugin_mcp_configs(
         };
         let namespace = allocate_unique_namespace(&preferred_ns, used_namespaces);
 
-        let mut env = HashMap::with_capacity(def.env.len());
+        let mut env = HashMap::with_capacity(def.env.len() + 6);
         for (k, v) in def.env {
             env.insert(k, interpolate_plugin_vars(&v, &dir, secrets));
+        }
+
+        let mut args: Vec<String> = def
+            .args
+            .into_iter()
+            .map(|a| interpolate_plugin_vars(&a, &dir, secrets))
+            .collect();
+
+        if let Some(ref rt) = effective_rt {
+            if rt.kind.trim().eq_ignore_ascii_case("uv") {
+                if let Some(rt_dir) = runtime_dir {
+                    env.insert(
+                        "UV_PROJECT_ENVIRONMENT".to_string(),
+                        clean_path_string(&rt_dir.join(".venv")),
+                    );
+                }
+                let cmd_base = Path::new(&command_str)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&command_str)
+                    .to_ascii_lowercase();
+                if (cmd_base == "uv" || cmd_base == "uv.exe")
+                    && args.first().map(|s| s.as_str()) == Some("run")
+                    && !args.iter().any(|a| a == "--no-sync")
+                {
+                    args.insert(1, "--no-sync".to_string());
+                }
+            }
+            if let Some(c_dir) = cache_dir {
+                let cache_str = clean_path_string(c_dir);
+                let mut injected_cache_var = false;
+                for raw_var in &rt.cache_env_vars {
+                    let var_name = raw_var.trim();
+                    if is_valid_env_var_name(var_name) {
+                        env.insert(var_name.to_string(), cache_str.clone());
+                        injected_cache_var = true;
+                    }
+                }
+                if injected_cache_var {
+                    env.entry("HF_HUB_DISABLE_SYMLINKS_WARNING".to_string())
+                        .or_insert_with(|| "1".to_string());
+                }
+            }
         }
 
         let mut headers = HashMap::new();
@@ -874,12 +1071,6 @@ pub fn materialize_plugin_mcp_configs(
             }
             headers.insert(k, interp);
         }
-
-        let args = def
-            .args
-            .into_iter()
-            .map(|a| interpolate_plugin_vars(&a, &dir, secrets))
-            .collect();
 
         out.push(DownstreamMcpConfig {
             id: format!("{}::{}", plugin.id, server_key),
@@ -1445,6 +1636,12 @@ pub async fn confirm_install_plugin(
         None => (None, None, Vec::new()),
     };
 
+    let runtime_status = if staged.manifest.runtime.is_some() {
+        "not_provisioned".to_string()
+    } else {
+        String::new()
+    };
+
     let record = InstalledPluginRecord {
         id: plugin_id.clone(),
         name: staged.manifest.name,
@@ -1469,6 +1666,10 @@ pub async fn confirm_install_plugin(
         pack_id,
         pack_display_name,
         pack_builtin_allowlist,
+        runtime: staged.manifest.runtime,
+        ui: staged.manifest.ui,
+        enabled_extras: Vec::new(),
+        runtime_status,
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&record) {
@@ -1649,7 +1850,367 @@ fn is_safe_relative_owned_path(rel: &str) -> bool {
     true
 }
 
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        total = total.saturating_add(dir_size_bytes(&entry.path()));
+    }
+    total
+}
+
+fn remove_dir_jailed(root: &Path, target: &Path) -> Result<(), String> {
+    if target == root || !target.starts_with(root) {
+        return Err("Target direktori berada di luar root terisolasi plugin.".to_string());
+    }
+    if !target.exists() {
+        return Ok(());
+    }
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_target = fs::canonicalize(target)
+        .map_err(|e| format!("Gagal memverifikasi direktori terisolasi: {e}"))?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        return Err("Symlink atau path escape pada direktori plugin ditolak.".to_string());
+    }
+    if let Err(first_err) = fs::remove_dir_all(&canon_target) {
+        std::thread::sleep(Duration::from_millis(150));
+        fs::remove_dir_all(&canon_target).map_err(|e| {
+            format!(
+                "Gagal menghapus direktori terisolasi '{}': {e} (sebelumnya: {first_err})",
+                clean_path_string(&canon_target)
+            )
+        })?;
+    }
+    Ok(())
+}
+
+pub async fn get_plugin_disk_usage(
+    state: &AppState,
+    plugin_id: &str,
+) -> Result<PluginDiskUsage, String> {
+    let rt_dir = state.plugin_runtime_dir(plugin_id)?;
+    let cache_dir = state.plugin_cache_dir(plugin_id)?;
+
+    let usage = tokio::task::spawn_blocking(move || {
+        let runtime_bytes = dir_size_bytes(&rt_dir);
+        let cache_bytes = dir_size_bytes(&cache_dir);
+        PluginDiskUsage {
+            runtime_bytes,
+            cache_bytes,
+            total_bytes: runtime_bytes.saturating_add(cache_bytes),
+        }
+    })
+    .await
+    .map_err(|e| format!("Gagal menghitung penggunaan disk plugin: {e}"))?;
+
+    state
+        .plugin_disk_usage_cache
+        .write()
+        .await
+        .insert(plugin_id.to_string(), usage.clone());
+    Ok(usage)
+}
+
+fn is_valid_extra_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(crate) struct UvSyncSpec {
+    pub project_dir: PathBuf,
+    pub venv_path: PathBuf,
+    pub cache_dir: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub validated_extras: Vec<String>,
+    pub plugin_name: String,
+}
+
+pub(crate) async fn build_uv_sync_spec(
+    state: &AppState,
+    plugin_id: &str,
+    extras: Vec<String>,
+) -> Result<UvSyncSpec, String> {
+    let rec = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .cloned()
+            .ok_or_else(|| format!("Plugin '{plugin_id}' tidak ditemukan."))?
+    };
+
+    let rt = effective_plugin_runtime(&rec).ok_or_else(|| {
+        format!(
+            "Plugin '{}' tidak mendeklarasikan runtime terisolasi di plugin.json.",
+            rec.name
+        )
+    })?;
+    if !rt.kind.trim().eq_ignore_ascii_case("uv") {
+        return Err(format!(
+            "Jenis runtime '{}' belum didukung (saat ini mendukung 'uv').",
+            rt.kind
+        ));
+    }
+
+    let mut validated_extras = Vec::new();
+    let mut seen_extras = HashSet::new();
+    for raw in extras {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !is_valid_extra_id(trimmed) {
+            return Err(format!("Nama extra runtime tidak valid: '{trimmed}'"));
+        }
+        if !rt.extras.is_empty() && !rt.extras.iter().any(|e| e.id == trimmed) {
+            return Err(format!(
+                "Extra runtime '{trimmed}' tidak terdaftar di plugin '{}'.",
+                rec.name
+            ));
+        }
+        if seen_extras.insert(trimmed.to_string()) {
+            validated_extras.push(trimmed.to_string());
+        }
+    }
+
+    let install_dir = PathBuf::from(&rec.install_dir);
+    let proj_rel = rt.project_dir.trim();
+    let project_dir = if proj_rel.is_empty() || proj_rel == "." {
+        fs::canonicalize(&install_dir).unwrap_or_else(|_| install_dir.clone())
+    } else {
+        resolve_jailed_path(&install_dir, proj_rel)?
+    };
+    if !project_dir.is_dir() {
+        return Err(format!(
+            "Direktori proyek plugin tidak ditemukan: {}",
+            clean_path_string(&project_dir)
+        ));
+    }
+
+    let rt_dir = state.plugin_runtime_dir(plugin_id)?;
+    let venv_path = rt_dir.join(".venv");
+    let cache_dir = state.plugin_cache_dir(plugin_id)?;
+
+    let mut args = vec![
+        "sync".to_string(),
+        "--project".to_string(),
+        clean_path_string(&project_dir),
+    ];
+    if let Some(py) = rt.python.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if py.len() > 32
+            || !py
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        {
+            return Err(format!("Versi Python tidak valid pada manifest: '{py}'"));
+        }
+        args.push("--python".to_string());
+        args.push(py.to_string());
+    }
+    for extra in &validated_extras {
+        args.push("--extra".to_string());
+        args.push(extra.clone());
+    }
+
+    let venv_str = clean_path_string(&venv_path);
+    let cache_str = clean_path_string(&cache_dir);
+    let mut env = vec![
+        ("UV_PROJECT_ENVIRONMENT".to_string(), venv_str),
+        ("HF_HUB_DISABLE_SYMLINKS_WARNING".to_string(), "1".to_string()),
+        ("NO_COLOR".to_string(), "1".to_string()),
+    ];
+    for raw_var in &rt.cache_env_vars {
+        let var_name = raw_var.trim();
+        if is_valid_env_var_name(var_name) {
+            env.push((var_name.to_string(), cache_str.clone()));
+        }
+    }
+
+    Ok(UvSyncSpec {
+        project_dir,
+        venv_path,
+        cache_dir,
+        args,
+        env,
+        validated_extras,
+        plugin_name: rec.name,
+    })
+}
+
+pub async fn sync_plugin_runtime(
+    state: Arc<AppState>,
+    plugin_id: &str,
+    extras: Vec<String>,
+) -> Result<PluginRuntimeSyncResult, String> {
+    sync_plugin_runtime_with_program(state, plugin_id, extras, "uv", None).await
+}
+
+pub(crate) async fn sync_plugin_runtime_with_program(
+    state: Arc<AppState>,
+    plugin_id: &str,
+    extras: Vec<String>,
+    program: &str,
+    override_args: Option<Vec<String>>,
+) -> Result<PluginRuntimeSyncResult, String> {
+    let spec = build_uv_sync_spec(&state, plugin_id, extras).await?;
+
+    if let Some(parent) = spec.venv_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat direktori runtime plugin: {e}"))?;
+    }
+    fs::create_dir_all(&spec.cache_dir)
+        .map_err(|e| format!("Gagal membuat direktori cache plugin: {e}"))?;
+
+    let mut cmd = Command::new(program);
+    let effective_args = override_args.unwrap_or_else(|| spec.args.clone());
+    let display_cmd = if effective_args.is_empty() {
+        program.to_string()
+    } else {
+        format!("{program} {}", effective_args.join(" "))
+    };
+    cmd.args(&effective_args)
+        .current_dir(clean_path_string(&spec.project_dir));
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+
+    let (job, mut done_rx) = crate::jobs::start_direct_command_job(
+        &state,
+        cmd,
+        display_cmd,
+        Some(format!("Sync runtime: {}", spec.plugin_name)),
+        1800,
+        Some("PluginRuntime".to_string()),
+    )
+    .await?;
+
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(rec) = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == plugin_id)
+        {
+            rec.runtime_status = "syncing".to_string();
+            rec.enabled_extras = spec.validated_extras.clone();
+        }
+    }
+    state.save_config_state().await;
+    state.emit_dashboard().await;
+
+    let state_bg = Arc::clone(&state);
+    let plugin_id_bg = plugin_id.to_string();
+    let job_id_bg = job.job_id.clone();
+    tokio::spawn(async move {
+        while !*done_rx.borrow() {
+            if done_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        let final_status = crate::jobs::get_job_status(&state_bg, &job_id_bg).await;
+        let next_runtime_status = if final_status == Some(crate::jobs::JobStatus::Completed) {
+            "ready"
+        } else {
+            "error"
+        };
+        {
+            let mut cfg = state_bg.config.write().await;
+            if let Some(rec) = cfg
+                .installed_plugins
+                .iter_mut()
+                .find(|p| p.id == plugin_id_bg)
+            {
+                rec.runtime_status = next_runtime_status.to_string();
+            }
+        }
+        state_bg.save_config_state().await;
+        let _ = get_plugin_disk_usage(&state_bg, &plugin_id_bg).await;
+        state_bg.emit_dashboard().await;
+    });
+
+    Ok(PluginRuntimeSyncResult {
+        plugin_id: plugin_id.to_string(),
+        job,
+        extras: spec.validated_extras,
+        venv_path: clean_path_string(&spec.venv_path),
+        cache_dir: clean_path_string(&spec.cache_dir),
+    })
+}
+
+pub async fn purge_plugin_runtime(
+    state: &AppState,
+    plugin_id: &str,
+    include_caches: bool,
+) -> Result<PluginDiskUsage, String> {
+    let server_ids = {
+        let cfg = state.config.read().await;
+        let Some(rec) = cfg.installed_plugins.iter().find(|p| p.id == plugin_id) else {
+            return Err(format!("Plugin '{plugin_id}' tidak ditemukan."));
+        };
+        rec.mcp_server_ids.clone()
+    };
+
+    for sid in &server_ids {
+        state.mcp_hub.remove_server(sid).await;
+    }
+
+    let rt_root = state.plugin_runtimes_root();
+    let rt_dir = state.plugin_runtime_dir(plugin_id)?;
+    let cache_root = state.plugin_caches_root();
+    let cache_dir = state.plugin_cache_dir(plugin_id)?;
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        remove_dir_jailed(&rt_root, &rt_dir)?;
+        if include_caches {
+            remove_dir_jailed(&cache_root, &cache_dir)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Task purge runtime gagal dijalankan: {e}"))??;
+
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(rec) = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == plugin_id)
+        {
+            rec.runtime_status = "not_provisioned".to_string();
+            rec.enabled_extras.clear();
+        }
+    }
+    state.save_config_state().await;
+    get_plugin_disk_usage(state, plugin_id).await
+}
+
 pub async fn uninstall_plugin(state: &AppState, plugin_id: &str) -> Result<(), String> {
+    uninstall_plugin_with_options(state, plugin_id, true).await
+}
+
+pub async fn uninstall_plugin_with_options(
+    state: &AppState,
+    plugin_id: &str,
+    purge_runtime: bool,
+) -> Result<(), String> {
     let removed = {
         let mut cfg = state.config.write().await;
         let Some(idx) = cfg.installed_plugins.iter().position(|p| p.id == plugin_id) else {
@@ -1696,6 +2257,22 @@ pub async fn uninstall_plugin(state: &AppState, plugin_id: &str) -> Result<(), S
             }
         }
     }
+
+    if purge_runtime {
+        let rt_root = state.plugin_runtimes_root();
+        let cache_root = state.plugin_caches_root();
+        if let (Ok(rt_dir), Ok(cache_dir)) = (
+            state.plugin_runtime_dir(plugin_id),
+            state.plugin_cache_dir(plugin_id),
+        ) {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = remove_dir_jailed(&rt_root, &rt_dir);
+                let _ = remove_dir_jailed(&cache_root, &cache_dir);
+            })
+            .await;
+        }
+    }
+    state.plugin_disk_usage_cache.write().await.remove(plugin_id);
 
     state.save_config_state().await;
     let _ = state.refresh_skills().await;
@@ -2262,6 +2839,22 @@ pub fn build_plugin_summaries(
     secrets: &ProviderSecrets,
     skills: &[SkillEntry],
 ) -> Vec<PluginSummary> {
+    build_plugin_summaries_with_runtime(
+        plugins,
+        secrets,
+        skills,
+        &HashMap::new(),
+        Path::new(""),
+    )
+}
+
+pub fn build_plugin_summaries_with_runtime(
+    plugins: &[InstalledPluginRecord],
+    secrets: &ProviderSecrets,
+    skills: &[SkillEntry],
+    disk_cache: &HashMap<String, PluginDiskUsage>,
+    runtimes_root: &Path,
+) -> Vec<PluginSummary> {
     plugins
         .iter()
         .map(|p| {
@@ -2286,6 +2879,28 @@ pub fn build_plugin_summaries(
                         && s.summary.plugin_id.as_deref() == Some(p.id.as_str())
                 })
                 .count();
+            let effective_pack = effective_plugin_pack(p);
+            let effective_rt = effective_plugin_runtime(p);
+            let effective_ui = effective_plugin_ui(p);
+            let runtime_status = if p.runtime_status == "syncing" || p.runtime_status == "error" {
+                p.runtime_status.clone()
+            } else if effective_rt.is_some() {
+                let venv_exists = !runtimes_root.as_os_str().is_empty()
+                    && validate_plugin_id_segment(&p.id)
+                        .map(|seg| runtimes_root.join(seg).join(".venv").is_dir())
+                        .unwrap_or(false);
+                if venv_exists {
+                    "ready".to_string()
+                } else if !p.runtime_status.trim().is_empty() {
+                    p.runtime_status.clone()
+                } else {
+                    "not_provisioned".to_string()
+                }
+            } else {
+                String::new()
+            };
+            let usage = disk_cache.get(&p.id);
+
             PluginSummary {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -2305,6 +2920,22 @@ pub fn build_plugin_summaries(
                 source_kind: p.source_kind.clone(),
                 last_scan_severity: p.last_scan_severity,
                 owned_files_count: p.owned_files.len(),
+                pack_id: effective_pack.as_ref().map(|pk| pk.id.clone()),
+                pack_display_name: effective_pack.and_then(|pk| pk.display_name),
+                runtime_kind: effective_rt.as_ref().map(|rt| rt.kind.clone()),
+                runtime_status,
+                runtime_extras: effective_rt
+                    .map(|rt| rt.extras)
+                    .unwrap_or_default(),
+                enabled_extras: p.enabled_extras.clone(),
+                runtime_bytes: usage.map(|u| u.runtime_bytes).unwrap_or(0),
+                cache_bytes: usage.map(|u| u.cache_bytes).unwrap_or(0),
+                total_disk_bytes: usage.map(|u| u.total_bytes).unwrap_or(0),
+                has_ui: effective_ui
+                    .as_ref()
+                    .is_some_and(|u| !u.entry.trim().is_empty()),
+                ui_title: effective_ui.as_ref().and_then(|u| u.title.clone()),
+                ui_icon: effective_ui.and_then(|u| u.icon),
             }
         })
         .collect()
@@ -3097,6 +3728,220 @@ mod tests {
         assert_eq!(unscoped.pack_id(), None);
         assert!(unscoped.allows_builtin("multi_surgical_edit"));
         assert!(unscoped.allows_downstream(&materialized[0]));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_validate_plugin_id_segment_rejects_traversal() {
+        assert!(validate_plugin_id_segment("../evil").is_err());
+        assert!(validate_plugin_id_segment("a/b").is_err());
+        assert!(validate_plugin_id_segment(r"a\b").is_err());
+        assert!(validate_plugin_id_segment(".hidden").is_err());
+        assert!(validate_plugin_id_segment("").is_err());
+        assert!(validate_plugin_id_segment("plg_notebook_abc123").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_runtime_isolation_sync_disk_usage_pause_purge_and_uninstall() {
+        let base = std::env::temp_dir().join("smart_mcp_runtime_lifecycle_test");
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let pkg_dir = base.join("pkg_notebook");
+        let ws_dir = base.join("workspace");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let user_ws_file = ws_dir.join("thesis_notes.md");
+        fs::write(&user_ws_file, "Keep thesis notes untouched").unwrap();
+
+        fs::write(
+            pkg_dir.join("plugin.json"),
+            r#"{
+              "name": "airlock-notebook",
+              "version": "0.2.0",
+              "description": "NotebookAir runtime test",
+              "pack": { "id": "notebook", "display_name": "NotebookAir" },
+              "runtime": {
+                "kind": "uv",
+                "project_dir": ".",
+                "python": "3.12",
+                "cache_env_vars": ["HF_HOME", "FASTEMBED_CACHE_PATH", "DOCLING_SERVE_ARTIFACTS_PATH"],
+                "extras": [
+                  { "id": "heavy-layout", "label": "Deep PDF Layout", "est_mb": 1800 },
+                  { "id": "zotero", "label": "Zotero Sync", "est_mb": 15 }
+                ]
+              },
+              "ui": { "entry": "ui/index.html", "title": "NotebookAir" }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_dir.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "notebook": {
+                  "transport": "stdio",
+                  "command": "uv",
+                  "args": ["run", "--project", "${PLUGIN_DIR}", "python", "${PLUGIN_DIR}/server.py"],
+                  "lazy": true
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let state = Arc::new(AppState::new_persistent(
+            ws_dir.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        ));
+
+        let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let rec = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rec.runtime_status, "not_provisioned");
+        assert!(rec.runtime.is_some());
+        assert!(rec.ui.is_some());
+
+        // 1. Deterministic MCP materialization injects isolated env + --no-sync
+        toggle_plugin(&state, &rec.id, true).await.unwrap();
+        let cfgs = state.resolved_downstream_mcps().await;
+        let nb_cfg = cfgs
+            .iter()
+            .find(|c| c.plugin_id.as_deref() == Some(rec.id.as_str()))
+            .expect("expected materialized plugin MCP config");
+        let expected_rt = state.plugin_runtime_dir(&rec.id).unwrap();
+        let expected_venv = clean_path_string(&expected_rt.join(".venv"));
+        let expected_cache = clean_path_string(&state.plugin_cache_dir(&rec.id).unwrap());
+        assert_eq!(
+            nb_cfg.env.get("UV_PROJECT_ENVIRONMENT").map(String::as_str),
+            Some(expected_venv.as_str())
+        );
+        assert_eq!(
+            nb_cfg.env.get("HF_HOME").map(String::as_str),
+            Some(expected_cache.as_str())
+        );
+        assert_eq!(
+            nb_cfg.env.get("FASTEMBED_CACHE_PATH").map(String::as_str),
+            Some(expected_cache.as_str())
+        );
+        assert_eq!(
+            nb_cfg
+                .env
+                .get("DOCLING_SERVE_ARTIFACTS_PATH")
+                .map(String::as_str),
+            Some(expected_cache.as_str())
+        );
+        assert_eq!(
+            nb_cfg
+                .env
+                .get("HF_HUB_DISABLE_SYMLINKS_WARNING")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(nb_cfg.args.first().map(String::as_str), Some("run"));
+        assert_eq!(nb_cfg.args.get(1).map(String::as_str), Some("--no-sync"));
+
+        // 2. build_uv_sync_spec validates extras & generates deterministic args
+        assert!(build_uv_sync_spec(&state, &rec.id, vec!["; calc.exe".to_string()])
+            .await
+            .is_err());
+        assert!(build_uv_sync_spec(&state, &rec.id, vec!["unknown-extra".to_string()])
+            .await
+            .is_err());
+        let spec = build_uv_sync_spec(&state, &rec.id, vec!["zotero".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(spec.args[0], "sync");
+        assert!(spec.args.contains(&"--python".to_string()));
+        assert!(spec.args.contains(&"3.12".to_string()));
+        assert!(spec.args.contains(&"--extra".to_string()));
+        assert!(spec.args.contains(&"zotero".to_string()));
+
+        // 3. Async sync populates isolated .venv & cache and reports disk usage
+        let node_script = "const fs=require('fs'),p=require('path');\
+fs.mkdirSync(process.env.UV_PROJECT_ENVIRONMENT,{recursive:true});\
+fs.writeFileSync(path.join(process.env.UV_PROJECT_ENVIRONMENT,'marker.bin'),Buffer.alloc(1024));\
+fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));";
+        let sync_res = sync_plugin_runtime_with_program(
+            Arc::clone(&state),
+            &rec.id,
+            vec!["zotero".to_string()],
+            "node",
+            Some(vec!["-e".to_string(), node_script.to_string()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sync_res.extras, vec!["zotero".to_string()]);
+
+        let mut synced_status = String::new();
+        for _ in 0..80 {
+            let status_now = {
+                let cfg = state.config.read().await;
+                cfg.installed_plugins
+                    .iter()
+                    .find(|p| p.id == rec.id)
+                    .map(|p| p.runtime_status.clone())
+                    .unwrap_or_default()
+            };
+            if status_now == "ready" || status_now == "error" {
+                synced_status = status_now;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(synced_status, "ready");
+
+        let usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
+        assert_eq!(usage.runtime_bytes, 1024, "usage={usage:?}");
+        assert_eq!(usage.cache_bytes, 2048, "usage={usage:?}");
+        assert_eq!(usage.total_bytes, 3072);
+
+        // 4. Pause (toggle_plugin false) preserves .venv & cache for fast resume
+        toggle_plugin(&state, &rec.id, false).await.unwrap();
+        assert!(expected_rt.join(".venv").is_dir());
+        let paused_usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
+        assert_eq!(paused_usage, usage);
+
+        // 5. True Purge deletes .venv & cache without touching user workspace files
+        let after_purge = purge_plugin_runtime(&state, &rec.id, true).await.unwrap();
+        assert_eq!(after_purge, PluginDiskUsage::default());
+        assert!(!expected_rt.exists());
+        assert!(!state.plugin_cache_dir(&rec.id).unwrap().exists());
+        assert!(user_ws_file.is_file());
+        {
+            let cfg = state.config.read().await;
+            let rec_after = cfg.installed_plugins.iter().find(|p| p.id == rec.id).unwrap();
+            assert_eq!(rec_after.runtime_status, "not_provisioned");
+            assert!(rec_after.enabled_extras.is_empty());
+        }
+
+        // 6. Uninstall with purge_runtime=true reclaims isolated dirs & plugin install dir
+        let c_dir = state.plugin_cache_dir(&rec.id).unwrap();
+        fs::create_dir_all(expected_rt.join(".venv")).unwrap();
+        fs::create_dir_all(&c_dir).unwrap();
+        fs::write(expected_rt.join(".venv").join("temp.txt"), "rt").unwrap();
+        fs::write(c_dir.join("temp.bin"), "cache").unwrap();
+
+        uninstall_plugin_with_options(&state, &rec.id, true)
+            .await
+            .unwrap();
+        assert!(!expected_rt.exists());
+        assert!(!c_dir.exists());
+        assert!(!PathBuf::from(&rec.install_dir).exists());
 
         let _ = fs::remove_dir_all(&base);
     }

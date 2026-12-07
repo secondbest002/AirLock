@@ -1,10 +1,12 @@
 {
   "name": "airlock-notebook",
-  "version": "0.1.0",
-  "description": "Local research notebook MCP server for indexing, searching, outlining, reading, and rendering PDF, DOCX, Markdown, and CSV documents inside Airlock workspaces.",
+  "version": "0.2.0",
+  "description": "NotebookAir academic & thesis research MCP engine for indexing, grounded retrieval, citation auditing, and evidence synthesis inside Airlock workspaces.",
   "author": "Airlock",
   "tags": [
     "notebook",
+    "academic",
+    "thesis",
     "pdf",
     "docx",
     "research",
@@ -12,5 +14,56 @@
     "zotero",
     "mcp",
     "rag"
-  ]
+  ],
+  "pack": {
+    "id": "notebook",
+    "display_name": "NotebookAir",
+    "builtin_allowlist": [
+      "list_workspaces",
+      "list_skills",
+      "load_skill",
+      "read_skill_resource",
+      "delegate_local_agent",
+      "session_checkpoint",
+      "memory_ops"
+    ]
+  },
+  "runtime": {
+    "kind": "uv",
+    "project_dir": ".",
+    "python": "3.12",
+    "cache_env_vars": [
+      "HF_HOME",
+      "FASTEMBED_CACHE_PATH",
+      "DOCLING_SERVE_ARTIFACTS_PATH"
+    ],
+    "extras": [
+      {
+        "id": "heavy-layout",
+        "label": "Deep PDF Layout (Docling)",
+        "est_mb": 1800
+      },
+      {
+        "id": "heavy-semantic",
+        "label": "Multilingual SOTA Retrieval (BGE-M3)",
+        "est_mb": 2200
+      },
+      {
+        "id": "heavy-math",
+        "label": "Inline LaTeX OCR (Marker)",
+        "est_mb": 2800
+      },
+      {
+        "id": "zotero",
+        "label": "Zotero & BibTeX Sync",
+        "est_mb": 15
+      }
+    ]
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "NotebookAir",
+    "icon": "book-open",
+    "nav_group": "apps"
+  }
 }

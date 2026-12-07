@@ -4,7 +4,10 @@ import { $, closeTopLayer, setToast, setupDialogLightDismiss } from "../dom";
 import { renderMarkdownInto } from "../markdown";
 import type {
   DashboardSnapshot,
+  PluginDiskUsage,
   PluginInstallPreview,
+  PluginRuntimeExtra,
+  PluginRuntimeSyncResult,
   PluginSummary,
   SkillDetail,
   SkillScope,
@@ -17,8 +20,55 @@ let skillFilter: SkillFilter = "all";
 let sourceMode: "local" | "git" = "local";
 let activePreview: PluginInstallPreview | null = null;
 let editingSecretsPluginId: string | null = null;
+let editingExtrasPlugin: PluginSummary | null = null;
 let armedUninstallId: string | null = null;
 let armedUninstallTimer: number | null = null;
+let armedPurgeId: string | null = null;
+let armedPurgeTimer: number | null = null;
+const diskUsageCache = new Map<string, PluginDiskUsage>();
+const diskUsagePending = new Set<string>();
+
+export function formatBytesCompact(bytes: number): string {
+  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+  if (safe === 0) return "0 B";
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  const kb = safe / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+export function estimateSelectedExtrasMb(
+  extras: PluginRuntimeExtra[],
+  selectedIds: string[]
+): number {
+  const selected = new Set(selectedIds);
+  let total = 0;
+  for (const ex of extras) {
+    if (selected.has(ex.id)) {
+      total += Math.max(0, Number(ex.est_mb) || 0);
+    }
+  }
+  return total;
+}
+
+export function formatRuntimeStatusBadge(status?: string): {
+  label: string;
+  cls: string;
+} {
+  switch ((status ?? "").trim().toLowerCase()) {
+    case "ready":
+      return { label: "Runtime Ready", cls: "badge badge-ok" };
+    case "syncing":
+      return { label: "Syncing...", cls: "badge badge-info" };
+    case "error":
+      return { label: "Runtime Error", cls: "badge badge-danger" };
+    default:
+      return { label: "Not Provisioned", cls: "badge badge-muted" };
+  }
+}
 
 function setInstallStep(step: 1 | 2): void {
   const step1 = $("plugin-step-1");
@@ -224,6 +274,102 @@ function openPluginSecretsModal(plugin: PluginSummary): void {
   }
 }
 
+function updateExtrasEstimateText(extras: PluginRuntimeExtra[]): void {
+  const selected: string[] = [];
+  document
+    .querySelectorAll<HTMLInputElement>("#plugin-extras-list .plugin-extra-checkbox")
+    .forEach((chk) => {
+      if (chk.checked && chk.dataset.extraId) {
+        selected.push(chk.dataset.extraId);
+      }
+    });
+  const totalMb = estimateSelectedExtrasMb(extras, selected);
+  $("plugin-extras-est").textContent =
+    selected.length === 0
+      ? "Core Lite runtime only (0 extra packages selected)."
+      : `Selected ${selected.length} extra(s) (~${totalMb.toLocaleString("en-US")} MB est. download).`;
+}
+
+function formatDiskSummaryLine(usage: PluginDiskUsage): string {
+  return `Disk Usage — Runtime: ${formatBytesCompact(usage.runtime_bytes)} · Cache: ${formatBytesCompact(usage.cache_bytes)} · Total: ${formatBytesCompact(usage.total_bytes)}`;
+}
+
+function openPluginExtrasModal(plugin: PluginSummary): void {
+  editingExtrasPlugin = plugin;
+  $("plugin-extras-meta").textContent =
+    `${plugin.name} v${plugin.version} — isolated under plugin-runtimes/${plugin.id}/ and plugin-caches/${plugin.id}/.`;
+
+  const cached = diskUsageCache.get(plugin.id) ?? {
+    runtime_bytes: plugin.runtime_bytes ?? 0,
+    cache_bytes: plugin.cache_bytes ?? 0,
+    total_bytes: plugin.total_disk_bytes ?? 0,
+  };
+  const diskSummaryEl = $("plugin-extras-disk-summary");
+  diskSummaryEl.textContent = formatDiskSummaryLine(cached);
+
+  void invoke<PluginDiskUsage>("get_plugin_disk_usage", { pluginId: plugin.id })
+    .then((fresh) => {
+      diskUsageCache.set(plugin.id, fresh);
+      if (editingExtrasPlugin?.id === plugin.id) {
+        diskSummaryEl.textContent = formatDiskSummaryLine(fresh);
+      }
+    })
+    .catch(() => {
+      // keep existing cached summary
+    });
+
+  const listEl = $("plugin-extras-list");
+  listEl.replaceChildren();
+  const extras = plugin.runtime_extras ?? [];
+  const enabledSet = new Set(plugin.enabled_extras ?? []);
+
+  if (extras.length === 0) {
+    const emptyNote = document.createElement("p");
+    emptyNote.className = "card-desc";
+    emptyNote.textContent =
+      "This plugin does not declare optional extras; Sync Runtime provisions its core isolated environment.";
+    listEl.appendChild(emptyNote);
+  } else {
+    for (const ex of extras) {
+      const row = document.createElement("label");
+      const inputId = `plg-extra-${ex.id}`;
+      row.className = "plugin-extra-row";
+      row.htmlFor = inputId;
+
+      const info = document.createElement("span");
+      info.className = "plugin-extra-info";
+
+      const chk = document.createElement("input");
+      chk.id = inputId;
+      chk.type = "checkbox";
+      chk.className = "plugin-extra-checkbox";
+      chk.dataset.extraId = ex.id;
+      chk.checked = enabledSet.has(ex.id);
+      chk.addEventListener("change", () => {
+        updateExtrasEstimateText(extras);
+      });
+
+      const lblText = document.createElement("span");
+      lblText.textContent = `${ex.label} (${ex.id})`;
+      info.append(chk, lblText);
+
+      const sizeSpan = document.createElement("span");
+      sizeSpan.className = "plugin-extra-size";
+      sizeSpan.textContent = `~${ex.est_mb.toLocaleString("en-US")} MB`;
+
+      row.append(info, sizeSpan);
+      listEl.appendChild(row);
+    }
+  }
+
+  updateExtrasEstimateText(extras);
+
+  const dialog = $("plugin-extras-dialog") as HTMLDialogElement;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
 async function openSkillInspector(name: string): Promise<void> {
   try {
     const detail = await invoke<SkillDetail>("get_skill_detail", { name });
@@ -303,7 +449,58 @@ function renderPluginsTable(
 
     const tdAssets = document.createElement("td");
     tdAssets.className = "mono-cell";
-    tdAssets.textContent = `${plg.mcp_servers_count} MCP · ${plg.skills_count} Skill`;
+    const assetsText = document.createElement("div");
+    assetsText.textContent = `${plg.mcp_servers_count} MCP · ${plg.skills_count} Skill`;
+    tdAssets.appendChild(assetsText);
+
+    if (plg.runtime_kind) {
+      const rtMeta = document.createElement("div");
+      rtMeta.className = "plugin-runtime-meta";
+
+      const rtInfo = formatRuntimeStatusBadge(plg.runtime_status);
+      const rtBadge = document.createElement("span");
+      rtBadge.className = rtInfo.cls;
+      rtBadge.textContent = rtInfo.label;
+
+      const initialUsage: PluginDiskUsage =
+        (plg.total_disk_bytes ?? 0) > 0
+          ? {
+              runtime_bytes: plg.runtime_bytes ?? 0,
+              cache_bytes: plg.cache_bytes ?? 0,
+              total_bytes: plg.total_disk_bytes ?? 0,
+            }
+          : diskUsageCache.get(plg.id) ?? {
+              runtime_bytes: plg.runtime_bytes ?? 0,
+              cache_bytes: plg.cache_bytes ?? 0,
+              total_bytes: plg.total_disk_bytes ?? 0,
+            };
+      if ((plg.total_disk_bytes ?? 0) > 0) {
+        diskUsageCache.set(plg.id, initialUsage);
+      }
+      const diskBadge = document.createElement("span");
+      diskBadge.className = "badge badge-muted plugin-disk-badge";
+      diskBadge.textContent = formatBytesCompact(initialUsage.total_bytes);
+      diskBadge.title = `Runtime: ${formatBytesCompact(initialUsage.runtime_bytes)} · Cache: ${formatBytesCompact(initialUsage.cache_bytes)}`;
+
+      if (!diskUsageCache.has(plg.id) && !diskUsagePending.has(plg.id)) {
+        diskUsagePending.add(plg.id);
+        void invoke<PluginDiskUsage>("get_plugin_disk_usage", { pluginId: plg.id })
+          .then((usage) => {
+            diskUsageCache.set(plg.id, usage);
+            diskBadge.textContent = formatBytesCompact(usage.total_bytes);
+            diskBadge.title = `Runtime: ${formatBytesCompact(usage.runtime_bytes)} · Cache: ${formatBytesCompact(usage.cache_bytes)}`;
+          })
+          .catch(() => {
+            // keep initial disk summary if backend probe fails
+          })
+          .finally(() => {
+            diskUsagePending.delete(plg.id);
+          });
+      }
+
+      rtMeta.append(rtBadge, diskBadge);
+      tdAssets.appendChild(rtMeta);
+    }
 
     const tdSecrets = document.createElement("td");
     const secBadge = document.createElement("span");
@@ -364,6 +561,90 @@ function renderPluginsTable(
       actWrap.appendChild(secBtn);
     }
 
+    if (plg.runtime_kind) {
+      const extrasBtn = document.createElement("button");
+      extrasBtn.type = "button";
+      extrasBtn.className = "btn btn-secondary btn-xs";
+      extrasBtn.textContent = "Extras";
+      extrasBtn.setAttribute("aria-label", `Configure runtime extras for plugin ${plg.name}`);
+      extrasBtn.addEventListener("click", () => {
+        openPluginExtrasModal(plg);
+      });
+      actWrap.appendChild(extrasBtn);
+
+      const purgeBtn = document.createElement("button");
+      purgeBtn.type = "button";
+      purgeBtn.className = "btn btn-secondary btn-xs";
+      const isPurgeArmed = armedPurgeId === plg.id;
+      purgeBtn.textContent = isPurgeArmed ? "Confirm Purge?" : "Purge Runtime";
+      purgeBtn.setAttribute(
+        "aria-label",
+        isPurgeArmed
+          ? `Confirm purge runtime for plugin ${plg.name}`
+          : `Purge runtime for plugin ${plg.name}`
+      );
+      purgeBtn.addEventListener("click", async () => {
+        if (armedPurgeId !== plg.id) {
+          armedPurgeId = plg.id;
+          purgeBtn.textContent = "Confirm Purge?";
+          purgeBtn.setAttribute(
+            "aria-label",
+            `Confirm purge runtime for plugin ${plg.name}`
+          );
+          if (armedPurgeTimer !== null) {
+            window.clearTimeout(armedPurgeTimer);
+          }
+          armedPurgeTimer = window.setTimeout(() => {
+            armedPurgeId = null;
+            purgeBtn.textContent = "Purge Runtime";
+            purgeBtn.setAttribute("aria-label", `Purge runtime for plugin ${plg.name}`);
+          }, 4000);
+          return;
+        }
+        armedPurgeId = null;
+        if (armedPurgeTimer !== null) {
+          window.clearTimeout(armedPurgeTimer);
+          armedPurgeTimer = null;
+        }
+        try {
+          const next = await invoke<DashboardSnapshot>("purge_plugin_runtime", {
+            pluginId: plg.id,
+            includeCaches: true,
+          });
+          diskUsageCache.set(plg.id, { runtime_bytes: 0, cache_bytes: 0, total_bytes: 0 });
+          onSnapshot(next);
+          setToast(`Purged isolated runtime & caches for '${plg.name}'.`);
+        } catch (err) {
+          setToast(`Runtime purge failed: ${String(err)}`, "warn");
+        }
+      });
+      actWrap.appendChild(purgeBtn);
+    }
+
+    if (plg.has_ui && plg.enabled) {
+      const openAppBtn = document.createElement("button");
+      openAppBtn.type = "button";
+      openAppBtn.className = "btn btn-primary btn-xs";
+      openAppBtn.textContent = "Open App";
+      const appTitle = plg.ui_title ?? plg.pack_display_name ?? plg.name;
+      openAppBtn.setAttribute("aria-label", `Open ${appTitle} app`);
+      openAppBtn.addEventListener("click", () => {
+        const evt = new CustomEvent("airlock:open-pack-app", {
+          detail: {
+            pluginId: plg.id,
+            packId: plg.pack_id ?? null,
+            title: appTitle,
+          },
+          cancelable: true,
+        });
+        const unhandled = window.dispatchEvent(evt);
+        if (unhandled) {
+          setToast(`App '${appTitle}' will open inside AirLock once Phase 3 Micro-UI Host is active.`);
+        }
+      });
+      actWrap.appendChild(openAppBtn);
+    }
+
     const uninstBtn = document.createElement("button");
     uninstBtn.type = "button";
     uninstBtn.className = "btn btn-danger btn-xs";
@@ -394,7 +675,11 @@ function renderPluginsTable(
         armedUninstallTimer = null;
       }
       try {
-        const next = await invoke<DashboardSnapshot>("uninstall_plugin", { pluginId: plg.id });
+        const next = await invoke<DashboardSnapshot>("uninstall_plugin", {
+          pluginId: plg.id,
+          purgeRuntime: true,
+        });
+        diskUsageCache.delete(plg.id);
         onSnapshot(next);
         setToast(`Plugin '${plg.name}' cleanly removed.`);
       } catch (err) {
@@ -531,6 +816,7 @@ export function initPluginsView(
 ): void {
   const installDialog = $("install-plugin-dialog") as HTMLDialogElement;
   const secretsDialog = $("plugin-secrets-dialog") as HTMLDialogElement;
+  const extrasDialog = $("plugin-extras-dialog") as HTMLDialogElement;
   const detailDialog = $("skill-detail-dialog") as HTMLDialogElement;
   const createDialog = $("create-skill-dialog") as HTMLDialogElement;
 
@@ -546,6 +832,12 @@ export function initPluginsView(
     e.preventDefault();
     editingSecretsPluginId = null;
     void closeTopLayer(secretsDialog);
+  });
+
+  extrasDialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    editingExtrasPlugin = null;
+    void closeTopLayer(extrasDialog);
   });
 
   createDialog.addEventListener("cancel", (e) => {
@@ -646,6 +938,51 @@ export function initPluginsView(
   $("btn-cancel-plugin-secrets").addEventListener("click", async () => {
     editingSecretsPluginId = null;
     await closeTopLayer(secretsDialog);
+  });
+
+  $("btn-cancel-plugin-extras").addEventListener("click", async () => {
+    editingExtrasPlugin = null;
+    await closeTopLayer(extrasDialog);
+  });
+
+  $("plugin-extras-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const targetPlugin = editingExtrasPlugin;
+    if (!targetPlugin) return;
+    const extras: string[] = [];
+    document
+      .querySelectorAll<HTMLInputElement>("#plugin-extras-list .plugin-extra-checkbox")
+      .forEach((chk) => {
+        if (chk.checked && chk.dataset.extraId) {
+          extras.push(chk.dataset.extraId);
+        }
+      });
+    const applyBtn = $("btn-apply-plugin-extras") as HTMLButtonElement;
+    applyBtn.disabled = true;
+    applyBtn.textContent = "Starting...";
+    try {
+      const res = await invoke<PluginRuntimeSyncResult>("sync_plugin_runtime", {
+        pluginId: targetPlugin.id,
+        extras,
+      });
+      diskUsageCache.delete(targetPlugin.id);
+      editingExtrasPlugin = null;
+      await closeTopLayer(extrasDialog);
+      setToast(
+        `Syncing isolated runtime for '${targetPlugin.name}' (${res.job.job_id}). Monitor progress in Live Monitor.`
+      );
+      try {
+        const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
+        onSnapshot(snap);
+      } catch {
+        // dashboard-updated event will refresh asynchronously
+      }
+    } catch (err) {
+      setToast(`Failed to sync plugin runtime: ${String(err)}`, "warn");
+    } finally {
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Sync Runtime";
+    }
   });
 
   $("plugin-secrets-form").addEventListener("submit", async (e) => {

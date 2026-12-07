@@ -259,11 +259,42 @@ pub async fn update_plugin_secrets(
 }
 
 #[tauri::command]
+pub async fn sync_plugin_runtime(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    extras: Vec<String>,
+) -> Result<plugins::PluginRuntimeSyncResult, String> {
+    plugins::sync_plugin_runtime(Arc::clone(&state), &plugin_id, extras).await
+}
+
+#[tauri::command]
+pub async fn get_plugin_disk_usage(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+) -> Result<plugins::PluginDiskUsage, String> {
+    plugins::get_plugin_disk_usage(&state, &plugin_id).await
+}
+
+#[tauri::command]
+pub async fn purge_plugin_runtime(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    include_caches: Option<bool>,
+) -> Result<DashboardSnapshot, String> {
+    plugins::purge_plugin_runtime(&state, &plugin_id, include_caches.unwrap_or(true)).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
 pub async fn uninstall_plugin(
     state: State<'_, Arc<AppState>>,
     plugin_id: String,
+    purge_runtime: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
-    plugins::uninstall_plugin(&state, &plugin_id).await?;
+    plugins::uninstall_plugin_with_options(&state, &plugin_id, purge_runtime.unwrap_or(true))
+        .await?;
     let snap = state.snapshot().await;
     state.emit_dashboard().await;
     Ok(snap)

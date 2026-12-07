@@ -1,7 +1,9 @@
 use crate::memory_store::{
     EpisodeRecord, MemoryStore, TraceSpanRecord, TRACE_INPUT_SUMMARY_MAX_CHARS,
 };
-use crate::process_util::{build_shell_command, kill_pid_tree, terminate_and_reap_child};
+use crate::process_util::{
+    build_shell_command, configure_child_process_group, kill_pid_tree, terminate_and_reap_child,
+};
 use crate::security::{ansi_regex, compress_output, validate_command_with_policy};
 use crate::state::AppState;
 use regex::Regex;
@@ -502,32 +504,21 @@ pub async fn start_job_with_handle(
     .await
 }
 
-pub async fn start_job_for_source(
+#[allow(clippy::too_many_arguments)]
+async fn register_and_watch_managed_job(
     state: &AppState,
-    root: &Path,
-    command: &str,
+    mut child: tokio::process::Child,
+    command: String,
     label: Option<String>,
-    timeout_secs: u64,
     workspace_alias: Option<String>,
     source: Option<String>,
-) -> Result<(JobSummary, watch::Receiver<bool>), String> {
-    let (cmd_policy, cmd_allowlist) = state.command_policy_and_allowlist().await;
-    validate_command_with_policy(command, &cmd_policy, &cmd_allowlist)?;
-    let effective_timeout = timeout_secs.clamp(5, 1800);
-
-    let handoff_ctx =
-        resolve_handoff_job_ctx(state, workspace_alias.as_deref(), source.as_deref()).await;
-    let capture_workspace_id = match handoff_ctx.as_ref() {
-        Some((_, ws)) => ws.id.clone(),
-        None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
-    };
-
-    let mut cmd = build_shell_command(root, command);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Gagal memulai background job '{command}': {e}"))?;
-
+    effective_timeout: u64,
+    capture_workspace_id: Option<String>,
+    handoff_ctx: Option<(
+        Arc<crate::handoff::HandoffCoordinator>,
+        crate::workspace::ResolvedWorkspace,
+    )>,
+) -> (JobSummary, watch::Receiver<bool>) {
     let pid = child.id();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -542,8 +533,8 @@ pub async fn start_job_for_source(
     let started_instant = Instant::now();
     let managed = ManagedJob {
         job_id: job_id.clone(),
-        command: command.to_string(),
-        label: label.clone(),
+        command,
+        label,
         workspace_alias,
         mcp_task_id,
         source,
@@ -627,16 +618,18 @@ pub async fn start_job_for_source(
         if let Some(sum) = updated_summary {
             emit_job_update(&app_handle, &sum);
         }
-        if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
-            spawn_best_effort_job_capture(
-                capture_workspace_id,
-                jid_watch.clone(),
-                cmd_owned,
-                final_status,
-                exit_code,
-                duration_ms,
-                tail_lines,
-            );
+        if let Some(ws_id) = capture_workspace_id {
+            if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
+                spawn_best_effort_job_capture(
+                    ws_id,
+                    jid_watch.clone(),
+                    cmd_owned,
+                    final_status,
+                    exit_code,
+                    duration_ms,
+                    tail_lines,
+                );
+            }
         }
         if let Some((coord, ws)) = handoff_ctx {
             crate::handoff::sync_after_job_finished(coord, jobs_map, ws, jid_watch).await;
@@ -644,7 +637,89 @@ pub async fn start_job_for_source(
         let _ = done_tx.send(true);
     });
 
-    Ok((summary, done_rx))
+    (summary, done_rx)
+}
+
+pub async fn get_job_status(state: &AppState, job_id: &str) -> Option<JobStatus> {
+    state
+        .jobs
+        .jobs
+        .read()
+        .await
+        .get(job_id)
+        .map(|j| j.status)
+}
+
+pub async fn start_direct_command_job(
+    state: &AppState,
+    mut cmd: tokio::process::Command,
+    display_command: String,
+    label: Option<String>,
+    timeout_secs: u64,
+    source: Option<String>,
+) -> Result<(JobSummary, watch::Receiver<bool>), String> {
+    let effective_timeout = timeout_secs.clamp(5, 1800);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    configure_child_process_group(&mut cmd);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Gagal memulai background job '{display_command}': {e}"))?;
+
+    Ok(register_and_watch_managed_job(
+        state,
+        child,
+        display_command,
+        label,
+        None,
+        source,
+        effective_timeout,
+        None,
+        None,
+    )
+    .await)
+}
+
+pub async fn start_job_for_source(
+    state: &AppState,
+    root: &Path,
+    command: &str,
+    label: Option<String>,
+    timeout_secs: u64,
+    workspace_alias: Option<String>,
+    source: Option<String>,
+) -> Result<(JobSummary, watch::Receiver<bool>), String> {
+    let (cmd_policy, cmd_allowlist) = state.command_policy_and_allowlist().await;
+    validate_command_with_policy(command, &cmd_policy, &cmd_allowlist)?;
+    let effective_timeout = timeout_secs.clamp(5, 1800);
+
+    let handoff_ctx =
+        resolve_handoff_job_ctx(state, workspace_alias.as_deref(), source.as_deref()).await;
+    let capture_workspace_id = match handoff_ctx.as_ref() {
+        Some((_, ws)) => ws.id.clone(),
+        None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
+    };
+
+    let mut cmd = build_shell_command(root, command);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Gagal memulai background job '{command}': {e}"))?;
+
+    Ok(register_and_watch_managed_job(
+        state,
+        child,
+        command.to_string(),
+        label,
+        workspace_alias,
+        source,
+        effective_timeout,
+        Some(capture_workspace_id),
+        handoff_ctx,
+    )
+    .await)
 }
 
 /// Runs a sequential pipeline of up to 5 validated commands inside one `ManagedJob`.

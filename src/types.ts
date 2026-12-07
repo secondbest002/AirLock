@@ -294,6 +294,47 @@ export interface SkillDetail {
   raw_md: string;
 }
 
+export interface PluginPackManifest {
+  id: string;
+  display_name?: string | null;
+  builtin_allowlist?: string[];
+}
+
+export interface PluginRuntimeExtra {
+  id: string;
+  label: string;
+  est_mb: number;
+}
+
+export interface PluginRuntimeManifest {
+  kind: string;
+  project_dir: string;
+  python?: string | null;
+  cache_env_vars: string[];
+  extras: PluginRuntimeExtra[];
+}
+
+export interface PluginUiManifest {
+  entry: string;
+  title?: string | null;
+  icon?: string | null;
+  nav_group?: string | null;
+}
+
+export interface PluginDiskUsage {
+  runtime_bytes: number;
+  cache_bytes: number;
+  total_bytes: number;
+}
+
+export interface PluginRuntimeSyncResult {
+  plugin_id: string;
+  job: JobSummary;
+  extras: string[];
+  venv_path: string;
+  cache_dir: string;
+}
+
 export interface PluginSummary {
   id: string;
   name: string;
@@ -310,6 +351,18 @@ export interface PluginSummary {
   missing_secrets: string[];
   configured_secrets: string[];
   installed_at: string;
+  pack_id?: string | null;
+  pack_display_name?: string | null;
+  runtime_kind?: string | null;
+  runtime_status?: string;
+  runtime_extras?: PluginRuntimeExtra[];
+  enabled_extras?: string[];
+  runtime_bytes?: number;
+  cache_bytes?: number;
+  total_disk_bytes?: number;
+  has_ui?: boolean;
+  ui_title?: string | null;
+  ui_icon?: string | null;
 }
 
 export interface PluginManifest {
@@ -319,6 +372,9 @@ export interface PluginManifest {
   author?: string | null;
   homepage?: string | null;
   tags: string[];
+  pack?: PluginPackManifest | null;
+  runtime?: PluginRuntimeManifest | null;
+  ui?: PluginUiManifest | null;
 }
 
 export interface PluginMcpPreviewItem {
