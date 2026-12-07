@@ -172,6 +172,7 @@ pub async fn execute_tool_with_context(
         None,
         None,
         crate::config::WebMcpExecutionMode::Chat,
+        None,
     )
     .await
 }
@@ -194,6 +195,7 @@ pub async fn execute_tool_with_run_context(
         run_ctx,
         None,
         crate::config::WebMcpExecutionMode::Chat,
+        None,
     )
     .await
 }
@@ -232,6 +234,32 @@ pub async fn execute_tool_with_webmcp_context(
     session_id: Option<&str>,
     execution_mode: crate::config::WebMcpExecutionMode,
 ) -> ToolOutput {
+    execute_tool_with_webmcp_pack_context(
+        state,
+        source,
+        tool_name,
+        args,
+        pinned_ws,
+        run_ctx,
+        session_id,
+        execution_mode,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_tool_with_webmcp_pack_context(
+    state: std::sync::Arc<AppState>,
+    source: &str,
+    tool_name: &str,
+    args: Value,
+    pinned_ws: Option<&str>,
+    run_ctx: Option<&crate::agent_manager::RunContext>,
+    session_id: Option<&str>,
+    execution_mode: crate::config::WebMcpExecutionMode,
+    tool_pack: Option<&str>,
+) -> ToolOutput {
     execute_tool_core(
         state.as_ref(),
         Some(state.clone()),
@@ -242,6 +270,7 @@ pub async fn execute_tool_with_webmcp_context(
         run_ctx,
         session_id,
         execution_mode,
+        tool_pack,
     )
     .await
 }
@@ -718,6 +747,7 @@ async fn execute_tool_core(
     run_ctx: Option<&crate::agent_manager::RunContext>,
     session_id: Option<&str>,
     execution_mode: crate::config::WebMcpExecutionMode,
+    tool_pack: Option<&str>,
 ) -> ToolOutput {
     let effective_source: &str = if source != "WebMCP"
         && run_ctx
@@ -744,6 +774,7 @@ async fn execute_tool_core(
         pinned_ws,
         run_ctx,
         execution_mode,
+        tool_pack,
     )
     .await;
 
@@ -831,6 +862,7 @@ async fn execute_tool_core_inner(
     pinned_ws: Option<&str>,
     run_ctx: Option<&crate::agent_manager::RunContext>,
     execution_mode: crate::config::WebMcpExecutionMode,
+    tool_pack: Option<&str>,
 ) -> ToolOutput {
     if !is_known_builtin_tool(tool_name) {
         let err = format!("Tool tidak dikenal: {tool_name}");
@@ -878,7 +910,7 @@ async fn execute_tool_core_inner(
     }
 
     if tool_name == "discover_tools" {
-        return match exec_discover_tools(state, &args).await {
+        return match exec_discover_tools(state, &args, tool_pack).await {
             Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;
@@ -913,7 +945,9 @@ async fn execute_tool_core_inner(
         let result = match gate_res {
             Err(err) => Err(err),
             Ok(()) => match tool_name {
-                "list_skills" => fs_tools::exec_list_skills(state, source, pinned_ws, &args).await,
+                "list_skills" => {
+                    fs_tools::exec_list_skills(state, source, pinned_ws, &args, tool_pack).await
+                }
                 "load_skill" => {
                     fs_tools::exec_load_skill(state, source, pinned_ws, &args).await
                 }
@@ -1577,7 +1611,11 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
     .map_err(|e| format!("Task memory_ops gagal dieksekusi: {e}"))?
 }
 
-async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, String> {
+async fn exec_discover_tools(
+    state: &AppState,
+    args: &Value,
+    tool_pack: Option<&str>,
+) -> Result<String, String> {
     let query = args
         .get("query")
         .and_then(|v| v.as_str())
@@ -1601,9 +1639,15 @@ async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, S
         .map(String::from)
         .collect();
 
+    let pack_policy = crate::plugins::resolve_pack_policy(state, tool_pack).await;
     let mut catalog: Vec<(&'static str, Value)> = Vec::new();
     if scope == "all" || scope == "downstream" {
-        let downstream_cfg = state.config.read().await.downstream_mcps.clone();
+        let downstream_cfg: Vec<_> = state
+            .resolved_downstream_mcps()
+            .await
+            .into_iter()
+            .filter(|c| pack_policy.allows_downstream(c))
+            .collect();
         for tool in state.mcp_hub.list_aggregated_tools(&downstream_cfg).await {
             catalog.push(("downstream", tool));
         }
@@ -1611,7 +1655,10 @@ async fn exec_discover_tools(state: &AppState, args: &Value) -> Result<String, S
     if scope == "all" || scope == "builtin" {
         if let Value::Array(builtins) = schemas::mcp_tools_list() {
             for tool in builtins {
-                catalog.push(("builtin", tool));
+                let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if pack_policy.allows_builtin(name) {
+                    catalog.push(("builtin", tool));
+                }
             }
         }
     }
@@ -1726,6 +1773,7 @@ mod discover_tests {
         let out = exec_discover_tools(
             &state,
             &json!({ "query": "worktree git", "scope": "builtin" }),
+            None,
         )
         .await
         .unwrap();
@@ -1734,10 +1782,96 @@ mod discover_tests {
         let out_lsp = exec_discover_tools(
             &state,
             &json!({ "query": "workspace_symbol", "scope": "builtin" }),
+            None,
         )
         .await
         .unwrap();
         assert!(out_lsp.contains("`lsp_query`"), "got:\n{out_lsp}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_discover_tools_respects_pack_policy() {
+        let dir = std::env::temp_dir().join("smart_mcp_discover_pack_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(dir.clone());
+
+        {
+            let mut cfg = state.config.write().await;
+            cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
+                id: "srv-notebook".to_string(),
+                name: "NotebookAir".to_string(),
+                namespace: "notebook".to_string(),
+                transport: "http".to_string(),
+                url: "http://127.0.0.1:9".to_string(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: std::collections::HashMap::new(),
+                headers: std::collections::HashMap::new(),
+                plugin_id: None,
+                pack_id: Some("notebook".to_string()),
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                idle_timeout_secs: 0,
+                lazy: false,
+            });
+            cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
+                id: "srv-github".to_string(),
+                name: "GitHub".to_string(),
+                namespace: "github".to_string(),
+                transport: "http".to_string(),
+                url: "http://127.0.0.1:9".to_string(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: std::collections::HashMap::new(),
+                headers: std::collections::HashMap::new(),
+                plugin_id: None,
+                pack_id: None,
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                idle_timeout_secs: 0,
+                lazy: false,
+            });
+        }
+        {
+            let mut rt_map = state.mcp_hub.runtimes.write().await;
+            let nb_rt = rt_map.entry("srv-notebook".to_string()).or_default();
+            nb_rt.status = "connected".to_string();
+            nb_rt.tools = vec![json!({ "name": "notebook_search", "description": "Search papers" })];
+
+            let gh_rt = rt_map.entry("srv-github".to_string()).or_default();
+            gh_rt.status = "connected".to_string();
+            gh_rt.tools = vec![json!({ "name": "list_issues", "description": "List GitHub issues" })];
+        }
+
+        let nb_out = exec_discover_tools(
+            &state,
+            &json!({ "query": "", "scope": "all", "max_results": 20 }),
+            Some("notebook"),
+        )
+        .await
+        .unwrap();
+        assert!(nb_out.contains("`notebook__notebook_search`"), "got:\n{nb_out}");
+        assert!(nb_out.contains("`memory_ops`"), "got:\n{nb_out}");
+        assert!(!nb_out.contains("`git_ops`"), "got:\n{nb_out}");
+        assert!(!nb_out.contains("`lsp_query`"), "got:\n{nb_out}");
+        assert!(!nb_out.contains("`github__list_issues`"), "got:\n{nb_out}");
+
+        let code_out = exec_discover_tools(
+            &state,
+            &json!({ "query": "", "scope": "downstream", "max_results": 20 }),
+            Some("code"),
+        )
+        .await
+        .unwrap();
+        assert!(code_out.contains("`github__list_issues`"), "got:\n{code_out}");
+        assert!(!code_out.contains("`notebook__notebook_search`"), "got:\n{code_out}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1712,6 +1712,7 @@ mod tests {
             env: legacy_env,
             headers: HashMap::new(),
             plugin_id: None,
+            pack_id: None,
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),

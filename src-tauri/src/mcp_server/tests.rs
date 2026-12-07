@@ -1052,6 +1052,7 @@ async fn test_mcp_hub_http_aggregation_end_to_end() {
         env: HashMap::new(),
         headers: HashMap::new(),
         plugin_id: None,
+        pack_id: None,
         enabled: true,
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
@@ -1241,6 +1242,7 @@ async fn test_mcp_hub_http_session_id_and_404_reinit() {
         env: HashMap::new(),
         headers: HashMap::new(),
         plugin_id: None,
+        pack_id: None,
         enabled: true,
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
@@ -3019,6 +3021,198 @@ async fn test_chatgpt_dots_oauth_rfc8707_rfc9207_flow() {
         init_json["result"]["protocolVersion"],
         json!("2025-03-26")
     );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_mcp_http_pack_query_header_cors_and_oauth_metadata() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_http_pack_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let token = state.auth_token.read().await.clone();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.webmcp_expose_skills = true;
+        cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
+            id: "srv-nb".to_string(),
+            name: "NotebookAir".to_string(),
+            namespace: "notebook".to_string(),
+            transport: "http".to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            bearer_token: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            pack_id: Some("notebook".to_string()),
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 0,
+            lazy: false,
+        });
+        cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
+            id: "srv-gh".to_string(),
+            name: "GitHub".to_string(),
+            namespace: "github".to_string(),
+            transport: "http".to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            bearer_token: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            pack_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 0,
+            lazy: false,
+        });
+    }
+    {
+        let mut rt_map = state.mcp_hub.runtimes.write().await;
+        let nb_rt = rt_map.entry("srv-nb".to_string()).or_default();
+        nb_rt.status = "connected".to_string();
+        nb_rt.tools = vec![json!({ "name": "notebook_search", "description": "Search papers" })];
+
+        let gh_rt = rt_map.entry("srv-gh".to_string()).or_default();
+        gh_rt.status = "connected".to_string();
+        gh_rt.tools = vec![json!({ "name": "list_issues", "description": "List issues" })];
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Unauthorized POST preserves ?pack=notebook in WWW-Authenticate resource_metadata
+    let unauth = client
+        .post(format!("{base}/mcp?profile=compact&mode=task&pack=notebook"))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let www_auth = unauth
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(www_auth.contains("pack=notebook"), "www_auth={www_auth}");
+
+    // 2. CORS preflight accepts x-airlock-pack
+    let cors_resp = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
+        .header("Origin", "https://gemini.google.com")
+        .header("Access-Control-Request-Method", "POST")
+        .header("Access-Control-Request-Headers", "authorization,content-type,x-airlock-pack")
+        .send()
+        .await
+        .unwrap();
+    let allow_hdrs = cors_resp
+        .headers()
+        .get("access-control-allow-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(
+        allow_hdrs.contains("x-airlock-pack"),
+        "Expected x-airlock-pack in CORS allow-headers, got: {allow_hdrs}"
+    );
+
+    // 3. Query ?pack=notebook filters tools/list and blocks coding tools/call
+    let nb_list: Value = client
+        .post(format!("{base}/mcp?profile=compact&pack=notebook"))
+        .bearer_auth(&token)
+        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let nb_names: Vec<String> = nb_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    assert!(nb_names.contains(&"notebook__notebook_search".to_string()));
+    assert!(!nb_names.contains(&"multi_surgical_edit".to_string()));
+    assert!(!nb_names.contains(&"github__list_issues".to_string()));
+
+    let nb_call_denied: Value = client
+        .post(format!("{base}/mcp?profile=compact&pack=notebook"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "jsonrpc":"2.0",
+            "id":3,
+            "method":"tools/call",
+            "params": {"name":"multi_surgical_edit","arguments":{}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nb_call_denied["result"]["isError"], Value::Bool(true));
+
+    // 4. Header x-airlock-pack: notebook works without query param
+    let hdr_list: Value = client
+        .post(format!("{base}/mcp?profile=full"))
+        .bearer_auth(&token)
+        .header("x-airlock-pack", "notebook")
+        .json(&json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hdr_names: Vec<String> = hdr_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    assert!(hdr_names.contains(&"memory_ops".to_string()));
+    assert!(hdr_names.contains(&"notebook__notebook_search".to_string()));
+    assert!(!hdr_names.contains(&"multi_surgical_edit".to_string()));
+    assert!(!hdr_names.contains(&"github__list_issues".to_string()));
+
+    // 5. Omitting pack preserves all coding and downstream tools
+    let unscoped_list: Value = client
+        .post(format!("{base}/mcp?profile=compact"))
+        .bearer_auth(&token)
+        .json(&json!({"jsonrpc":"2.0","id":5,"method":"tools/list"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let unscoped_names: Vec<String> = unscoped_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    assert!(unscoped_names.contains(&"multi_surgical_edit".to_string()));
+    assert!(unscoped_names.contains(&"github__list_issues".to_string()));
+    assert!(unscoped_names.contains(&"notebook__notebook_search".to_string()));
 
     handle.abort();
     let _ = fs::remove_dir_all(&temp_dir);

@@ -2448,6 +2448,7 @@ pub(crate) async fn exec_list_skills(
     source: &str,
     pinned_ws: Option<&str>,
     args: &Value,
+    tool_pack: Option<&str>,
 ) -> Result<String, String> {
     let query_filter = args
         .get("query")
@@ -2465,9 +2466,14 @@ pub(crate) async fn exec_list_skills(
         .unwrap_or(false);
 
     let entries = state.skills_for_context(pinned_ws).await;
+    let pack_policy = crate::plugins::resolve_pack_policy(state, tool_pack).await;
     let active_all: Vec<_> = entries
         .into_iter()
-        .filter(|s| s.summary.enabled && s.summary.parse_error.is_none())
+        .filter(|s| {
+            s.summary.enabled
+                && s.summary.parse_error.is_none()
+                && pack_policy.allows_skill(s)
+        })
         .collect();
     let total_active = active_all.len();
 
@@ -2760,6 +2766,7 @@ mod list_skills_tests {
             "WebMCP",
             None,
             &json!({ "scope": "workspace", "query": "alpha", "compact": true }),
+            None,
         )
         .await
         .unwrap();
@@ -2773,10 +2780,99 @@ mod list_skills_tests {
             "WebMCP",
             None,
             &json!({ "scope": "workspace", "query": "nonexistent-xyz" }),
+            None,
         )
         .await
         .unwrap();
         assert!(empty_match.contains("Tidak ada Agent Skill aktif yang cocok dengan filter"));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_exec_list_skills_filters_by_tool_pack() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_list_skills_pack_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let ws_dir = base_dir.join("ws");
+        let nb_plg_dir = base_dir.join("plugins").join("notebook-plg");
+        let code_plg_dir = base_dir.join("plugins").join("code-plg");
+        std::fs::create_dir_all(ws_dir.join(".airlock/skills/ws-thesis-note")).unwrap();
+        std::fs::create_dir_all(nb_plg_dir.join("skills/nb-qa")).unwrap();
+        std::fs::create_dir_all(code_plg_dir.join("skills/code-lint")).unwrap();
+
+        std::fs::write(
+            ws_dir.join(".airlock/skills/ws-thesis-note/SKILL.md"),
+            "---\nname: ws-thesis-note\ndescription: Workspace thesis notes.\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            nb_plg_dir.join("skills/nb-qa/SKILL.md"),
+            "---\nname: nb-qa\ndescription: Notebook academic QA skill.\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            code_plg_dir.join("skills/code-lint/SKILL.md"),
+            "---\nname: code-lint\ndescription: Coding linter skill.\n---\nBody",
+        )
+        .unwrap();
+
+        let state = AppState::new(ws_dir.clone());
+        {
+            let mut cfg = state.config.write().await;
+            cfg.installed_plugins.push(crate::plugins::InstalledPluginRecord {
+                id: "plg_nb_1".to_string(),
+                name: "airlock-notebook".to_string(),
+                version: "0.1.0".to_string(),
+                description: "Notebook".to_string(),
+                source: "local".to_string(),
+                install_dir: crate::workspace::clean_path_string(&nb_plg_dir),
+                enabled: true,
+                trusted: true,
+                manifest_sha256: "h1".to_string(),
+                pack_id: Some("notebook".to_string()),
+                ..Default::default()
+            });
+            cfg.installed_plugins.push(crate::plugins::InstalledPluginRecord {
+                id: "plg_code_1".to_string(),
+                name: "code-helper".to_string(),
+                version: "0.1.0".to_string(),
+                description: "Code helper".to_string(),
+                source: "local".to_string(),
+                install_dir: crate::workspace::clean_path_string(&code_plg_dir),
+                enabled: true,
+                trusted: true,
+                manifest_sha256: "h2".to_string(),
+                pack_id: Some("code".to_string()),
+                ..Default::default()
+            });
+        }
+
+        let nb_skills = exec_list_skills(&state, "WebMCP", None, &json!({}), Some("notebook"))
+            .await
+            .unwrap();
+        assert!(nb_skills.contains("`nb-qa`"), "got:\n{nb_skills}");
+        assert!(nb_skills.contains("`ws-thesis-note`"), "got:\n{nb_skills}");
+        assert!(!nb_skills.contains("`code-lint`"), "got:\n{nb_skills}");
+        assert!(!nb_skills.contains("`airlock-task-workflow`"), "got:\n{nb_skills}");
+
+        let code_skills = exec_list_skills(&state, "WebMCP", None, &json!({}), Some("code"))
+            .await
+            .unwrap();
+        assert!(code_skills.contains("`code-lint`"), "got:\n{code_skills}");
+        assert!(code_skills.contains("`ws-thesis-note`"), "got:\n{code_skills}");
+        assert!(
+            code_skills.contains("`airlock-task-workflow`"),
+            "got:\n{code_skills}"
+        );
+        assert!(!code_skills.contains("`nb-qa`"), "got:\n{code_skills}");
+
+        let unscoped = exec_list_skills(&state, "WebMCP", None, &json!({}), None)
+            .await
+            .unwrap();
+        assert!(unscoped.contains("`nb-qa`"));
+        assert!(unscoped.contains("`code-lint`"));
+        assert!(unscoped.contains("`ws-thesis-note`"));
+        assert!(unscoped.contains("`airlock-task-workflow`"));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

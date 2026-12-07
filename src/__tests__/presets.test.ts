@@ -46,4 +46,17 @@ describe("MCP Client Presets — ChatGPT Web & Dots (Jalur 1)", () => {
     expect(preset.content).toContain("https://<TUNNEL-BELUM-AKTIF>/mcp?profile=compact");
     expect(preset.instructions).toContain("Aktifkan Remote Tunnel permanen");
   });
+
+  it("includes domain pack URLs for gemini-web and notebook pack URL for chatgpt-dots", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+    const gemini = generateClientPreset("gemini-web", snap, true);
+    expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&surface=audit");
+    expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&surface=core");
+    expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=code");
+    expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=notebook");
+
+    const chatgpt = generateClientPreset("chatgpt-dots", snap, true);
+    expect(chatgpt.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=notebook");
+    expect(chatgpt.content).not.toContain("super_secret_token_should_not_leak");
+  });
 });

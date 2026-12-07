@@ -1731,6 +1731,7 @@ pub async fn handle_trigger_webhook(
         profile: None,
         mode: None,
         surface: None,
+        pack: None,
     };
     let principal = authenticate_request(&state, &headers, &tok_q, None).await;
     let is_master = matches!(principal, Some(AuthPrincipal::MasterToken));

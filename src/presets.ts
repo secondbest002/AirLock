@@ -79,6 +79,8 @@ export function generateClientPreset(
     const pathTokenCompactUrl = `${remoteBase}/mcp/${snap.auth_token}?profile=compact`;
     const taskAuditUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=audit`;
     const taskCoreUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=core`;
+    const taskCodePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=code`;
+    const taskNotebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
     return {
       title: "Gemini Web — Custom MCP Connector (Dual-Mode)",
       filename: "Gemini Web Connected Apps (Tailscale Funnel)",
@@ -107,6 +109,12 @@ export function generateClientPreset(
         `# 7. Dedicated Task Mode — Core Surface (Built-ins Only, Zero Downstream Context Bloat):`,
         taskCoreUrl,
         ``,
+        `# 8. Dedicated Task Mode — Code Pack (Domain Coding & Engineering):`,
+        taskCodePackUrl,
+        ``,
+        `# 9. Dedicated Task Mode — NotebookAir Pack (Academic Research & Skripsi):`,
+        taskNotebookPackUrl,
+        ``,
         `# Bearer Header (opsional):`,
         `Authorization: Bearer ${snap.auth_token}`,
       ].join("\n"),
@@ -123,6 +131,7 @@ export function generateClientPreset(
     const accuracyUrl = `${remoteBase}/mcp?profile=compact&mode=accuracy`;
     const hardcoreUrl = `${remoteBase}/mcp?profile=compact&mode=hardcore`;
     const fullUrl = `${remoteBase}/mcp?profile=full`;
+    const notebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
 
     const instructions = !tunnelBase
       ? "Aktifkan Remote Tunnel permanen terlebih dahulu (direkomendasikan Cloudflare Named Tunnel via TUNNEL_TOKEN atau Tailscale Funnel) untuk mendapatkan URL HTTPS stabil bagi ChatGPT Web & Dots."
@@ -149,6 +158,9 @@ export function generateClientPreset(
         ``,
         `# 5. Full Profile (Semua Tool Granular):`,
         fullUrl,
+        ``,
+        `# 6. Dedicated NotebookAir Pack (Academic Research & Skripsi):`,
+        notebookPackUrl,
         ``,
         `# Catatan Penting ChatGPT Web & Dots:`,
         `# - Pilih Authentication: OAuth (ChatGPT Web tidak mendukung static Bearer token pada Custom MCP Server).`,

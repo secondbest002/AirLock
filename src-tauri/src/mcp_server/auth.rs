@@ -15,6 +15,7 @@ pub struct TokenQuery {
     pub(crate) profile: Option<String>,
     pub(crate) mode: Option<String>,
     pub(crate) surface: Option<String>,
+    pub(crate) pack: Option<String>,
 }
 
 pub(super) fn extract_tool_profile(
@@ -69,6 +70,28 @@ pub(super) fn extract_tool_surface(
         return h_surf;
     }
     McpToolSurface::parse(default_surface).unwrap_or(McpToolSurface::Implement)
+}
+
+pub(super) fn extract_tool_pack(
+    headers: &HeaderMap,
+    query: &TokenQuery,
+    default_pack: Option<&str>,
+) -> Option<String> {
+    if let Some(q_pack) = query
+        .pack
+        .as_deref()
+        .and_then(crate::config::normalize_pack_id)
+    {
+        return Some(q_pack);
+    }
+    if let Some(h_pack) = headers
+        .get("x-airlock-pack")
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::config::normalize_pack_id)
+    {
+        return Some(h_pack);
+    }
+    default_pack.and_then(crate::config::normalize_pack_id)
 }
 
 pub(super) fn extract_pinned_workspace(headers: &HeaderMap, query: &TokenQuery) -> Option<String> {
@@ -236,6 +259,14 @@ fn build_safe_resource_query(query: &TokenQuery) -> Option<String> {
         ser.append_pair("surface", s);
         count += 1;
     }
+    if let Some(pack) = query
+        .pack
+        .as_deref()
+        .and_then(crate::config::normalize_pack_id)
+    {
+        ser.append_pair("pack", &pack);
+        count += 1;
+    }
     if count > 0 {
         Some(ser.finish())
     } else {
@@ -275,6 +306,7 @@ mod tests {
             profile: None,
             mode: None,
             surface: Some("audit".to_string()),
+            pack: None,
         };
         assert_eq!(
             extract_tool_surface(&headers, &q_override, "implement"),
@@ -287,6 +319,7 @@ mod tests {
             profile: None,
             mode: None,
             surface: None,
+            pack: None,
         };
         assert_eq!(
             extract_tool_surface(&headers, &q_empty, "implement"),
@@ -312,11 +345,60 @@ mod tests {
             profile: Some("compact".to_string()),
             mode: Some("task".to_string()),
             surface: Some("audit".to_string()),
+            pack: Some("Notebook".to_string()),
         };
         let qs = build_safe_resource_query(&q).expect("expected query string");
         assert!(qs.contains("surface=audit"), "qs={qs}");
+        assert!(qs.contains("pack=notebook"), "qs={qs}");
         assert!(qs.contains("profile=compact"), "qs={qs}");
         assert!(qs.contains("mode=task"), "qs={qs}");
         assert!(!qs.contains("secret-token"), "qs={qs}");
+    }
+
+    #[test]
+    fn test_extract_tool_pack_priority_and_sanitization() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-airlock-pack", HeaderValue::from_static("code"));
+
+        let q_override = TokenQuery {
+            token: None,
+            workspace: None,
+            profile: None,
+            mode: None,
+            surface: None,
+            pack: Some(" Notebook ".to_string()),
+        };
+        assert_eq!(
+            extract_tool_pack(&headers, &q_override, Some("fallback")),
+            Some("notebook".to_string())
+        );
+
+        let q_invalid = TokenQuery {
+            token: None,
+            workspace: None,
+            profile: None,
+            mode: None,
+            surface: None,
+            pack: Some("../evil".to_string()),
+        };
+        assert_eq!(
+            extract_tool_pack(&headers, &q_invalid, Some("fallback")),
+            Some("code".to_string())
+        );
+
+        let empty_headers = HeaderMap::new();
+        let q_empty = TokenQuery {
+            token: None,
+            workspace: None,
+            profile: None,
+            mode: None,
+            surface: None,
+            pack: None,
+        };
+        assert_eq!(
+            extract_tool_pack(&empty_headers, &q_empty, Some("Notebook")),
+            Some("notebook".to_string())
+        );
+        assert_eq!(extract_tool_pack(&empty_headers, &q_empty, None), None);
     }
 }

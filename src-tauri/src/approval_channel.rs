@@ -324,6 +324,7 @@ mod tests {
             profile: None,
             mode: None,
             surface: None,
+            pack: None,
         };
 
         // Unauthenticated call must be rejected with 401
@@ -336,6 +337,7 @@ mod tests {
                 profile: None,
                 mode: None,
                 surface: None,
+                pack: None,
             }),
         )
         .await
@@ -375,6 +377,7 @@ mod tests {
                 profile: None,
                 mode: None,
                 surface: None,
+                pack: None,
             }),
             Json(ResolveApprovalPayload {
                 decision: "accept".to_string(),

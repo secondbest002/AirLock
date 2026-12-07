@@ -12,6 +12,7 @@ pub(crate) struct RpcRequestContext<'a> {
     pub tool_profile: McpToolProfile,
     pub execution_mode: WebMcpExecutionMode,
     pub tool_surface: McpToolSurface,
+    pub tool_pack: Option<&'a str>,
     pub source: &'a str,
     pub session_id: Option<&'a str>,
     pub principal: Option<&'a AuthPrincipal>,
@@ -75,6 +76,14 @@ async fn build_effective_tools_list(
     .cloned()
     .unwrap_or_default();
 
+    let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
+    if pack_policy.is_domain_scoped() {
+        merged_tools.retain(|tool| {
+            let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            pack_policy.allows_builtin(name)
+        });
+    }
+
     if ctx.tool_surface == McpToolSurface::Audit {
         merged_tools.retain(|tool| {
             let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -82,7 +91,12 @@ async fn build_effective_tools_list(
         });
     }
 
-    let cfgs = state.resolved_downstream_mcps().await;
+    let cfgs: Vec<_> = state
+        .resolved_downstream_mcps()
+        .await
+        .into_iter()
+        .filter(|c| pack_policy.allows_downstream(c))
+        .collect();
     let downstream_count = cfgs.iter().filter(|c| c.enabled).count();
 
     match ctx.tool_surface {
@@ -124,6 +138,7 @@ async fn build_mcp_initialize_instructions(
     pinned_ws: Option<&str>,
     enable_delegation: bool,
     expose_skills: bool,
+    pack_policy: &crate::plugins::PackPolicy,
 ) -> String {
     let (workspaces_raw, cfg_def_id, auto_promote_secs, poll_wait_secs) = {
         let cfg = state.config.read().await;
@@ -217,23 +232,69 @@ async fn build_mcp_initialize_instructions(
         WebMcpExecutionMode::Accuracy => ", Mode: accuracy",
         WebMcpExecutionMode::Hardcore => ", Mode: hardcore",
     };
-    let body = match profile {
-        McpToolProfile::Compact => format!(
-            "AIRLOCK WEBMCP PROTOCOL (Profile: compact{mode_tag}):\n\
-            Active workspace(s): {ws_summary}.\n\
-            1. BATCH INSPECT: Start with `batch_inspect` (overview, find_patterns, outline_paths, searches, read_slices, symbol_reads). Issue independent read-only calls in parallel.\n\
-            2. ATOMIC EDITS: Use `multi_surgical_edit` (with `post_check_lsp: true` and/or `verify_command` when verifying); avoid re-reading edited files.\n\
-            3. COMMANDS & JOBS: Use `run_command` (`action='run'` auto-promotes at {auto_promote_secs}s; `action='poll'` waits {poll_wait_secs}s automatically). NEVER run `sleep`.\n\
-            4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across turns. {handoff_clause}{delegate_line}{skills_rules_line}"
-        ),
-        McpToolProfile::Full => format!(
-            "AIRLOCK MCP PROTOCOL (Profile: full{mode_tag}):\n\
-            Active workspace(s): {ws_summary}.\n\
-            1. MINIMIZE ROUND-TRIPS: Prefer `batch_inspect` (with `read_slices`/`symbol_reads`) and issue independent read-only calls in parallel.\n\
-            2. ATOMIC EDITS: Prefer `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`) or `surgical_edit`; avoid re-reading edited files.\n\
-            3. LONG COMMANDS: `run_command` / `run_command_compressed` auto-promotes after {auto_promote_secs}s; `poll` waits {poll_wait_secs}s. NEVER run `sleep`.\n\
-            4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across multi-turn sessions. {handoff_clause}{delegate_line}{skills_rules_line}"
-        ),
+    let body = match &pack_policy.kind {
+        crate::plugins::PackPolicyKind::Domain {
+            pack_id,
+            display_name,
+            has_active_provider,
+            ..
+        } => {
+            let domain_skills_line = if expose_skills && pack_policy.allows_builtin("list_skills")
+            {
+                "\n3. SKILLS & MEMORY: Call `list_skills` -> `load_skill(name)` (and `read_skill_resource`) before specialized domain workflows; persist state via `session_checkpoint` & `memory_ops`."
+            } else {
+                "\n3. STATE & MEMORY: Persist multi-turn state via `session_checkpoint` (`op='save'|'load'`) & `memory_ops`."
+            };
+            let domain_delegate_line =
+                if enable_delegation && pack_policy.allows_builtin("delegate_local_agent") {
+                    "\n4. LOCAL DELEGATION: Offload heavy verification via `delegate_local_agent(goal=..., mode='read_only')` without flooding this chat."
+                } else {
+                    ""
+                };
+            let body_lines = if !*has_active_provider {
+                format!(
+                    "WARNING: No enabled plugin/MCP server is registered for pack '{pack_id}'. \
+                    Install and enable a plugin declaring pack.id='{pack_id}' in AirLock -> Plugins, then reconnect.\n\
+                    1. WORKSPACE: Inspect mounted workspace paths with `list_workspaces`.\n\
+                    2. CHECKPOINT: Save session context with `session_checkpoint` once the pack plugin is enabled.{domain_skills_line}{domain_delegate_line}"
+                )
+            } else {
+                format!(
+                    "1. DOMAIN TOOLS FIRST: Use active `{pack_id}` MCP tools for domain indexing, search, and verification; inspect mounted paths with `list_workspaces`.\n\
+                    2. GROUNDED WORKFLOW: Follow domain `SKILL.md` playbooks and cite provenance.{domain_skills_line}{domain_delegate_line}\n\
+                    5. HANDOFF: Save `session_checkpoint(op='save', stage=...)` at milestone end to preserve state across turns."
+                )
+            };
+            format!(
+                "AIRLOCK WEBMCP PACK (Pack: {pack_id} [{display_name}]{mode_tag}):\n\
+                Active workspace(s): {ws_summary}.\n\
+                {body_lines}"
+            )
+        }
+        _ => {
+            let pack_tag = match &pack_policy.kind {
+                crate::plugins::PackPolicyKind::Code => ", Pack: code",
+                _ => "",
+            };
+            match profile {
+                McpToolProfile::Compact => format!(
+                    "AIRLOCK WEBMCP PROTOCOL (Profile: compact{mode_tag}{pack_tag}):\n\
+                    Active workspace(s): {ws_summary}.\n\
+                    1. BATCH INSPECT: Start with `batch_inspect` (overview, find_patterns, outline_paths, searches, read_slices, symbol_reads). Issue independent read-only calls in parallel.\n\
+                    2. ATOMIC EDITS: Use `multi_surgical_edit` (with `post_check_lsp: true` and/or `verify_command` when verifying); avoid re-reading edited files.\n\
+                    3. COMMANDS & JOBS: Use `run_command` (`action='run'` auto-promotes at {auto_promote_secs}s; `action='poll'` waits {poll_wait_secs}s automatically). NEVER run `sleep`.\n\
+                    4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across turns. {handoff_clause}{delegate_line}{skills_rules_line}"
+                ),
+                McpToolProfile::Full => format!(
+                    "AIRLOCK MCP PROTOCOL (Profile: full{mode_tag}{pack_tag}):\n\
+                    Active workspace(s): {ws_summary}.\n\
+                    1. MINIMIZE ROUND-TRIPS: Prefer `batch_inspect` (with `read_slices`/`symbol_reads`) and issue independent read-only calls in parallel.\n\
+                    2. ATOMIC EDITS: Prefer `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`) or `surgical_edit`; avoid re-reading edited files.\n\
+                    3. LONG COMMANDS: `run_command` / `run_command_compressed` auto-promotes after {auto_promote_secs}s; `poll` waits {poll_wait_secs}s. NEVER run `sleep`.\n\
+                    4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across multi-turn sessions. {handoff_clause}{delegate_line}{skills_rules_line}"
+                ),
+            }
+        }
     };
 
     if body.chars().count() > 1200 {
@@ -249,11 +310,19 @@ async fn build_mcp_initialize_instructions(
     }
 }
 
-async fn build_skills_rpc_list(state: &AppState, pinned_ws: Option<&str>) -> Vec<Value> {
+async fn build_skills_rpc_list(
+    state: &AppState,
+    pinned_ws: Option<&str>,
+    pack_policy: &crate::plugins::PackPolicy,
+) -> Vec<Value> {
     let skills = state.skills_for_context(pinned_ws).await;
     skills
         .into_iter()
-        .filter(|s| s.summary.enabled && s.summary.parse_error.is_none())
+        .filter(|s| {
+            s.summary.enabled
+                && s.summary.parse_error.is_none()
+                && pack_policy.allows_skill(s)
+        })
         .map(|s| {
             let uri = format!("skill://{}", s.summary.name);
             let resources: Vec<String> = s
@@ -299,6 +368,7 @@ pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Opt
             tool_profile: McpToolProfile::Full,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Implement,
+            tool_pack: None,
             source: "Stdio",
             session_id: None,
             principal: None,
@@ -321,6 +391,7 @@ pub(crate) async fn handle_single_rpc_with_context(
             tool_profile: McpToolProfile::Full,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Implement,
+            tool_pack: None,
             source: "WebMCP",
             session_id: None,
             principal: None,
@@ -354,6 +425,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             let expose_skills = state.config.read().await.webmcp_expose_skills;
             let enable_delegation = ctx.source == "WebMCP"
                 && crate::local_agent::has_delegation_provider_ready(state).await;
+            let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
             let instructions = build_mcp_initialize_instructions(
                 state,
                 ctx.tool_profile,
@@ -361,6 +433,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 pinned_ws,
                 enable_delegation,
                 expose_skills,
+                &pack_policy,
             )
             .await;
             json!({
@@ -414,7 +487,8 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     .max(1)
             };
             let guardrail_mode = state.guardrail_mode.read().await.clone();
-            let skills_list = build_skills_rpc_list(state, pinned_ws).await;
+            let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
+            let skills_list = build_skills_rpc_list(state, pinned_ws, &pack_policy).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -450,7 +524,8 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         "downstreamServersCount": downstream_count,
                         "guardrailMode": guardrail_mode,
                         "workspacesCount": workspaces_count,
-                        "pinnedWorkspace": pinned_ws
+                        "pinnedWorkspace": pinned_ws,
+                        "toolPack": pack_policy.pack_id()
                     },
                     "_meta": { "cacheControl": { "type": "ephemeral" } }
                 }
@@ -468,7 +543,8 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             })
         }
         "skills/list" => {
-            let skills_list = build_skills_rpc_list(state, pinned_ws).await;
+            let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
+            let skills_list = build_skills_rpc_list(state, pinned_ws, &pack_policy).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -740,6 +816,29 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     }
                 }
             }
+            let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
+            if let Some(active_pack) = pack_policy.pack_id() {
+                let allowed = if tool_name.contains("__") {
+                    let all_cfgs = state.resolved_downstream_mcps().await;
+                    pack_policy.allows_downstream_tool(&all_cfgs, tool_name)
+                } else {
+                    pack_policy.allows_builtin(tool_name)
+                };
+                if !allowed {
+                    let denied = crate::tools::ToolOutput::error(format!(
+                        "Tool '{tool_name}' tidak termasuk dalam scope pack aktif '{active_pack}'. \
+                        Gunakan konektor MCP tanpa ?pack={active_pack} atau pilih pack yang sesuai."
+                    ));
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "content": denied.to_mcp_content_json(),
+                            "isError": true
+                        }
+                    }));
+                }
+            }
             if let Some(task_cfg) = params.get("task").and_then(|v| v.as_object()) {
                 if tool_name.trim().is_empty() {
                     json!({
@@ -798,7 +897,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         )
                         .await
                     } else {
-                        crate::tools::execute_tool_with_webmcp_context(
+                        crate::tools::execute_tool_with_webmcp_pack_context(
                             Arc::clone(state),
                             ctx.source,
                             tool_name,
@@ -807,6 +906,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                             None,
                             ctx.session_id,
                             ctx.execution_mode,
+                            ctx.tool_pack,
                         )
                         .await
                     }
@@ -940,6 +1040,7 @@ mod init_instructions_tests {
         std::fs::create_dir_all(&base_dir).unwrap();
 
         let state = AppState::new(base_dir.clone());
+        let unscoped = crate::plugins::PackPolicy::unscoped();
         let instr = build_mcp_initialize_instructions(
             &state,
             McpToolProfile::Compact,
@@ -947,6 +1048,7 @@ mod init_instructions_tests {
             None,
             true,
             true,
+            &unscoped,
         )
         .await;
 
@@ -968,6 +1070,7 @@ mod init_instructions_tests {
         std::fs::create_dir_all(&base_dir).unwrap();
 
         let state = AppState::new(base_dir.clone());
+        let unscoped = crate::plugins::PackPolicy::unscoped();
         let chat_instr = build_mcp_initialize_instructions(
             &state,
             McpToolProfile::Compact,
@@ -975,6 +1078,7 @@ mod init_instructions_tests {
             None,
             true,
             true,
+            &unscoped,
         )
         .await;
         let task_instr = build_mcp_initialize_instructions(
@@ -984,6 +1088,7 @@ mod init_instructions_tests {
             None,
             true,
             true,
+            &unscoped,
         )
         .await;
 
@@ -1082,6 +1187,7 @@ mod init_instructions_tests {
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Implement,
+            tool_pack: None,
             source: "WebMCP",
             session_id: None,
             principal: Some(&principal),
@@ -1156,6 +1262,7 @@ mod init_instructions_tests {
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Implement,
+            tool_pack: None,
             source: "WebMCP",
             session_id: Some("sess-sub-1"),
             principal: None,
@@ -1218,6 +1325,7 @@ mod init_instructions_tests {
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Audit,
+            tool_pack: None,
             source: "WebMCP",
             session_id: None,
             principal: None,
@@ -1307,6 +1415,7 @@ mod init_instructions_tests {
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Core,
+            tool_pack: None,
             source: "WebMCP",
             session_id: None,
             principal: None,
@@ -1341,6 +1450,7 @@ mod init_instructions_tests {
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
             tool_surface: McpToolSurface::Implement,
+            tool_pack: None,
             source: "WebMCP",
             session_id: None,
             principal: Some(&principal),
@@ -1359,6 +1469,356 @@ mod init_instructions_tests {
             .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
             .collect();
         assert_eq!(scoped_names, vec!["batch_inspect".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_tool_pack_filtering_isolation_and_backward_compat() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_rpc_pack_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let ws_dir = base_dir.join("ws");
+        let nb_plg_dir = base_dir.join("plugins").join("airlock-notebook");
+        let code_plg_dir = base_dir.join("plugins").join("code-helper");
+        std::fs::create_dir_all(ws_dir.join(".airlock/skills/ws-thesis")).unwrap();
+        std::fs::create_dir_all(nb_plg_dir.join("skills/research-qa")).unwrap();
+        std::fs::create_dir_all(code_plg_dir.join("skills/rust-lint")).unwrap();
+
+        std::fs::write(
+            ws_dir.join(".airlock/skills/ws-thesis/SKILL.md"),
+            "---\nname: ws-thesis\ndescription: Workspace thesis rules\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            nb_plg_dir.join("skills/research-qa/SKILL.md"),
+            "---\nname: research-qa\ndescription: Grounded PDF QA\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            code_plg_dir.join("skills/rust-lint/SKILL.md"),
+            "---\nname: rust-lint\ndescription: Rust lint helper\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(
+            nb_plg_dir.join("plugin.json"),
+            r#"{
+              "name": "airlock-notebook",
+              "version": "0.1.0",
+              "pack": {
+                "id": "notebook",
+                "display_name": "NotebookAir",
+                "builtin_allowlist": [
+                  "list_workspaces",
+                  "list_skills",
+                  "load_skill",
+                  "read_skill_resource",
+                  "delegate_local_agent",
+                  "session_checkpoint",
+                  "memory_ops"
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nb_plg_dir.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "notebook": {
+                  "transport": "stdio",
+                  "command": "uv",
+                  "args": ["run", "python", "server.py"],
+                  "lazy": true
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let state = Arc::new(AppState::new(ws_dir.clone()));
+        {
+            let mut cfg = state.config.write().await;
+            cfg.webmcp_expose_skills = true;
+            cfg.installed_plugins.push(crate::plugins::InstalledPluginRecord {
+                id: "plg_notebook_1".to_string(),
+                name: "airlock-notebook".to_string(),
+                version: "0.1.0".to_string(),
+                description: "NotebookAir".to_string(),
+                source: "local".to_string(),
+                install_dir: clean_path_string(&nb_plg_dir),
+                enabled: true,
+                trusted: true,
+                manifest_sha256: "h_nb".to_string(),
+                pack_id: Some("notebook".to_string()),
+                pack_display_name: Some("NotebookAir".to_string()),
+                pack_builtin_allowlist: vec![
+                    "list_workspaces".to_string(),
+                    "list_skills".to_string(),
+                    "load_skill".to_string(),
+                    "read_skill_resource".to_string(),
+                    "delegate_local_agent".to_string(),
+                    "session_checkpoint".to_string(),
+                    "memory_ops".to_string(),
+                ],
+                ..Default::default()
+            });
+            cfg.installed_plugins.push(crate::plugins::InstalledPluginRecord {
+                id: "plg_code_1".to_string(),
+                name: "code-helper".to_string(),
+                version: "0.1.0".to_string(),
+                description: "Code helper".to_string(),
+                source: "local".to_string(),
+                install_dir: clean_path_string(&code_plg_dir),
+                enabled: true,
+                trusted: true,
+                manifest_sha256: "h_code".to_string(),
+                pack_id: Some("code".to_string()),
+                ..Default::default()
+            });
+            cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
+                id: "srv-github".to_string(),
+                name: "GitHub".to_string(),
+                namespace: "github".to_string(),
+                transport: "http".to_string(),
+                url: "http://127.0.0.1:9".to_string(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: std::collections::HashMap::new(),
+                headers: std::collections::HashMap::new(),
+                plugin_id: None,
+                pack_id: None,
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                idle_timeout_secs: 0,
+                lazy: false,
+            });
+        }
+        {
+            let mut rt_map = state.mcp_hub.runtimes.write().await;
+            let nb_rt = rt_map.entry("plg_notebook_1::notebook".to_string()).or_default();
+            nb_rt.status = "connected".to_string();
+            nb_rt.tools = vec![json!({ "name": "notebook_search", "description": "Search papers" })];
+
+            let gh_rt = rt_map.entry("srv-github".to_string()).or_default();
+            gh_rt.status = "connected".to_string();
+            gh_rt.tools = vec![json!({ "name": "list_issues", "description": "List issues" })];
+        }
+
+        // 1. Notebook pack (Compact & Full): hides coding built-ins, exposes notebook tools & skills
+        let nb_ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Task,
+            tool_surface: McpToolSurface::Implement,
+            tool_pack: Some("notebook"),
+            source: "WebMCP",
+            session_id: None,
+            principal: None,
+        };
+        let nb_list = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+            nb_ctx,
+        )
+        .await
+        .unwrap();
+        let nb_names: Vec<String> = nb_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(nb_names.contains(&"list_workspaces".to_string()));
+        assert!(nb_names.contains(&"list_skills".to_string()));
+        assert!(nb_names.contains(&"load_skill".to_string()));
+        assert!(nb_names.contains(&"read_skill_resource".to_string()));
+        assert!(nb_names.contains(&"session_checkpoint".to_string()));
+        assert!(nb_names.contains(&"notebook__notebook_search".to_string()));
+        assert!(!nb_names.contains(&"multi_surgical_edit".to_string()));
+        assert!(!nb_names.contains(&"lsp_query".to_string()));
+        assert!(!nb_names.contains(&"git_ops".to_string()));
+        assert!(!nb_names.contains(&"run_command".to_string()));
+        assert!(!nb_names.contains(&"write_file_jailed".to_string()));
+        assert!(!nb_names.contains(&"github__list_issues".to_string()));
+
+        let nb_full_ctx = RpcRequestContext {
+            tool_profile: McpToolProfile::Full,
+            ..nb_ctx
+        };
+        let nb_discover = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}),
+            nb_full_ctx,
+        )
+        .await
+        .unwrap();
+        let nb_full_names: Vec<String> = nb_discover["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(nb_full_names.contains(&"memory_ops".to_string()));
+        assert!(!nb_full_names.contains(&"multi_surgical_edit".to_string()));
+        assert_eq!(nb_discover["result"]["hub"]["toolPack"], json!("notebook"));
+
+        let nb_skill_names: Vec<String> = nb_discover["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(nb_skill_names.contains(&"research-qa".to_string()));
+        assert!(nb_skill_names.contains(&"ws-thesis".to_string()));
+        assert!(!nb_skill_names.contains(&"rust-lint".to_string()));
+        assert!(!nb_skill_names.contains(&"airlock-task-workflow".to_string()));
+
+        // 2. Runtime tools/call enforcement under ?pack=notebook
+        for denied_tool in [
+            "multi_surgical_edit",
+            "lsp_query",
+            "git_ops",
+            "run_command",
+            "github__list_issues",
+        ] {
+            let denied = handle_single_rpc_with_request_context(
+                &state,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": { "name": denied_tool, "arguments": {} }
+                }),
+                nb_ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                denied["result"]["isError"],
+                Value::Bool(true),
+                "expected pack denial for {denied_tool}: {denied}"
+            );
+        }
+
+        let ws_ok = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "list_workspaces", "arguments": {} }
+            }),
+            nb_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws_ok["result"]["isError"], Value::Bool(false));
+
+        let skills_ok = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "list_skills", "arguments": {} }
+            }),
+            nb_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(skills_ok["result"]["isError"], Value::Bool(false));
+        let skills_text = skills_ok["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(skills_text.contains("`research-qa`"));
+        assert!(!skills_text.contains("`rust-lint`"));
+
+        // 3. initialize instructions branch cleanly for active and missing domain packs
+        let init_nb = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 6, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            nb_ctx,
+        )
+        .await
+        .unwrap();
+        let instr_nb = init_nb["result"]["instructions"].as_str().unwrap();
+        assert!(instr_nb.contains("Pack: notebook [NotebookAir]"));
+        assert!(!instr_nb.contains("multi_surgical_edit"));
+        assert!(!instr_nb.contains("WARNING:"));
+
+        let missing_ctx = RpcRequestContext {
+            tool_pack: Some("missingpack"),
+            ..nb_ctx
+        };
+        let init_missing = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            missing_ctx,
+        )
+        .await
+        .unwrap();
+        let instr_missing = init_missing["result"]["instructions"].as_str().unwrap();
+        assert!(instr_missing.contains("WARNING: No enabled plugin/MCP server is registered for pack 'missingpack'"));
+
+        // 4. ?pack=code excludes notebook downstream & skills while keeping code tools
+        let code_ctx = RpcRequestContext {
+            tool_pack: Some("code"),
+            ..nb_ctx
+        };
+        let code_list = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {}}),
+            code_ctx,
+        )
+        .await
+        .unwrap();
+        let code_names: Vec<String> = code_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(code_names.contains(&"multi_surgical_edit".to_string()));
+        assert!(code_names.contains(&"github__list_issues".to_string()));
+        assert!(!code_names.contains(&"notebook__notebook_search".to_string()));
+
+        let code_skills = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 9, "method": "skills/list", "params": {}}),
+            code_ctx,
+        )
+        .await
+        .unwrap();
+        let code_skill_names: Vec<String> = code_skills["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(code_skill_names.contains(&"rust-lint".to_string()));
+        assert!(!code_skill_names.contains(&"research-qa".to_string()));
+
+        // 5. Omitting pack preserves 100% backward compatibility
+        let unscoped_ctx = RpcRequestContext {
+            tool_pack: None,
+            ..nb_ctx
+        };
+        let unscoped_list = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}}),
+            unscoped_ctx,
+        )
+        .await
+        .unwrap();
+        let unscoped_names: Vec<String> = unscoped_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(unscoped_names.contains(&"multi_surgical_edit".to_string()));
+        assert!(unscoped_names.contains(&"github__list_issues".to_string()));
+        assert!(unscoped_names.contains(&"notebook__notebook_search".to_string()));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

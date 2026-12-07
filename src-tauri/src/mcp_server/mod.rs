@@ -117,6 +117,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             HeaderName::from_static("x-airlock-profile"),
             HeaderName::from_static("x-airlock-mode"),
             HeaderName::from_static("x-airlock-surface"),
+            HeaderName::from_static("x-airlock-pack"),
         ])
         .expose_headers([
             HeaderName::from_static("mcp-session-id"),

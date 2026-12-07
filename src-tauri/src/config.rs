@@ -156,6 +156,21 @@ impl WebMcpExecutionMode {
     }
 }
 
+pub fn normalize_pack_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
 fn default_webmcp_default_profile() -> String {
     "compact".to_string()
 }
@@ -220,6 +235,8 @@ pub struct DownstreamMcpConfig {
     pub headers: HashMap<String, String>,
     #[serde(default)]
     pub plugin_id: Option<String>,
+    #[serde(default)]
+    pub pack_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -353,6 +370,8 @@ pub struct AppConfig {
     pub webmcp_execution_mode: String,
     #[serde(default = "default_webmcp_tool_surface")]
     pub webmcp_tool_surface: String,
+    #[serde(default)]
+    pub webmcp_default_pack: Option<String>,
     #[serde(default = "default_webmcp_rpc_timeout_secs")]
     pub webmcp_rpc_timeout_secs: u64,
     #[serde(default = "default_webmcp_auto_promote_secs")]
@@ -430,6 +449,7 @@ impl Default for AppConfig {
             webmcp_default_profile: default_webmcp_default_profile(),
             webmcp_execution_mode: default_webmcp_execution_mode(),
             webmcp_tool_surface: default_webmcp_tool_surface(),
+            webmcp_default_pack: None,
             webmcp_rpc_timeout_secs: default_webmcp_rpc_timeout_secs(),
             webmcp_auto_promote_secs: default_webmcp_auto_promote_secs(),
             webmcp_poll_wait_secs: default_webmcp_poll_wait_secs(),
@@ -666,6 +686,7 @@ mod tests {
         assert!(!cfg.webmcp_sse_keepalive);
         assert!(!cfg.webmcp_allow_write_delegation);
         assert!(!cfg.webmcp_expose_skills);
+        assert!(cfg.webmcp_default_pack.is_none());
         assert!(cfg.webmcp_session_harness);
         assert!(!cfg.webmcp_auto_verify_on_edit);
         assert!(cfg.webmcp_auto_handoff_dir);
@@ -735,5 +756,27 @@ mod tests {
         let enabled: AppConfig =
             serde_json::from_str(r#"{"webmcp_allow_image_content": true}"#).unwrap();
         assert!(enabled.webmcp_allow_image_content);
+    }
+
+    #[test]
+    fn test_normalize_pack_id_and_downstream_pack_serde() {
+        assert_eq!(normalize_pack_id(" Notebook "), Some("notebook".to_string()));
+        assert_eq!(normalize_pack_id("my-pack_2"), Some("my-pack_2".to_string()));
+        assert_eq!(normalize_pack_id(""), None);
+        assert_eq!(normalize_pack_id("   "), None);
+        assert_eq!(normalize_pack_id("../evil"), None);
+        assert_eq!(normalize_pack_id("bad space"), None);
+        assert_eq!(normalize_pack_id(&"a".repeat(65)), None);
+
+        let legacy_downstream: DownstreamMcpConfig = serde_json::from_str(
+            r#"{
+                "id": "srv-1",
+                "name": "Legacy",
+                "namespace": "legacy",
+                "transport": "stdio"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_downstream.pack_id, None);
     }
 }

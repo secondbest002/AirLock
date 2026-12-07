@@ -93,6 +93,16 @@ where
     Ok(opt.and_then(|val| format_author_value(&val)))
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginPackManifest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub builtin_allowlist: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
     #[serde(default)]
@@ -107,6 +117,8 @@ pub struct PluginManifest {
     pub homepage: Option<String>,
     #[serde(default, alias = "keywords")]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub pack: Option<PluginPackManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +180,12 @@ pub struct InstalledPluginRecord {
     pub last_scan_hash: Option<String>,
     #[serde(default)]
     pub tool_schema_hashes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pack_id: Option<String>,
+    #[serde(default)]
+    pub pack_display_name: Option<String>,
+    #[serde(default)]
+    pub pack_builtin_allowlist: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -465,6 +483,7 @@ fn load_or_synthesize_manifest(dir: &Path) -> Result<(PluginManifest, Vec<String
             author: None,
             homepage: None,
             tags: Vec::new(),
+            pack: None,
         },
         vec!["plugin.json tidak ditemukan — metadata nama/versi dibuat otomatis dari nama folder.".to_string()],
     ))
@@ -500,6 +519,275 @@ fn allocate_unique_namespace(base: &str, used: &mut HashSet<String>) -> String {
     fallback
 }
 
+pub fn effective_plugin_pack(plugin: &InstalledPluginRecord) -> Option<PluginPackManifest> {
+    if let Some(id) = plugin
+        .pack_id
+        .as_deref()
+        .and_then(crate::config::normalize_pack_id)
+    {
+        return Some(PluginPackManifest {
+            id,
+            display_name: plugin
+                .pack_display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            builtin_allowlist: plugin
+                .pack_builtin_allowlist
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        });
+    }
+    let dir_trim = plugin.install_dir.trim();
+    if dir_trim.is_empty() {
+        return None;
+    }
+    let Ok((manifest, _)) = load_or_synthesize_manifest(Path::new(dir_trim)) else {
+        return None;
+    };
+    let pack = manifest.pack?;
+    let id = crate::config::normalize_pack_id(&pack.id)?;
+    Some(PluginPackManifest {
+        id,
+        display_name: pack
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        builtin_allowlist: pack
+            .builtin_allowlist
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    })
+}
+
+pub const DEFAULT_NON_CODE_PACK_BUILTINS: &[&str] = &[
+    "list_workspaces",
+    "list_skills",
+    "load_skill",
+    "read_skill_resource",
+    "delegate_local_agent",
+    "session_checkpoint",
+    "memory_ops",
+];
+
+#[derive(Debug, Clone)]
+pub enum PackPolicyKind {
+    Unscoped,
+    Code,
+    Domain {
+        pack_id: String,
+        display_name: String,
+        matched_plugin_ids: Vec<String>,
+        builtin_allowlist: Vec<String>,
+        has_active_provider: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PackPolicy {
+    pub kind: PackPolicyKind,
+    non_code_plugin_ids: HashSet<String>,
+}
+
+impl PackPolicy {
+    pub fn unscoped() -> Self {
+        Self {
+            kind: PackPolicyKind::Unscoped,
+            non_code_plugin_ids: HashSet::new(),
+        }
+    }
+
+    pub fn pack_id(&self) -> Option<&str> {
+        match &self.kind {
+            PackPolicyKind::Unscoped => None,
+            PackPolicyKind::Code => Some("code"),
+            PackPolicyKind::Domain { pack_id, .. } => Some(pack_id.as_str()),
+        }
+    }
+
+    pub fn is_domain_scoped(&self) -> bool {
+        matches!(self.kind, PackPolicyKind::Domain { .. })
+    }
+
+    pub fn allows_builtin(&self, tool_name: &str) -> bool {
+        match &self.kind {
+            PackPolicyKind::Unscoped | PackPolicyKind::Code => true,
+            PackPolicyKind::Domain {
+                builtin_allowlist, ..
+            } => builtin_allowlist.iter().any(|allowed| allowed == tool_name),
+        }
+    }
+
+    pub fn allows_downstream(&self, cfg: &DownstreamMcpConfig) -> bool {
+        match &self.kind {
+            PackPolicyKind::Unscoped => true,
+            PackPolicyKind::Code => {
+                if let Some(ref pid) = cfg.plugin_id {
+                    if self.non_code_plugin_ids.contains(pid) {
+                        return false;
+                    }
+                }
+                match cfg
+                    .pack_id
+                    .as_deref()
+                    .and_then(crate::config::normalize_pack_id)
+                    .as_deref()
+                {
+                    None | Some("code") => true,
+                    Some(_) => false,
+                }
+            }
+            PackPolicyKind::Domain {
+                pack_id,
+                matched_plugin_ids,
+                ..
+            } => {
+                cfg.pack_id
+                    .as_deref()
+                    .and_then(crate::config::normalize_pack_id)
+                    .as_deref()
+                    == Some(pack_id.as_str())
+                    || cfg
+                        .plugin_id
+                        .as_ref()
+                        .map(|pid| matched_plugin_ids.contains(pid))
+                        .unwrap_or(false)
+            }
+        }
+    }
+
+    pub fn allows_downstream_tool(
+        &self,
+        cfgs: &[DownstreamMcpConfig],
+        namespaced_tool_name: &str,
+    ) -> bool {
+        if matches!(self.kind, PackPolicyKind::Unscoped) {
+            return true;
+        }
+        let Some((ns, _raw_tool)) = namespaced_tool_name.split_once("__") else {
+            return false;
+        };
+        cfgs.iter()
+            .find(|c| c.enabled && (sanitize_namespace(&c.namespace) == ns || c.namespace == ns))
+            .map(|c| self.allows_downstream(c))
+            .unwrap_or(false)
+    }
+
+    pub fn allows_skill(&self, skill: &SkillEntry) -> bool {
+        match &self.kind {
+            PackPolicyKind::Unscoped => true,
+            PackPolicyKind::Code => match skill.summary.scope {
+                SkillScope::Plugin => !skill
+                    .summary
+                    .plugin_id
+                    .as_ref()
+                    .map(|pid| self.non_code_plugin_ids.contains(pid))
+                    .unwrap_or(false),
+                SkillScope::Workspace | SkillScope::Global => true,
+            },
+            PackPolicyKind::Domain {
+                matched_plugin_ids, ..
+            } => match skill.summary.scope {
+                SkillScope::Workspace => true,
+                SkillScope::Plugin => skill
+                    .summary
+                    .plugin_id
+                    .as_ref()
+                    .map(|pid| matched_plugin_ids.contains(pid))
+                    .unwrap_or(false),
+                SkillScope::Global => false,
+            },
+        }
+    }
+}
+
+pub async fn resolve_pack_policy(state: &AppState, tool_pack: Option<&str>) -> PackPolicy {
+    let Some(norm_pack) = tool_pack.and_then(crate::config::normalize_pack_id) else {
+        return PackPolicy::unscoped();
+    };
+    let (plugins, manual_downstreams) = {
+        let cfg = state.config.read().await;
+        (cfg.installed_plugins.clone(), cfg.downstream_mcps.clone())
+    };
+    let mut non_code_plugin_ids = HashSet::new();
+    for plugin in &plugins {
+        if plugin.enabled && plugin.trusted {
+            if let Some(pack) = effective_plugin_pack(plugin) {
+                if pack.id != "code" {
+                    non_code_plugin_ids.insert(plugin.id.clone());
+                }
+            }
+        }
+    }
+
+    if norm_pack == "code" {
+        return PackPolicy {
+            kind: PackPolicyKind::Code,
+            non_code_plugin_ids,
+        };
+    }
+
+    let mut matched_plugin_ids = Vec::new();
+    let mut display_name: Option<String> = None;
+    let mut allowlist_seen = HashSet::new();
+    let mut builtin_allowlist = Vec::new();
+
+    for plugin in &plugins {
+        if !plugin.enabled || !plugin.trusted {
+            continue;
+        }
+        let Some(pack) = effective_plugin_pack(plugin) else {
+            continue;
+        };
+        if pack.id != norm_pack {
+            continue;
+        }
+        matched_plugin_ids.push(plugin.id.clone());
+        if display_name.is_none() {
+            display_name = pack.display_name;
+        }
+        for tool in pack.builtin_allowlist {
+            if allowlist_seen.insert(tool.clone()) {
+                builtin_allowlist.push(tool);
+            }
+        }
+    }
+
+    if builtin_allowlist.is_empty() {
+        builtin_allowlist = DEFAULT_NON_CODE_PACK_BUILTINS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    let has_manual_provider = manual_downstreams.iter().any(|c| {
+        c.enabled
+            && c.pack_id
+                .as_deref()
+                .and_then(crate::config::normalize_pack_id)
+                .as_deref()
+                == Some(norm_pack.as_str())
+    });
+    let has_active_provider = !matched_plugin_ids.is_empty() || has_manual_provider;
+
+    PackPolicy {
+        kind: PackPolicyKind::Domain {
+            display_name: display_name.unwrap_or_else(|| norm_pack.clone()),
+            pack_id: norm_pack,
+            matched_plugin_ids,
+            builtin_allowlist,
+            has_active_provider,
+        },
+        non_code_plugin_ids,
+    }
+}
+
 pub fn materialize_plugin_mcp_configs(
     plugin: &InstalledPluginRecord,
     secret_map: Option<&HashMap<String, String>>,
@@ -519,6 +807,7 @@ pub fn materialize_plugin_mcp_configs(
         mcp_file.mcp_servers.into_iter().collect();
     let multi_server = sorted_servers.len() > 1;
     let plugin_slug = sanitize_plugin_slug(&plugin.name);
+    let effective_pack_id = effective_plugin_pack(plugin).map(|p| p.id);
     let mut out = Vec::with_capacity(sorted_servers.len());
 
     for (server_key, def) in sorted_servers {
@@ -604,6 +893,7 @@ pub fn materialize_plugin_mcp_configs(
             env,
             headers,
             plugin_id: Some(plugin.id.clone()),
+            pack_id: effective_pack_id.clone(),
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
@@ -1138,6 +1428,23 @@ pub async fn confirm_install_plugin(
             .collect()
     };
 
+    let (pack_id, pack_display_name, pack_builtin_allowlist) = match staged.manifest.pack {
+        Some(pack) => (
+            crate::config::normalize_pack_id(&pack.id),
+            pack.display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            pack.builtin_allowlist
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        ),
+        None => (None, None, Vec::new()),
+    };
+
     let record = InstalledPluginRecord {
         id: plugin_id.clone(),
         name: staged.manifest.name,
@@ -1159,6 +1466,9 @@ pub async fn confirm_install_plugin(
         last_scan_severity: staged.security_scan.as_ref().map(|r| r.max_severity),
         last_scan_hash: staged.security_scan.as_ref().map(|r| r.content_hash.clone()),
         tool_schema_hashes: BTreeMap::new(),
+        pack_id,
+        pack_display_name,
+        pack_builtin_allowlist,
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&record) {
@@ -2701,6 +3011,92 @@ mod tests {
                 .any(|i| i.category == "missing_secret" && i.message.contains("DOCTOR_TOKEN")),
             "expected missing_secret issue"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_pack_policy_resolution_and_materialization() {
+        let base = std::env::temp_dir().join("smart_mcp_pack_policy_test");
+        let _ = fs::remove_dir_all(&base);
+        let plg_dir = base.join("airlock-notebook");
+        fs::create_dir_all(&plg_dir).unwrap();
+        fs::write(
+            plg_dir.join("plugin.json"),
+            r#"{
+              "name": "airlock-notebook",
+              "version": "0.1.0",
+              "pack": {
+                "id": "notebook",
+                "display_name": "NotebookAir",
+                "builtin_allowlist": ["list_workspaces", "list_skills", "memory_ops"]
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            plg_dir.join("mcp.json"),
+            r#"{
+              "mcpServers": {
+                "notebook": {
+                  "transport": "stdio",
+                  "command": "uv",
+                  "args": ["run", "python", "server.py"],
+                  "lazy": true
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let record = InstalledPluginRecord {
+            id: "plg_notebook_1".to_string(),
+            name: "airlock-notebook".to_string(),
+            version: "0.1.0".to_string(),
+            description: "Notebook".to_string(),
+            source: "local".to_string(),
+            install_dir: clean_path_string(&plg_dir),
+            enabled: true,
+            trusted: true,
+            manifest_sha256: "abc".to_string(),
+            pack_id: Some("notebook".to_string()),
+            pack_display_name: Some("NotebookAir".to_string()),
+            pack_builtin_allowlist: vec![
+                "list_workspaces".to_string(),
+                "list_skills".to_string(),
+                "memory_ops".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        let mut used_ns = HashSet::new();
+        let materialized = materialize_plugin_mcp_configs(&record, None, &mut used_ns);
+        assert_eq!(materialized.len(), 1);
+        assert_eq!(materialized[0].pack_id.as_deref(), Some("notebook"));
+
+        let state = AppState::new(base.clone());
+        state.config.write().await.installed_plugins.push(record);
+
+        let nb_policy = resolve_pack_policy(&state, Some("Notebook")).await;
+        assert_eq!(nb_policy.pack_id(), Some("notebook"));
+        assert!(nb_policy.is_domain_scoped());
+        assert!(nb_policy.allows_builtin("list_workspaces"));
+        assert!(nb_policy.allows_builtin("memory_ops"));
+        assert!(!nb_policy.allows_builtin("multi_surgical_edit"));
+        assert!(nb_policy.allows_downstream(&materialized[0]));
+        assert!(nb_policy.allows_downstream_tool(&materialized, "notebook__notebook_search"));
+        assert!(!nb_policy.allows_downstream_tool(&materialized, "github__list_issues"));
+
+        let code_policy = resolve_pack_policy(&state, Some("code")).await;
+        assert_eq!(code_policy.pack_id(), Some("code"));
+        assert!(!code_policy.is_domain_scoped());
+        assert!(code_policy.allows_builtin("multi_surgical_edit"));
+        assert!(!code_policy.allows_downstream(&materialized[0]));
+
+        let unscoped = resolve_pack_policy(&state, None).await;
+        assert_eq!(unscoped.pack_id(), None);
+        assert!(unscoped.allows_builtin("multi_surgical_edit"));
+        assert!(unscoped.allows_downstream(&materialized[0]));
 
         let _ = fs::remove_dir_all(&base);
     }
