@@ -73,7 +73,7 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
       lastLineEl.title = preview;
       lastLineEl.classList.remove("is-empty");
     } else {
-      lastLineEl.textContent = isRunning ? "↳ (menunggu output...)" : "↳ (tanpa output)";
+      lastLineEl.textContent = isRunning ? "↳ (waiting for output...)" : "↳ (no output)";
       lastLineEl.title = "";
       lastLineEl.classList.add("is-empty");
     }
@@ -99,15 +99,15 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
         idleHint.className = "job-idle-hint is-silent";
         idleHint.title =
           stallHint ||
-          "Belum ada baris output baru — kemungkinan sedang kompilasi berat atau menunggu prompt.";
+          "No new output lines yet — likely compiling or awaiting prompt.";
       } else if (job.line_count > 0) {
         idleHint.textContent = "active";
         idleHint.className = "job-idle-hint is-active";
-        idleHint.title = `Output terakhir ${idleSecs}s lalu`;
+        idleHint.title = `Last output ${idleSecs}s ago`;
       } else {
         idleHint.textContent = "starting";
         idleHint.className = "job-idle-hint";
-        idleHint.title = "Proses baru dijalankan";
+        idleHint.title = "Process just started";
       }
     } else {
       idleHint.hidden = true;
@@ -135,8 +135,8 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
     progressTrack.hidden = isRunning && timeoutSecs <= 0;
     progressTrack.title =
       timeoutSecs > 0
-        ? `Durasi: ${job.elapsed_secs}s dari batas timeout ${timeoutSecs}s`
-        : `Durasi: ${job.elapsed_secs}s`;
+        ? `Duration: ${job.elapsed_secs}s of ${timeoutSecs}s timeout`
+        : `Duration: ${job.elapsed_secs}s`;
     progressFill.style.width = `${pct}%`;
     progressFill.className = `job-progress-fill ${
       isRunning
@@ -168,7 +168,7 @@ function buildJobCard(
   card.dataset.jobId = job.job_id;
   card.tabIndex = 0;
   card.setAttribute("role", "button");
-  card.setAttribute("aria-label", `Buka logs untuk ${job.job_id}`);
+  card.setAttribute("aria-label", `Open logs for ${job.job_id}`);
 
   const openLogs = (): void => {
     const latest = latestJobsById.get(job.job_id) ?? job;
@@ -227,9 +227,9 @@ function buildJobCard(
       await invoke("stop_background_job", { jobId: job.job_id });
       const next = await invoke<DashboardSnapshot>("get_dashboard_state");
       onSnapshot(next);
-      setToast(`Job ${job.job_id} dihentikan.`);
+      setToast(`Job ${job.job_id} stopped.`);
     } catch (err) {
-      setToast(`Gagal stop job: ${String(err)}`);
+      setToast(`Failed to stop job: ${String(err)}`);
     }
   });
   actWrap.appendChild(stopBtn);
@@ -294,7 +294,7 @@ export function renderBackgroundJobs(
   if (jobs.length === 0) {
     const empty = document.createElement("div");
     empty.className = "traffic-empty";
-    empty.textContent = "Belum ada background command job yang dijalankan.";
+    empty.textContent = "No background command jobs running yet.";
     host.replaceChildren(empty);
     return;
   }
@@ -335,7 +335,7 @@ export function renderActiveLspServers(
   if (servers.length === 0) {
     const empty = document.createElement("div");
     empty.className = "traffic-empty";
-    empty.textContent = "Belum ada LSP server aktif (lazy spawn saat tool lsp_* dipanggil).";
+    empty.textContent = "No active LSP servers (lazy spawned when lsp_* tools are called).";
     host.appendChild(empty);
     return;
   }
@@ -374,9 +374,9 @@ export function renderActiveLspServers(
       try {
         const snap = await invoke<DashboardSnapshot>("stop_lsp_server", { key: srv.key });
         onSnapshot(snap);
-        setToast(`LSP '${srv.lang_id}' (@${srv.workspace_alias}) dihentikan.`);
+        setToast(`LSP '${srv.lang_id}' (@${srv.workspace_alias}) stopped.`);
       } catch (err) {
-        setToast(`Gagal menghentikan LSP: ${String(err)}`);
+        setToast(`Failed to stop LSP: ${String(err)}`);
         stopBtn.disabled = false;
       }
     });

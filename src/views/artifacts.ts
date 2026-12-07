@@ -120,8 +120,8 @@ function syncFooterState(): void {
   reqChangesBtn.disabled = openComments === 0;
   reqChangesBtn.title =
     openComments === 0
-      ? "Tambahkan minimal 1 komentar review yang belum resolved terlebih dahulu"
-      : `Kirim ${openComments} komentar review untuk merevisi rencana`;
+      ? "Add at least 1 unresolved review comment first"
+      : `Send ${openComments} review comments to revise plan`;
 }
 
 function upsertCachedArtifact(doc: ArtifactDocument): void {
@@ -152,10 +152,10 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
     const msg = document.createElement("p");
     msg.textContent =
       tab === "plan"
-        ? "Belum ada Implementation Plan pada sesi ini. Aktifkan mode Plan First atau ketik /plan."
+        ? "No Implementation Plan in this session yet. Enable Plan mode or type /plan."
         : tab === "tasks"
-          ? "Belum ada Task List checklist untuk sesi ini."
-          : "Belum ada Walkthrough ringkasan verifikasi untuk sesi ini.";
+          ? "No Task List checklist for this session yet."
+          : "No Verification Walkthrough summary for this session yet.";
     empty.appendChild(msg);
     panel.replaceChildren(empty);
     syncFooterState();
@@ -185,7 +185,7 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
   // Markdown preview (clickable blocks for inline review comments)
   const mdWrap = document.createElement("div");
   mdWrap.className = "art-md-body";
-  mdWrap.title = "Klik paragraf/heading/baris mana saja untuk menautkan kutipan ke komentar review";
+  mdWrap.title = "Click any paragraph, heading, or list item to quote it in a review comment";
   renderMarkdownInto(mdWrap, doc.content_md);
 
   // Comment composer elements referenced on block click
@@ -206,7 +206,7 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
     const none = document.createElement("div");
     none.className = "mono-muted";
     none.style.fontSize = "11.5px";
-    none.textContent = "Klik bagian mana pun di atas atau tulis komentar review di bawah.";
+    none.textContent = "Click any section above or write a review comment below.";
     commentsList.appendChild(none);
   } else {
     for (const cmt of doc.comments) {
@@ -234,7 +234,7 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
           upsertCachedArtifact(updated);
           renderArtifactPane(tab);
         } catch (err) {
-          setToast(`Gagal mengubah status komentar: ${String(err)}`, "warn");
+          setToast(`Failed to update comment status: ${String(err)}`, "warn");
         }
       });
       cTop.append(cAnchor, resBtn);
@@ -267,13 +267,13 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
   lineInput.min = "1";
   lineInput.placeholder = "Line #";
   lineInput.className = "mono-input art-line-input";
-  lineInput.setAttribute("aria-label", "Nomor baris opsional");
+  lineInput.setAttribute("aria-label", "Optional line number");
 
   const quoteInput = document.createElement("input");
   quoteInput.type = "text";
-  quoteInput.placeholder = "Kutipan (klik teks di atas atau kosongkan)";
+  quoteInput.placeholder = "Quote (click text above or leave blank)";
   quoteInput.className = "mono-input art-quote-input";
-  quoteInput.setAttribute("aria-label", "Kutipan teks target komentar");
+  quoteInput.setAttribute("aria-label", "Quoted text for comment");
 
   anchorRow.append(lineInput, quoteInput);
 
@@ -283,8 +283,8 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
   const bodyInput = document.createElement("textarea");
   bodyInput.rows = 2;
   bodyInput.className = "mono-textarea art-body-input";
-  bodyInput.placeholder = "Tulis catatan review atau koreksi untuk bagian ini...";
-  bodyInput.setAttribute("aria-label", "Isi komentar review");
+  bodyInput.placeholder = "Write review notes or corrections for this section...";
+  bodyInput.setAttribute("aria-label", "Review comment body");
 
   const addBtn = document.createElement("button");
   addBtn.type = "submit";
@@ -326,9 +326,9 @@ function renderArtifactPane(tab: ArtifactsTabKey): void {
       });
       upsertCachedArtifact(updated);
       renderArtifactPane(tab);
-      setToast("Komentar review ditambahkan.");
+      setToast("Review comment added.");
     } catch (err) {
-      setToast(`Gagal menambah komentar: ${String(err)}`, "warn");
+      setToast(`Failed to add comment: ${String(err)}`, "warn");
     } finally {
       addBtn.disabled = false;
     }
@@ -365,7 +365,7 @@ function renderRunsPanelContent(panel: HTMLElement): void {
     const empty = document.createElement("div");
     empty.className = "art-empty";
     const p = document.createElement("p");
-    p.textContent = "Belum ada eksekusi agent atau subagent yang tercatat pada sesi aplikasi ini.";
+    p.textContent = "No agent or subagent runs recorded in this app session yet.";
     empty.appendChild(p);
     panel.replaceChildren(empty);
     return;
@@ -416,7 +416,7 @@ function renderRunsPanelContent(panel: HTMLElement): void {
           });
           renderRunsTab(updated);
         } catch (err) {
-          setToast(`Gagal menghentikan run: ${String(err)}`, "warn");
+          setToast(`Failed to stop run: ${String(err)}`, "warn");
           stopBtn.disabled = false;
         }
       });
@@ -483,12 +483,6 @@ export function toggleArtifactsPanel(forceOpen?: boolean): void {
   const toggleBtn = $("btn-toggle-artifacts");
   const nextOpen =
     typeof forceOpen === "boolean" ? forceOpen : !shell.classList.contains("artifacts-open");
-
-  if (nextOpen && shell.classList.contains("drawer-open")) {
-    shell.classList.remove("drawer-open");
-    $("agent-drawer").toggleAttribute("inert", true);
-    $("btn-toggle-drawer").setAttribute("aria-expanded", "false");
-  }
 
   shell.classList.toggle("artifacts-open", nextOpen);
   panel.toggleAttribute("inert", !nextOpen);
@@ -614,9 +608,9 @@ export function initArtifactsView(options: {
         sessionId: getSessionIdFn(),
         artifactId: doc.id,
       });
-      setToast(`Artifact diekspor ke ${savedPath}`);
+      setToast(`Artifact exported to ${savedPath}`);
     } catch (err) {
-      setToast(`Gagal mengekspor artifact: ${String(err)}`, "warn");
+      setToast(`Failed to export artifact: ${String(err)}`, "warn");
     }
   });
 
@@ -633,11 +627,11 @@ export function initArtifactsView(options: {
       upsertCachedArtifact(updated);
       renderArtifactPane(activeTab);
       await runPromptFn(
-        "Rencana disetujui. Laksanakan seluruh implementation_plan langkah demi langkah, perbarui artifact task_list, lalu buat walkthrough setelah verifikasi.",
+        "Plan approved. Execute the entire implementation_plan step by step, update the task_list artifact, and write a walkthrough after verification.",
         "plan_first"
       );
     } catch (err) {
-      setToast(`Gagal menyetujui artifact: ${String(err)}`, "warn");
+      setToast(`Failed to approve artifact: ${String(err)}`, "warn");
     } finally {
       btn.disabled = false;
     }
@@ -657,7 +651,7 @@ export function initArtifactsView(options: {
       renderArtifactPane(activeTab);
       await runPromptFn(res.feedback_prompt, "plan_first");
     } catch (err) {
-      setToast(`Gagal mengirim permintaan revisi: ${String(err)}`, "warn");
+      setToast(`Failed to send revision request: ${String(err)}`, "warn");
     } finally {
       btn.disabled = false;
     }

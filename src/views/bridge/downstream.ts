@@ -2,6 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, setToast } from "../../dom";
 import type { DashboardSnapshot, DownstreamMcpSummary } from "../../types";
 
+export function formatDownstreamDisplayName(name: string, namespace: string): string {
+  const cleanName = name.trim();
+  const cleanNs = namespace.trim();
+  if (!cleanNs) return cleanName;
+  const suffix = ` (${cleanNs})`;
+  if (cleanName.toLowerCase().endsWith(suffix.toLowerCase())) {
+    const base = cleanName.slice(0, -suffix.length).trim();
+    if (base) return base;
+  }
+  return cleanName;
+}
+
 export function renderDownstreamMcps(
   servers: DownstreamMcpSummary[],
   onSnapshot: (snap: DashboardSnapshot) => void
@@ -16,7 +28,7 @@ export function renderDownstreamMcps(
     const td = document.createElement("td");
     td.colSpan = 6;
     td.className = "traffic-empty";
-    td.textContent = "Belum ada downstream MCP server terdaftar.";
+    td.textContent = "No downstream MCP servers configured.";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -28,7 +40,7 @@ export function renderDownstreamMcps(
     const tdName = document.createElement("td");
     const nameTitle = document.createElement("div");
     nameTitle.className = "client-name";
-    nameTitle.textContent = srv.name;
+    nameTitle.textContent = formatDownstreamDisplayName(srv.name, srv.namespace);
     if (srv.plugin_id) {
       const plgBadge = document.createElement("span");
       plgBadge.className = "plugin-managed-pill";
@@ -66,13 +78,12 @@ export function renderDownstreamMcps(
 
     const tdStatus = document.createElement("td");
     const badge = document.createElement("span");
-    badge.className = `status-dot ${
+    badge.className =
       srv.status === "connected"
-        ? "status-online"
+        ? "status-dot status-online"
         : srv.status === "error"
-          ? "status-offline"
-          : "status-warn"
-    }`;
+          ? "badge badge-danger"
+          : "status-dot status-warn";
     badge.textContent = srv.status.toUpperCase();
     tdStatus.appendChild(badge);
 
@@ -88,9 +99,9 @@ export function renderDownstreamMcps(
       try {
         const next = await invoke<DashboardSnapshot>("refresh_downstream_mcp", { id: srv.id });
         onSnapshot(next);
-        setToast(`Server '${srv.name}' diperbarui.`);
+        setToast(`Refreshed server '${srv.name}'.`);
       } catch (err) {
-        setToast(`Refresh gagal: ${String(err)}`);
+        setToast(`Refresh failed: ${String(err)}`, "warn");
       }
     });
 
@@ -100,15 +111,15 @@ export function renderDownstreamMcps(
     delBtn.textContent = "Remove";
     if (srv.plugin_id) {
       delBtn.disabled = true;
-      delBtn.title = "Dikelola oleh plugin — hapus lewat panel Plugins";
+      delBtn.title = "Managed by plugin — remove from Installed Plugins";
     } else {
       delBtn.addEventListener("click", async () => {
         try {
           const next = await invoke<DashboardSnapshot>("remove_downstream_mcp", { id: srv.id });
           onSnapshot(next);
-          setToast(`Server '${srv.name}' dihapus.`);
+          setToast(`Removed server '${srv.name}'.`);
         } catch (err) {
-          setToast(`Remove gagal: ${String(err)}`);
+          setToast(`Remove failed: ${String(err)}`, "warn");
         }
       });
     }
@@ -119,4 +130,3 @@ export function renderDownstreamMcps(
     tbody.appendChild(tr);
   }
 }
-

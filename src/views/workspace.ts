@@ -31,7 +31,7 @@ function renderWorkspaceDropdown(
   if (mounted.length === 0) {
     const empty = document.createElement("div");
     empty.className = "ws-dropdown-empty";
-    empty.textContent = "Belum ada workspace terdaftar.";
+    empty.textContent = "No workspaces registered yet.";
     dropdown.appendChild(empty);
   } else {
     for (const ws of mounted) {
@@ -86,7 +86,7 @@ function renderWorkspaceDropdown(
           onSnapshot(next);
           setToast(`Default workspace: @${ws.alias}`);
         } catch (err) {
-          setToast(`Gagal mengubah default workspace: ${String(err)}`);
+          setToast(`Failed to change default workspace: ${String(err)}`);
         }
       });
 
@@ -120,7 +120,7 @@ function renderWorkspaceDropdown(
           onSnapshot(next);
           setToast(`Guardrail @${ws.alias}: ${chosen}`);
         } catch (err) {
-          setToast(`Gagal update guardrail @${ws.alias}: ${String(err)}`);
+          setToast(`Failed to update guardrail for @${ws.alias}: ${String(err)}`);
         }
       });
 
@@ -144,9 +144,9 @@ function renderWorkspaceDropdown(
             pinned: null,
           });
           onSnapshot(next);
-          setToast(`Workspace @${ws.alias} ${!ws.enabled ? "diaktifkan" : "dinonaktifkan"}.`);
+          setToast(`Workspace @${ws.alias} ${!ws.enabled ? "enabled" : "disabled"}.`);
         } catch (err) {
-          setToast(`Gagal toggle @${ws.alias}: ${String(err)}`);
+          setToast(`Failed to toggle @${ws.alias}: ${String(err)}`);
         }
       });
 
@@ -155,7 +155,7 @@ function renderWorkspaceDropdown(
       copyUrlBtn.className = "btn btn-secondary btn-xs";
       copyUrlBtn.textContent = "Copy URL";
       copyUrlBtn.setAttribute("aria-label", `Copy scoped MCP URL for @${ws.alias}`);
-      copyUrlBtn.title = `Salin URL MCP terkunci ke @${ws.alias} (?workspace=${ws.alias})`;
+      copyUrlBtn.title = `Copy MCP URL locked to @${ws.alias} (?workspace=${ws.alias})`;
       copyUrlBtn.addEventListener("click", async () => {
         const base = snap.tunnel_url ?? `http://127.0.0.1:${snap.server_port}`;
         const url = `${base}/mcp/${snap.auth_token}?workspace=${encodeURIComponent(ws.alias)}`;
@@ -172,9 +172,9 @@ function renderWorkspaceDropdown(
         try {
           const next = await invoke<DashboardSnapshot>("remove_workspace", { id: ws.id });
           onSnapshot(next);
-          setToast(`Workspace @${ws.alias} dilepas dari registry.`);
+          setToast(`Workspace @${ws.alias} detached from registry.`);
         } catch (err) {
-          setToast(`Gagal melepas @${ws.alias}: ${String(err)}`);
+          setToast(`Failed to detach @${ws.alias}: ${String(err)}`);
         }
       });
 
@@ -192,13 +192,13 @@ function renderWorkspaceDropdown(
   const aliasLabel = document.createElement("label");
   aliasLabel.className = "sr-only";
   aliasLabel.setAttribute("for", "ws-add-alias-input");
-  aliasLabel.textContent = "Alias workspace opsional";
+  aliasLabel.textContent = "Optional workspace alias";
 
   const aliasInput = document.createElement("input");
   aliasInput.id = "ws-add-alias-input";
   aliasInput.type = "text";
   aliasInput.className = "mono-input";
-  aliasInput.placeholder = "alias opsional (misal: api, web)";
+  aliasInput.placeholder = "optional alias (e.g. api, web)";
   aliasInput.setAttribute("autocomplete", "off");
   aliasInput.setAttribute("autocorrect", "off");
   aliasInput.setAttribute("autocapitalize", "none");
@@ -217,7 +217,7 @@ function renderWorkspaceDropdown(
       const picked = await open({
         directory: true,
         multiple: false,
-        title: "Tambah Mounted Workspace Folder",
+        title: "Add Mounted Workspace Folder",
       });
       if (typeof picked === "string") {
         const aliasArg = pendingAliasDraft.trim() || null;
@@ -229,10 +229,10 @@ function renderWorkspaceDropdown(
         });
         pendingAliasDraft = "";
         onSnapshot(next);
-        setToast(`Workspace ditambahkan: ${picked}`);
+        setToast(`Workspace added: ${picked}`);
       }
     } catch (err) {
-      setToast(`Gagal menambah workspace: ${String(err)}`);
+      setToast(`Failed to add workspace: ${String(err)}`);
     }
   });
 
@@ -263,7 +263,7 @@ function renderWorkspaceDropdown(
       pickBtn.type = "button";
       pickBtn.className = "ws-dropdown-pick";
       pickBtn.textContent = item.isPinned ? `[pinned] ${item.path}` : item.path;
-      pickBtn.title = `Switch default ke ${item.path}`;
+      pickBtn.title = `Switch default to ${item.path}`;
       pickBtn.addEventListener("click", async () => {
         dropdown.hidden = true;
         $("btn-recent-workspaces").setAttribute("aria-expanded", "false");
@@ -274,7 +274,7 @@ function renderWorkspaceDropdown(
           onSnapshot(next);
           setToast(`Default workspace: ${next.workspace_root}`);
         } catch (err) {
-          setToast(`Gagal membuka workspace: ${String(err)}`);
+          setToast(`Failed to open workspace: ${String(err)}`);
         }
       });
 
@@ -294,7 +294,7 @@ function renderWorkspaceDropdown(
           onSnapshot(next);
           setToast(`Mounted: ${item.path}`);
         } catch (err) {
-          setToast(`Gagal mount workspace: ${String(err)}`);
+          setToast(`Failed to mount workspace: ${String(err)}`);
         }
       });
 
@@ -310,7 +310,7 @@ function renderWorkspaceDropdown(
           });
           onSnapshot(next);
         } catch (err) {
-          setToast(`Gagal mengubah pin: ${String(err)}`);
+          setToast(`Failed to update pin: ${String(err)}`);
         }
       });
 
@@ -371,7 +371,7 @@ export function renderWorkspaceView(
   );
   const pinBtn = $("btn-pin-workspace");
   pinBtn.setAttribute("aria-pressed", isPinned ? "true" : "false");
-  pinBtn.title = isPinned ? "Pinned — klik untuk melepas" : "Pin Workspace";
+  pinBtn.title = isPinned ? "Pinned — click to unpin" : "Pin Workspace";
   const starSvg = pinBtn.querySelector("svg");
   if (starSvg) {
     starSvg.setAttribute("fill", isPinned ? "currentColor" : "none");
@@ -398,9 +398,9 @@ export function initWorkspaceView(
     try {
       const snap = await invoke<DashboardSnapshot>("set_workspace_root", { path });
       onSnapshot(snap);
-      setToast(`Workspace dikunci ke: ${snap.workspace_root}`);
+      setToast(`Workspace locked to: ${snap.workspace_root}`);
     } catch (err) {
-      setToast(`Gagal mengubah workspace: ${String(err)}`);
+      setToast(`Failed to change workspace: ${String(err)}`);
     }
   });
 
@@ -416,15 +416,15 @@ export function initWorkspaceView(
       const picked = await open({
         directory: true,
         multiple: false,
-        title: "Pilih Folder Default Workspace",
+        title: "Select Default Workspace Folder",
       });
       if (typeof picked === "string") {
         const snap = await invoke<DashboardSnapshot>("set_workspace_root", { path: picked });
         onSnapshot(snap);
-        setToast(`Workspace dikunci ke: ${snap.workspace_root}`);
+        setToast(`Workspace locked to: ${snap.workspace_root}`);
       }
     } catch (err) {
-      setToast(`Gagal membuka dialog folder: ${String(err)}`);
+      setToast(`Failed to open folder dialog: ${String(err)}`);
     }
   });
 
@@ -436,9 +436,9 @@ export function initWorkspaceView(
         path: snap.workspace_root,
       });
       onSnapshot(next);
-      setToast("Daftar pin workspace diperbarui.");
+      setToast("Pinned workspace list updated.");
     } catch (err) {
-      setToast(`Gagal pin workspace: ${String(err)}`);
+      setToast(`Failed to pin workspace: ${String(err)}`);
     }
   });
 

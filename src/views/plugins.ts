@@ -119,7 +119,7 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
   warnList.replaceChildren();
   if (preview.warnings.length === 0) {
     const li = document.createElement("li");
-    li.textContent = "Tidak ada command stdio atau endpoint HTTP eksternal terdeteksi (skill-only plugin).";
+    li.textContent = "No stdio commands or external HTTP endpoints detected (skill-only plugin).";
     warnList.appendChild(li);
   } else {
     for (const w of preview.warnings) {
@@ -147,7 +147,7 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
   }
   if (assetsList.children.length === 0) {
     const li = document.createElement("li");
-    li.textContent = "Belum ada MCP server atau skill terdeteksi.";
+    li.textContent = "No MCP servers or skills detected.";
     assetsList.appendChild(li);
   }
 
@@ -171,7 +171,7 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
       input.className = "mono-input plugin-secret-input";
       input.dataset.secretKey = key;
       input.autocomplete = "off";
-      input.placeholder = "Isi nilai secret (opsional, bisa diisi nanti)...";
+      input.placeholder = "Enter secret value (optional, can be set later)...";
       grp.append(lbl, input);
       secInputs.appendChild(grp);
     }
@@ -181,7 +181,7 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
 function openPluginSecretsModal(plugin: PluginSummary): void {
   editingSecretsPluginId = plugin.id;
   $("plugin-secrets-meta").textContent =
-    `${plugin.name} v${plugin.version} — nilai disimpan terenkripsi DPAPI (secrets.dpapi) dan tidak pernah ditulis ke config.json.`;
+    `${plugin.name} v${plugin.version} — values are stored DPAPI-encrypted (secrets.dpapi) and never written to config.json.`;
 
   const fields = $("plugin-secrets-fields");
   fields.replaceChildren();
@@ -193,7 +193,7 @@ function openPluginSecretsModal(plugin: PluginSummary): void {
   if (keys.length === 0) {
     const note = document.createElement("p");
     note.className = "card-desc";
-    note.textContent = "Plugin ini tidak mendeklarasikan placeholder ${SECRET:...} pada mcp.json.";
+    note.textContent = "This plugin does not declare any ${SECRET:...} placeholders in mcp.json.";
     fields.appendChild(note);
   } else {
     for (const key of keys) {
@@ -203,7 +203,7 @@ function openPluginSecretsModal(plugin: PluginSummary): void {
       const isConfigured = plugin.configured_secrets.includes(key);
       const lbl = document.createElement("label");
       lbl.htmlFor = inputId;
-      lbl.textContent = `${key} ${isConfigured ? "(Tersimpan)" : "(Kosong)"}`;
+      lbl.textContent = `${key} ${isConfigured ? "(Saved)" : "(Empty)"}`;
       const input = document.createElement("input");
       input.id = inputId;
       input.type = "password";
@@ -211,8 +211,8 @@ function openPluginSecretsModal(plugin: PluginSummary): void {
       input.dataset.secretKey = key;
       input.autocomplete = "off";
       input.placeholder = isConfigured
-        ? "Biarkan kosong untuk tetap pakai yang lama, atau ketik __CLEAR__"
-        : "Masukkan secret baru...";
+        ? "Leave empty to keep existing value, or type __CLEAR__"
+        : "Enter new secret...";
       grp.append(lbl, input);
       fields.appendChild(grp);
     }
@@ -255,14 +255,14 @@ async function openSkillInspector(name: string): Promise<void> {
 
     const mdHost = $("skill-detail-md");
     const contentToRender = detail.body_md.trim() ? detail.body_md : detail.raw_md;
-    renderMarkdownInto(mdHost, contentToRender || "(SKILL.md kosong)");
+    renderMarkdownInto(mdHost, contentToRender || "(SKILL.md is empty)");
 
     const dialog = $("skill-detail-dialog") as HTMLDialogElement;
     if (!dialog.open) {
       dialog.showModal();
     }
   } catch (err) {
-    setToast(`Gagal memuat detail skill: ${String(err)}`, "warn");
+    setToast(`Failed to load skill details: ${String(err)}`, "warn");
   }
 }
 
@@ -278,7 +278,7 @@ function renderPluginsTable(
     const td = document.createElement("td");
     td.colSpan = 6;
     td.className = "traffic-empty";
-    td.textContent = "Belum ada Agent Plugin yang terinstal.";
+    td.textContent = "No Agent Plugins installed yet.";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -310,7 +310,7 @@ function renderPluginsTable(
     if (plg.missing_secrets.length > 0) {
       secBadge.className = "badge badge-warn";
       secBadge.textContent = `Missing ${plg.missing_secrets.length}`;
-      secBadge.title = `Belum diisi: ${plg.missing_secrets.join(", ")}`;
+      secBadge.title = `Missing: ${plg.missing_secrets.join(", ")}`;
     } else if (plg.required_secrets.length > 0) {
       secBadge.className = "badge badge-ok";
       secBadge.textContent = `${plg.configured_secrets.length} DPAPI OK`;
@@ -345,9 +345,9 @@ function renderPluginsTable(
           enabled: !plg.enabled,
         });
         onSnapshot(next);
-        setToast(`Plugin '${plg.name}' ${!plg.enabled ? "diaktifkan" : "dinonaktifkan"}.`);
+        setToast(`Plugin '${plg.name}' ${!plg.enabled ? "enabled" : "disabled"}.`);
       } catch (err) {
-        setToast(`Gagal toggle plugin: ${String(err)}`, "warn");
+        setToast(`Failed to toggle plugin: ${String(err)}`, "warn");
       }
     });
     actWrap.appendChild(toggleBtn);
@@ -396,9 +396,9 @@ function renderPluginsTable(
       try {
         const next = await invoke<DashboardSnapshot>("uninstall_plugin", { pluginId: plg.id });
         onSnapshot(next);
-        setToast(`Plugin '${plg.name}' telah dihapus bersih.`);
+        setToast(`Plugin '${plg.name}' cleanly removed.`);
       } catch (err) {
-        setToast(`Uninstall plugin gagal: ${String(err)}`, "warn");
+        setToast(`Plugin uninstall failed: ${String(err)}`, "warn");
       }
     });
     actWrap.appendChild(uninstBtn);
@@ -426,8 +426,8 @@ function renderSkillsTable(
     td.className = "traffic-empty";
     td.textContent =
       skillFilter === "all"
-        ? "Belum ada Agent Skill (SKILL.md) yang ditemukan."
-        : `Tidak ada skill untuk scope '${skillFilter}'.`;
+        ? "No Agent Skills (SKILL.md) discovered yet."
+        : `No skills found for scope '${skillFilter}'.`;
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -479,10 +479,10 @@ function renderSkillsTable(
           enabled: toggle.checked,
         });
         onSnapshot(next);
-        setToast(`Skill '${sk.name}' ${toggle.checked ? "diaktifkan" : "dinonaktifkan"}.`);
+        setToast(`Skill '${sk.name}' ${toggle.checked ? "enabled" : "disabled"}.`);
       } catch (err) {
         toggle.checked = !toggle.checked;
-        setToast(`Gagal mengubah status skill: ${String(err)}`, "warn");
+        setToast(`Failed to update skill status: ${String(err)}`, "warn");
       }
     });
     tdState.appendChild(toggle);
@@ -561,7 +561,7 @@ export function initPluginsView(
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "Pilih Folder Agent Plugin (plugin.json / mcp.json / skills)",
+      title: "Select Agent Plugin Folder (plugin.json / mcp.json / skills)",
     });
     if (typeof selected === "string" && selected) {
       ($("plugin-local-path") as HTMLInputElement).value = selected;
@@ -585,7 +585,7 @@ export function initPluginsView(
         : ($("plugin-git-url") as HTMLInputElement).value.trim();
     const subdirVal = ($("plugin-subdir") as HTMLInputElement).value.trim();
     if (!location) {
-      setToast("Isi lokasi folder atau Git URL plugin terlebih dahulu.", "warn");
+      setToast("Enter the plugin folder path or Git URL first.", "warn");
       return;
     }
     const inspectBtn = $("btn-plg-inspect") as HTMLButtonElement;
@@ -601,7 +601,7 @@ export function initPluginsView(
       renderPluginPreviewStep2(preview);
       setInstallStep(2);
     } catch (err) {
-      setToast(`Inspect plugin gagal: ${String(err)}`, "warn");
+      setToast(`Failed to inspect plugin: ${String(err)}`, "warn");
     } finally {
       inspectBtn.disabled = false;
       inspectBtn.textContent = "Inspect Plugin";
@@ -634,9 +634,9 @@ export function initPluginsView(
       activePreview = null;
       await closeTopLayer(installDialog);
       onSnapshot(next);
-      setToast("Agent Plugin berhasil diinstal & diverifikasi.");
+      setToast("Agent Plugin installed & verified.");
     } catch (err) {
-      setToast(`Instalasi plugin gagal: ${String(err)}`, "warn");
+      setToast(`Plugin installation failed: ${String(err)}`, "warn");
     } finally {
       confirmBtn.disabled = false;
       confirmBtn.textContent = "Trust & Install";
@@ -668,9 +668,9 @@ export function initPluginsView(
       editingSecretsPluginId = null;
       await closeTopLayer(secretsDialog);
       onSnapshot(next);
-      setToast("Secrets plugin berhasil disimpan di DPAPI Vault.");
+      setToast("Plugin secrets saved in DPAPI Vault.");
     } catch (err) {
-      setToast(`Gagal menyimpan secrets: ${String(err)}`, "warn");
+      setToast(`Failed to save secrets: ${String(err)}`, "warn");
     }
   });
 
@@ -698,9 +698,9 @@ export function initPluginsView(
     try {
       const next = await invoke<DashboardSnapshot>("rescan_skills");
       onSnapshot(next);
-      setToast(`Skills dipindai ulang (${next.skills.length} skill terdeteksi).`);
+      setToast(`Skills rescanned (${next.skills.length} skills detected).`);
     } catch (err) {
-      setToast(`Rescan skills gagal: ${String(err)}`, "warn");
+      setToast(`Skill rescan failed: ${String(err)}`, "warn");
     }
   });
 
@@ -717,9 +717,9 @@ export function initPluginsView(
         requireWorkspaceSkillTrust: trustChk.checked,
       });
       onSnapshot(next);
-      setToast(`Pengaturan Skills disimpan (${next.skills.length} skill aktif).`);
+      setToast(`Skills settings saved (${next.skills.length} active skills).`);
     } catch (err) {
-      setToast(`Gagal menyimpan pengaturan Skills: ${String(err)}`, "warn");
+      setToast(`Failed to save Skills settings: ${String(err)}`, "warn");
     }
   });
 
@@ -727,9 +727,9 @@ export function initPluginsView(
     try {
       const next = await invoke<DashboardSnapshot>("trust_all_workspace_skills");
       onSnapshot(next);
-      setToast(`Workspace skills saat ini telah di-trust (${next.skills.length} skill aktif).`);
+      setToast(`Current workspace skills trusted (${next.skills.length} active skills).`);
     } catch (err) {
-      setToast(`Gagal trust workspace skills: ${String(err)}`, "warn");
+      setToast(`Failed to trust workspace skills: ${String(err)}`, "warn");
     }
   });
 
@@ -752,9 +752,9 @@ export function initPluginsView(
       });
       await closeTopLayer(createDialog);
       onSnapshot(next);
-      setToast(`Global skill '${name}' berhasil dibuat.`);
+      setToast(`Global skill '${name}' created.`);
     } catch (err) {
-      setToast(`Gagal membuat skill: ${String(err)}`, "warn");
+      setToast(`Failed to create skill: ${String(err)}`, "warn");
     }
   });
 }

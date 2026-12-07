@@ -1,66 +1,78 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  QUICK_MIX_PRESETS,
-  applyQuickMix,
-  getSurfaceTheme,
-  getVisualEffects,
-  loadThemeAndEffects,
-  resetStudioToDefaults,
-  saveStudioTuning,
-  saveSurfaceTheme,
-  toggleVisualEffect,
+  getColorScheme,
+  getUiDensity,
+  loadAppearance,
+  resetAppearanceToDefaults,
+  saveColorScheme,
+  saveUiDensity,
 } from "../effects";
 
-describe("effects & theme studio state", () => {
+describe("appearance engine (system / dark / light & density)", () => {
   beforeEach(() => {
     localStorage.clear();
-    document.documentElement.removeAttribute("data-theme");
-    document.documentElement.removeAttribute("data-accent");
+    document.head.innerHTML = `<meta name="color-scheme" content="light dark" />`;
+    document.documentElement.removeAttribute("data-color-scheme");
     document.documentElement.removeAttribute("data-density");
-    document.documentElement.removeAttribute("data-fx-intensity");
-    document.documentElement.removeAttribute("data-radius");
-    document.body.className = "";
-    document.body.innerHTML = `<div id="toast-region"></div>`;
+    document.documentElement.setAttribute("data-theme", "obsidian");
+    document.body.className = "fx-sheen fx-aurora";
+    document.body.innerHTML = `<div id="toast-region"></div><span id="theme-name-label"></span>`;
   });
 
-  it("saves and persists surface theme to root dataset and localStorage", () => {
-    saveSurfaceTheme("cyber", false);
-    expect(getSurfaceTheme()).toBe("cyber");
-    expect(document.documentElement.dataset.theme).toBe("cyber");
-    expect(localStorage.getItem("airlock_surface_theme")).toBe("cyber");
-  });
-
-  it("falls back to obsidian for invalid theme values", () => {
-    saveSurfaceTheme("unknown-theme" as never, false);
-    expect(getSurfaceTheme()).toBe("obsidian");
-    expect(document.documentElement.dataset.theme).toBe("obsidian");
-  });
-
-  it("applies quick-mix presets and toggles individual visual effects", () => {
-    applyQuickMix("scifi", false);
-    expect(getSurfaceTheme()).toBe(QUICK_MIX_PRESETS.scifi.theme);
-    expect(document.body.classList.contains("fx-beam")).toBe(true);
+  it("defaults to system color-scheme, cleans legacy attrs, and omits stored override", () => {
+    const loaded = loadAppearance();
+    expect(loaded.colorScheme).toBe("system");
+    expect(loaded.density).toBe("default");
+    expect(document.documentElement.dataset.colorScheme).toBe("system");
+    expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
     expect(document.body.classList.contains("fx-aurora")).toBe(false);
-
-    toggleVisualEffect("aurora", true);
-    expect(getVisualEffects().aurora).toBe(true);
-    expect(document.body.classList.contains("fx-aurora")).toBe(true);
+    expect(
+      document.head.querySelector('meta[name="color-scheme"]')?.getAttribute("content")
+    ).toBe("light dark");
+    expect(localStorage.getItem("airlock_color_scheme")).toBeNull();
   });
 
-  it("persists studio tuning and resets cleanly to defaults", () => {
-    saveStudioTuning({ density: "compact", intensity: "vivid", radius: "sharp" }, false);
+  it("persists dark and light overrides and clears storage when reverting to system", () => {
+    saveColorScheme("dark", false);
+    expect(getColorScheme()).toBe("dark");
+    expect(localStorage.getItem("airlock_color_scheme")).toBe("dark");
+    expect(
+      document.head.querySelector('meta[name="color-scheme"]')?.getAttribute("content")
+    ).toBe("dark");
+
+    saveColorScheme("light", false);
+    expect(getColorScheme()).toBe("light");
+    expect(localStorage.getItem("airlock_color_scheme")).toBe("light");
+    expect(
+      document.head.querySelector('meta[name="color-scheme"]')?.getAttribute("content")
+    ).toBe("light");
+
+    saveColorScheme("system", false);
+    expect(getColorScheme()).toBe("system");
+    expect(localStorage.getItem("airlock_color_scheme")).toBeNull();
+    expect(
+      document.head.querySelector('meta[name="color-scheme"]')?.getAttribute("content")
+    ).toBe("light dark");
+  });
+
+  it("falls back safely to system for invalid scheme values", () => {
+    saveColorScheme("unknown-theme" as never, false);
+    expect(getColorScheme()).toBe("system");
+    expect(document.documentElement.dataset.colorScheme).toBe("system");
+  });
+
+  it("persists UI density and resets cleanly to defaults", () => {
+    saveColorScheme("dark", false);
+    saveUiDensity("compact", false);
+    expect(getUiDensity()).toBe("compact");
     expect(document.documentElement.dataset.density).toBe("compact");
-    expect(document.documentElement.dataset.fxIntensity).toBe("vivid");
-    expect(document.documentElement.dataset.radius).toBe("sharp");
+    expect(localStorage.getItem("airlock_density")).toBe("compact");
 
-    resetStudioToDefaults();
-    expect(getSurfaceTheme()).toBe("obsidian");
+    resetAppearanceToDefaults(false);
+    expect(getColorScheme()).toBe("system");
+    expect(getUiDensity()).toBe("default");
     expect(document.documentElement.dataset.density).toBe("default");
-    expect(document.documentElement.dataset.fxIntensity).toBe("normal");
-    expect(document.documentElement.dataset.radius).toBe("bento");
-
-    const loaded = loadThemeAndEffects();
-    expect(loaded.theme).toBe("obsidian");
-    expect(loaded.effects.sheen).toBe(true);
+    expect(localStorage.getItem("airlock_color_scheme")).toBeNull();
+    expect(localStorage.getItem("airlock_density")).toBeNull();
   });
 });

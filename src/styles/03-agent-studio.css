@@ -91,7 +91,7 @@
   overflow: hidden;
 }
 
-.chat-surface > :not(.dot-matrix-layer) {
+.chat-surface > * {
   position: relative;
   z-index: 1;
 }
@@ -185,13 +185,13 @@
 
 .studio-launchpad {
   width: 100%;
-  max-width: 780px;
+  max-width: 740px;
   margin: auto;
-  padding: var(--space-5);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--border-soft);
-  background: var(--surface-bento);
-  box-shadow: var(--shadow-card);
+  padding: var(--space-4) 0;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   text-align: left;
 }
 
@@ -976,45 +976,15 @@ body.fx-beam .app-shell[data-agent-streaming="true"] .composer-shell {
   font-variant-numeric: tabular-nums;
 }
 
-/* Collapsible Right Config Drawer */
-.agent-drawer {
-  flex: 0 0 0px;
-  width: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: 0;
-  background: var(--bg-rail);
-  border-left: 0 solid var(--border-subtle);
-  transition:
-    width var(--dur-med) var(--ease-out-expo),
-    flex-basis var(--dur-med) var(--ease-out-expo),
-    padding var(--dur-med) var(--ease-out-expo),
-    opacity var(--dur-fast) ease,
-    visibility var(--dur-fast) ease;
+#agy-status-detail {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.agent-shell.drawer-open .agent-drawer {
-  flex: 0 0 320px;
-  width: 320px;
-  padding: 14px;
-  border-left-width: 1px;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-.agent-drawer > .card {
-  flex-shrink: 0;
-  border-radius: var(--radius-xl);
-  background: var(--surface-bento);
-  border-color: var(--border-soft);
-  box-shadow: var(--shadow-card);
+#agy-usage-output {
+  white-space: pre;
+  overflow-x: auto;
+  word-break: normal;
 }
 
 @media (max-width: 720px) {
@@ -1027,32 +997,4 @@ body.fx-beam .app-shell[data-agent-streaming="true"] .composer-shell {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-}
-
-.tool-list {
-  list-style: none;
-  margin: 8px 0 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 11.5px;
-}
-
-.tool-list li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
-.tool-list code {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--accent-fg);
-}
-
-.tool-list span {
-  color: var(--text-muted);
-  font-size: 11px;
 }

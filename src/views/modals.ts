@@ -116,10 +116,10 @@ async function submitOAuthDecision(
       onSnapshot(snap);
       const label =
         decision === "deny"
-          ? "Permintaan OAuth ditolak."
+          ? "OAuth request denied."
           : decision === "approve_and_trust"
-            ? "Client OAuth disetujui dan dipercaya permanen."
-            : "Permintaan OAuth disetujui sekali.";
+            ? "OAuth client approved and permanently trusted."
+            : "OAuth request approved once.";
       setToast(label);
     } catch (err) {
       setToast(`OAuth consent: ${String(err)}`);
@@ -193,10 +193,10 @@ async function submitToolDecision(
       onSnapshot(snap);
       const label =
         decision === "deny"
-          ? "Eksekusi tool ditolak."
+          ? "Tool execution denied."
           : decision === "approve_for_session"
-            ? "Tool disetujui untuk seluruh sesi ini."
-            : "Eksekusi tool disetujui sekali.";
+            ? "Tool approved for the entire session."
+            : "Tool execution approved once.";
       setToast(label);
     } catch (err) {
       setToast(`Tool approval: ${String(err)}`);
@@ -270,7 +270,7 @@ function renderElicitationFields(
     const note = document.createElement("p");
     note.className = "mono-muted";
     note.textContent =
-      "Server tidak meminta field form tambahan. Tekan Submit untuk menyetujui, Decline untuk menolak, atau Cancel untuk membatalkan.";
+      "No extra form fields requested by server. Press Submit to accept, Decline to reject, or Cancel to abort.";
     container.appendChild(note);
     return bindings;
   }
@@ -417,7 +417,7 @@ function renderElicitationFields(
         fieldset.classList.toggle("user-invalid-fallback", !ok);
         radios.forEach((r) => r.setAttribute("aria-invalid", ok ? "false" : "true"));
         errEl.hidden = ok;
-        errEl.textContent = ok ? "" : `Pilih salah satu opsi untuk ${title}.`;
+        errEl.textContent = ok ? "" : `Select an option for ${title}.`;
         syncFieldDescribedBy(fieldset, descId, errId, !ok);
         return ok;
       };
@@ -466,7 +466,7 @@ function renderElicitationFields(
 
       const placeholderOpt = document.createElement("option");
       placeholderOpt.value = "";
-      placeholderOpt.textContent = isRequired ? "-- Pilih opsi (wajib) --" : "-- Opsional --";
+      placeholderOpt.textContent = isRequired ? "-- Select option (required) --" : "-- Optional --";
       select.appendChild(placeholderOpt);
 
       choices.forEach((choice) => {
@@ -494,7 +494,7 @@ function renderElicitationFields(
         select.setAttribute("aria-invalid", ok ? "false" : "true");
         select.classList.toggle("user-invalid-fallback", !ok);
         errEl.hidden = ok;
-        errEl.textContent = ok ? "" : select.validationMessage || `Pilih nilai untuk ${title}.`;
+        errEl.textContent = ok ? "" : select.validationMessage || `Select a value for ${title}.`;
         syncFieldDescribedBy(select, descId, errId, !ok);
         return ok;
       };
@@ -565,17 +565,17 @@ function renderElicitationFields(
       if (rawType === "integer" && trimmed !== "") {
         const parsed = Number(trimmed);
         if (!Number.isInteger(parsed)) {
-          input.setCustomValidity("Masukkan bilangan bulat (integer) yang valid.");
+          input.setCustomValidity("Enter a valid whole integer.");
         }
       }
       if (rawType === "string" && isRequired && trimmed === "" && input.value.length > 0) {
-        input.setCustomValidity("Field ini tidak boleh hanya berisi spasi.");
+        input.setCustomValidity("This field cannot contain only whitespace.");
       }
       const ok = input.checkValidity();
       input.setAttribute("aria-invalid", ok ? "false" : "true");
       input.classList.toggle("user-invalid-fallback", !ok);
       errEl.hidden = ok;
-      errEl.textContent = ok ? "" : input.validationMessage || "Nilai tidak valid.";
+      errEl.textContent = ok ? "" : input.validationMessage || "Invalid value.";
       syncFieldDescribedBy(input, descId, errId, !ok);
       return ok;
     };
@@ -710,16 +710,21 @@ async function submitElicitationDecision(
     onSnapshot(snap);
     const toastMsg =
       action === "accept"
-        ? "Input MCP Elicitation dikirim ke downstream server."
+        ? "MCP Elicitation input submitted to downstream server."
         : action === "decline"
-          ? "Permintaan MCP Elicitation ditolak (Decline)."
-          : "Permintaan MCP Elicitation dibatalkan (Cancel).";
+          ? "MCP Elicitation request declined."
+          : "MCP Elicitation request canceled.";
     setToast(toastMsg);
     showNextMcpElicitation();
   } catch (err) {
     const msg = String(err);
     setToast(`MCP Elicitation: ${msg}`, "warn");
-    if (msg.includes("kadaluarsa") || msg.includes("tidak ditemukan")) {
+    if (
+      msg.includes("kadaluarsa") ||
+      msg.includes("tidak ditemukan") ||
+      msg.includes("expired") ||
+      msg.includes("not found")
+    ) {
       activeElicitationRequestId = null;
       activeElicitationBindings = [];
       if (dialog.open) {
@@ -750,8 +755,8 @@ export function openTrafficInspectorModal(entry: HttpTrafficEntry): void {
   const rpcPart = entry.rpc_method ? ` (${entry.rpc_method})` : "";
   $("traffic-insp-meta").textContent =
     `${entry.timestamp} · ${entry.method} ${entry.path}${rpcPart} · HTTP ${entry.status} · ${entry.duration_ms}ms · ${entry.note}`;
-  $("traffic-insp-req").textContent = entry.request_preview || "(tidak ada payload request)";
-  $("traffic-insp-res").textContent = entry.response_preview || "(tidak ada payload response)";
+  $("traffic-insp-req").textContent = entry.request_preview || "(no request payload)";
+  $("traffic-insp-res").textContent = entry.response_preview || "(no response payload)";
   ($("traffic-inspector-dialog") as HTMLDialogElement).showModal();
 }
 
@@ -794,22 +799,22 @@ export function openHooksTrustModal(
   const dialog = $("hooks-trust-dialog") as HTMLDialogElement;
 
   $("hooks-trust-meta").textContent =
-    `Workspace @${status.workspace_alias} memiliki konfigurasi .airlock/hooks.json (${status.hooks.length} hook).`;
+    `Workspace @${status.workspace_alias} contains .airlock/hooks.json (${status.hooks.length} hooks).`;
   $("hooks-trust-path").textContent = status.workspace_path;
   $("hooks-trust-sha").textContent = status.current_sha256 ?? "-";
 
   const warnBox = $("hooks-trust-warning");
   if (status.parse_error) {
     warnBox.hidden = false;
-    warnBox.textContent = `Format .airlock/hooks.json bermasalah: ${status.parse_error}`;
+    warnBox.textContent = `Invalid .airlock/hooks.json format: ${status.parse_error}`;
   } else if (status.hash_changed) {
     warnBox.hidden = false;
     warnBox.textContent =
-      "PERINGATAN: Isi .airlock/hooks.json berubah sejak terakhir di-trust (SHA-256 mismatch). Kepercayaan sebelumnya otomatis dicabut.";
+      "WARNING: .airlock/hooks.json changed since last approval (SHA-256 mismatch). Previous trust was automatically revoked.";
   } else if (!status.trusted && status.hooks_file_exists) {
     warnBox.hidden = false;
     warnBox.textContent =
-      "Hooks workspace ini belum di-trust. Perintah shell di bawah hanya akan berjalan setelah Anda menyetujui SHA-256 digest saat ini.";
+      "This workspace's hooks are untrusted. The shell commands below will only run after you approve the current SHA-256 digest.";
   } else {
     warnBox.hidden = true;
     warnBox.textContent = "";
@@ -819,7 +824,7 @@ export function openHooksTrustModal(
   if (status.hooks.length === 0) {
     const empty = document.createElement("div");
     empty.className = "mono-muted";
-    empty.textContent = "Tidak ada hook terdefinisi di .airlock/hooks.json.";
+    empty.textContent = "No hooks defined in .airlock/hooks.json.";
     list.replaceChildren(empty);
   } else {
     const rows: HTMLElement[] = [];
@@ -988,11 +993,11 @@ async function refreshActiveJobLogs(reset = false): Promise<void> {
     const pre = $("job-logs-pre");
     if (reset || delta.truncated_earlier || fromLine === 0) {
       pre.textContent =
-        delta.lines.length > 0 ? delta.lines.join("\n") : "(belum ada output log)";
+        delta.lines.length > 0 ? delta.lines.join("\n") : "(no log output yet)";
     } else if (delta.lines.length > 0) {
       const existing = pre.textContent ?? "";
       const isPlaceholder =
-        existing === "Memuat log..." || existing === "(belum ada output log)" || existing === "";
+        existing === "Loading logs..." || existing === "(no log output yet)" || existing === "";
       pre.textContent = isPlaceholder
         ? delta.lines.join("\n")
         : `${existing}\n${delta.lines.join("\n")}`;
@@ -1005,7 +1010,7 @@ async function refreshActiveJobLogs(reset = false): Promise<void> {
     }
   } catch (err) {
     if (activeLogJobId === targetJobId && fromLine === 0) {
-      $("job-logs-pre").textContent = `Gagal memuat log: ${String(err)}`;
+      $("job-logs-pre").textContent = `Failed to load logs: ${String(err)}`;
     }
   } finally {
     activeLogFetching = false;
@@ -1027,7 +1032,7 @@ export async function openJobLogsModal(job: JobSummary): Promise<void> {
   activeLogPendingFetch = false;
   activeLogPendingReset = false;
   updateJobLogsModalHeader(job);
-  $("job-logs-pre").textContent = "Memuat log...";
+  $("job-logs-pre").textContent = "Loading logs...";
   ($("job-logs-dialog") as HTMLDialogElement).showModal();
   await refreshActiveJobLogs(true);
 }
@@ -1048,7 +1053,7 @@ function renderPaletteList(): void {
   if (filteredPaletteActions.length === 0) {
     const empty = document.createElement("div");
     empty.className = "palette-empty";
-    empty.textContent = "Tidak ada perintah yang cocok.";
+    empty.textContent = "No matching commands found.";
     list.appendChild(empty);
     return;
   }
@@ -1208,9 +1213,9 @@ export function initModals(
       const next = await invoke<DashboardSnapshot>("get_dashboard_state");
       onSnapshot(next);
       await refreshActiveJobLogs(false);
-      setToast(`Job ${targetId} dihentikan.`);
+      setToast(`Job ${targetId} stopped.`);
     } catch (err) {
-      setToast(`Gagal stop job: ${String(err)}`, "warn");
+      setToast(`Failed to stop job: ${String(err)}`, "warn");
     } finally {
       stopBtn.disabled = false;
     }
@@ -1298,9 +1303,9 @@ export function initModals(
       const snap = await invoke<DashboardSnapshot>("upsert_downstream_mcp", { cfg });
       onSnapshot(snap);
       void closeTopLayer(addMcpDialog);
-      setToast(`Downstream MCP '${name}' disimpan.`);
+      setToast(`Downstream MCP '${name}' saved.`);
     } catch (err) {
-      setToast(`Gagal menyimpan downstream MCP: ${String(err)}`);
+      setToast(`Failed to save downstream MCP: ${String(err)}`);
     } finally {
       submitBtn.disabled = false;
     }
@@ -1370,9 +1375,9 @@ export function initModals(
         const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
         hooksTrustOnSnapshot(snap);
       }
-      setToast(`Hooks @${nextStatus.workspace_alias} di-trust & diaktifkan.`);
+      setToast(`Hooks @${nextStatus.workspace_alias} trusted & enabled.`);
     } catch (err) {
-      setToast(`Gagal memverifikasi trust hooks: ${String(err)}`, "warn");
+      setToast(`Failed to verify hooks trust: ${String(err)}`, "warn");
     } finally {
       btn.disabled = false;
     }

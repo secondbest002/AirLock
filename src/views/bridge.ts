@@ -3,14 +3,13 @@ import {
   $,
   activateSubTab,
   copyToClipboard,
-  initAccentTheme,
   initSubTabs,
   maskToken,
   setToast,
   syncRailIndicator,
 } from "../dom";
 import { generateClientPreset, MCP_CLIENT_PRESETS } from "../presets";
-import { loadThemeAndEffects } from "../effects";
+import { loadAppearance, syncAppearanceUI } from "../effects";
 import {
   UI_STORAGE_KEYS,
   exportUiPreferencesJson,
@@ -272,7 +271,7 @@ function buildTrafficRow(item: HttpTrafficEntry): HTMLTableRowElement {
   const tr = document.createElement("tr");
   tr.className = "traffic-row-clickable";
   tr.tabIndex = 0;
-  tr.title = "Klik untuk melihat raw request & response payload";
+  tr.title = "Click to view raw request & response payload";
   const openModal = (): void => openTrafficInspectorModal(item);
   tr.addEventListener("click", openModal);
   tr.addEventListener("keydown", (e) => {
@@ -310,21 +309,21 @@ function buildTrafficRow(item: HttpTrafficEntry): HTMLTableRowElement {
     badges.push({
       label: "HARNESS",
       cls: "status-online",
-      title: "WebMCP Session Harness menyuntikkan steering hint",
+      title: "WebMCP Session Harness injected a steering hint",
     });
   }
   if (preview.includes("=== WORKSPACE RULES")) {
     badges.push({
       label: "RULES",
       cls: "status-online",
-      title: "Aturan GEMINI.md workspace disuntikkan otomatis",
+      title: "Workspace GEMINI.md rules injected automatically",
     });
   }
   if (preview.includes("AUTO_PROMOTED_TO_BACKGROUND_JOB")) {
     badges.push({
       label: "AUTO-JOB",
       cls: "status-warn",
-      title: "Eksekusi lambat dipromosikan otomatis ke background JobManager",
+      title: "Slow execution auto-promoted to background JobManager",
     });
   }
   for (const b of badges) {
@@ -358,7 +357,7 @@ function renderOAuthClients(
     const td = document.createElement("td");
     td.colSpan = 5;
     td.className = "traffic-empty";
-    td.textContent = "Belum ada OAuth client yang terdaftar.";
+    td.textContent = "No OAuth clients registered yet.";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -404,7 +403,7 @@ function renderOAuthClients(
         onSnapshot(snap);
         setToast(`Client OAuth ${client.client_id} dicabut.`);
       } catch (err) {
-        setToast(`Gagal mencabut client: ${String(err)}`);
+        setToast(`Failed to revoke client: ${String(err)}`);
       }
     });
     tdAction.appendChild(revokeBtn);
@@ -434,8 +433,8 @@ export function renderHttpTraffic(traffic: HttpTrafficEntry[]): void {
     td.className = "traffic-empty";
     td.textContent =
       traffic.length === 0
-        ? "Belum ada traffic HTTP masuk pada sesi ini."
-        : "Tidak ada traffic yang cocok dengan filter.";
+        ? "No HTTP traffic recorded in this session."
+        : "No traffic matches the filter.";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -496,7 +495,7 @@ export function appendTunnelLogIncremental(
     }
   }
   const pre = $("tunnel-logs-pre");
-  if (pre.textContent === "Belum ada log tunnel.") {
+  if (pre.textContent === "No tunnel logs yet.") {
     pre.textContent = line;
   } else {
     pre.textContent = `${pre.textContent}\n${line}`;
@@ -515,10 +514,10 @@ export function renderBridgeView(
     nsCode.className = "md-inline-code";
     nsCode.textContent = "namespace__tool";
     hubSub.replaceChildren(
-      document.createTextNode("Gabungkan downstream MCP servers ("),
+      document.createTextNode("Merge downstream MCP servers ("),
       nsCode,
       document.createTextNode(
-        `), kelola Agent Plugins & Skills, dan uji ${snap.builtin_tools_count ?? 20} tool hemat token.`
+        `), manage Agent Plugins & Skills, and test ${snap.builtin_tools_count ?? 20} token-saving tools.`
       )
     );
   }
@@ -606,7 +605,7 @@ export function renderBridgeView(
 
   const cfTokenInput = $("cf-named-token") as HTMLInputElement;
   cfTokenInput.placeholder = snap.has_cloudflare_token
-    ? "Token tersimpan (isi baru untuk mengganti)"
+    ? "Token saved (enter new to replace)"
     : "eyJhIjoi...";
   const cfUrlInput = $("cf-named-url") as HTMLInputElement;
   if (document.activeElement !== cfUrlInput) {
@@ -615,7 +614,7 @@ export function renderBridgeView(
 
   const logsPre = $("tunnel-logs-pre");
   logsPre.textContent =
-    snap.tunnel_logs.length > 0 ? snap.tunnel_logs.join("\n") : "Belum ada log tunnel.";
+    snap.tunnel_logs.length > 0 ? snap.tunnel_logs.join("\n") : "No tunnel logs yet.";
   logsPre.scrollTop = logsPre.scrollHeight;
 
   ($("idle-timeout-select") as HTMLSelectElement).value = String(snap.idle_timeout_mins);
@@ -706,26 +705,26 @@ export function initBridgeView(
       onSnapshot(snap);
       setToast(
         snap.server_running
-          ? `MCP Server aktif di 127.0.0.1:${snap.server_port}`
-          : "MCP Server dimatikan."
+          ? `MCP Server active on 127.0.0.1:${snap.server_port}`
+          : "MCP Server stopped."
       );
     } catch (err) {
-      setToast(`Error server: ${String(err)}`);
+      setToast(`Server error: ${String(err)}`);
     }
   });
 
   $("btn-apply-port").addEventListener("click", async () => {
     const portVal = Number(($("server-port-input") as HTMLInputElement).value);
     if (!Number.isInteger(portVal) || portVal < 1024 || portVal > 65535) {
-      setToast("Port harus berupa angka 1024–65535.");
+      setToast("Port must be a number between 1024 and 65535.");
       return;
     }
     try {
       const snap = await invoke<DashboardSnapshot>("set_server_port", { port: portVal });
       onSnapshot(snap);
-      setToast(`MCP Server dipindahkan ke port ${snap.server_port}.`);
+      setToast(`MCP Server moved to port ${snap.server_port}.`);
     } catch (err) {
-      setToast(`Gagal mengubah port: ${String(err)}`);
+      setToast(`Failed to change port: ${String(err)}`);
     }
   });
 
@@ -743,9 +742,9 @@ export function initBridgeView(
       });
       tokenEl.value = "";
       onSnapshot(snap);
-      setToast("Konfigurasi Cloudflare Named Tunnel disimpan.");
+      setToast("Cloudflare Named Tunnel configuration saved.");
     } catch (err) {
-      setToast(`Gagal menyimpan Named Tunnel: ${String(err)}`);
+      setToast(`Failed to save Named Tunnel: ${String(err)}`);
     }
   });
 
@@ -758,16 +757,16 @@ export function initBridgeView(
       ($("cf-named-token") as HTMLInputElement).value = "";
       ($("cf-named-url") as HTMLInputElement).value = "";
       onSnapshot(snap);
-      setToast("Token Cloudflare Named Tunnel dihapus.");
+      setToast("Cloudflare Named Tunnel token cleared.");
     } catch (err) {
-      setToast(`Gagal menghapus token: ${String(err)}`);
+      setToast(`Failed to clear token: ${String(err)}`);
     }
   });
 
   $("btn-clear-tunnel-logs").addEventListener("click", async () => {
     const snap = await invoke<DashboardSnapshot>("clear_tunnel_logs");
     onSnapshot(snap);
-    setToast("Log tunnel dibersihkan.");
+    setToast("Tunnel logs cleared.");
   });
 
   $("btn-toggle-tunnel").addEventListener("click", async () => {
@@ -779,9 +778,9 @@ export function initBridgeView(
         running ? {} : { provider }
       );
       onSnapshot(snap);
-      setToast(snap.tunnel_running ? `Tunnel (${provider}) aktif.` : "Tunnel dimatikan.");
+      setToast(snap.tunnel_running ? `Tunnel (${provider}) active.` : "Tunnel stopped.");
     } catch (err) {
-      setToast(`Error tunnel: ${String(err)}`);
+      setToast(`Tunnel error: ${String(err)}`);
     }
   });
 
@@ -794,14 +793,14 @@ export function initBridgeView(
   $("btn-rotate-token").addEventListener("click", async () => {
     const snap = await invoke<DashboardSnapshot>("rotate_auth_token");
     onSnapshot(snap);
-    setToast("Bearer Token baru dibuat.");
+    setToast("New Bearer Token generated.");
   });
 
   $("idle-timeout-select").addEventListener("change", async (e) => {
     const mins = Number((e.target as HTMLSelectElement).value);
     const snap = await invoke<DashboardSnapshot>("set_idle_timeout", { mins });
     onSnapshot(snap);
-    setToast(mins > 0 ? `Auto-Kill Idle diset ke ${mins} menit.` : "Auto-Kill Idle dinonaktifkan.");
+    setToast(mins > 0 ? `Auto-Kill Idle set to ${mins} min.` : "Auto-Kill Idle disabled.");
   });
 
   $("toggle-close-to-tray").addEventListener("change", async (e) => {
@@ -811,11 +810,11 @@ export function initBridgeView(
       onSnapshot(snap);
       setToast(
         closeToTray
-          ? "Minimize to Tray saat tutup jendela diaktifkan."
-          : "Tutup jendela akan menghentikan aplikasi."
+          ? "Minimize to Tray on close enabled."
+          : "Closing window will exit the application."
       );
     } catch (err) {
-      setToast(`Gagal menyimpan pengaturan: ${String(err)}`);
+      setToast(`Failed to save settings: ${String(err)}`);
     }
   });
 
@@ -828,11 +827,11 @@ export function initBridgeView(
       onSnapshot(snap);
       setToast(
         guardEnabled
-          ? "Sensitive File Guard aktif (.env, *.key, auth.json diblokir)."
-          : "Peringatan: Sensitive File Guard dinonaktifkan."
+          ? "Sensitive File Guard enabled (.env, *.key, auth.json blocked)."
+          : "Warning: Sensitive File Guard disabled."
       );
     } catch (err) {
-      setToast(`Gagal menyimpan pengaturan: ${String(err)}`);
+      setToast(`Failed to save settings: ${String(err)}`);
     }
   });
 
@@ -846,13 +845,13 @@ export function initBridgeView(
       onSnapshot(snap);
       const label =
         policy === "allowlist"
-          ? "Strict Allowlist (hanya prefix aman & blokir chaining)"
+          ? "Strict Allowlist (safe prefixes only & block chaining)"
           : policy === "hitl"
-            ? "Always HITL (wajib konfirmasi shell)"
+            ? "Always HITL (require shell confirmation)"
             : "Guarded (hardened blocklist)";
       setToast(`Command Policy: ${label}`, policy === "guarded" ? "info" : "warn");
     } catch (err) {
-      setToast(`Gagal menyimpan Command Policy: ${String(err)}`, "warn");
+      setToast(`Failed to save Command Policy: ${String(err)}`, "warn");
     }
   });
 
@@ -867,9 +866,9 @@ export function initBridgeView(
         commandAllowlist: entries,
       });
       onSnapshot(snap);
-      setToast(`Command Allowlist disimpan (${snap.command_allowlist.length} prefix).`, "info");
+      setToast(`Command Allowlist saved (${snap.command_allowlist.length} prefixes).`, "info");
     } catch (err) {
-      setToast(`Gagal menyimpan Command Allowlist: ${String(err)}`, "warn");
+      setToast(`Failed to save Command Allowlist: ${String(err)}`, "warn");
     }
   });
 
@@ -881,7 +880,7 @@ export function initBridgeView(
         setToast(label, "info");
       }
     } catch (err) {
-      setToast(`Gagal menyimpan WebMCP settings: ${String(err)}`, "warn");
+      setToast(`Failed to save WebMCP settings: ${String(err)}`, "warn");
     }
   };
 
@@ -890,8 +889,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpDefaultProfile: profile },
       profile === "compact"
-        ? "WebMCP profile default: Compact (hemat konteks & anti-timeout)."
-        : "WebMCP profile default: Full (seluruh tool granular)."
+        ? "WebMCP default profile: Compact (context-saving & anti-timeout)."
+        : "WebMCP default profile: Full (all granular tools)."
     );
   });
 
@@ -900,8 +899,8 @@ export function initBridgeView(
     const modeMessages: Record<string, string> = {
       chat: "WebMCP Execution Mode: Chat Mode (multi-turn self-pacing).",
       task: "WebMCP Execution Mode: Task Mode (autonomous milestone, 30 calls / 10k floor, auto-SSE).",
-      efficiency: "WebMCP Execution Mode: Efficiency Mode (hemat token, trunc <=4.5k, auto-escalate jika >3 file/error berulang).",
-      accuracy: "WebMCP Execution Mode: Accuracy Mode (zero-assumption, wajib verifikasi LSP/test, 10k floor, auto-SSE).",
+      efficiency: "WebMCP Execution Mode: Efficiency Mode (token-saving, trunc <=4.5k, auto-escalate on >3 files or repeated errors).",
+      accuracy: "WebMCP Execution Mode: Accuracy Mode (zero-assumption, verify LSP/tests, 10k floor, auto-SSE).",
       hardcore: "WebMCP Execution Mode: Hardcore Mode (deep impact analysis, circuit-breaker 3x edit, hostile review, 14k floor).",
     };
     await saveWebmcpSettings(
@@ -914,9 +913,9 @@ export function initBridgeView(
     try {
       const prompt = await invoke<string>("get_antigravity_handoff_prompt", {});
       await copyToClipboard(prompt, "Antigravity Handoff Prompt");
-      setToast("Prompt handoff Antigravity disalin & .airlock/HANDOFF.md disinkronkan.", "info");
+      setToast("Antigravity handoff prompt copied & .airlock/HANDOFF.md synced.", "info");
     } catch (err) {
-      setToast(`Gagal menyalin handoff Antigravity: ${String(err)}`, "warn");
+      setToast(`Failed to copy Antigravity handoff: ${String(err)}`, "warn");
     }
   });
 
@@ -924,7 +923,7 @@ export function initBridgeView(
     const enabled = (e.target as HTMLInputElement).checked;
     await saveWebmcpSettings(
       { webmcpSseKeepalive: enabled },
-      enabled ? "SSE keepalive WebMCP diaktifkan." : "SSE keepalive WebMCP dinonaktifkan."
+      enabled ? "WebMCP SSE keepalive enabled." : "WebMCP SSE keepalive disabled."
     );
   });
 
@@ -933,8 +932,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpAllowWriteDelegation: enabled },
       enabled
-        ? "Delegasi write Local Agent (mode=execute) diaktifkan."
-        : "Delegasi write Local Agent dinonaktifkan (hanya mode read_only)."
+        ? "Local Agent write delegation (mode=execute) enabled."
+        : "Local Agent write delegation disabled (read_only mode only)."
     );
   });
 
@@ -943,8 +942,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpExposeSkills: enabled },
       enabled
-        ? "Skill tools diekspos pada Compact profile."
-        : "Skill tools disembunyikan di Compact profile (resource skill:// tetap aktif)."
+        ? "Skill tools exposed in Compact profile."
+        : "Skill tools hidden in Compact profile (skill:// resources remain active)."
     );
   });
 
@@ -953,8 +952,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpSessionHarness: enabled },
       enabled
-        ? "WebMCP Session Harness & loop guard diaktifkan."
-        : "WebMCP Session Harness dinonaktifkan."
+        ? "WebMCP Session Harness & loop guard enabled."
+        : "WebMCP Session Harness disabled."
     );
   });
 
@@ -963,8 +962,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpAutoVerifyOnEdit: enabled },
       enabled
-        ? "Auto warm-LSP verify setelah edit WebMCP diaktifkan."
-        : "Auto warm-LSP verify setelah edit WebMCP dinonaktifkan."
+        ? "Auto warm-LSP verify after WebMCP edits enabled."
+        : "Auto warm-LSP verify after WebMCP edits disabled."
     );
   });
 
@@ -973,8 +972,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpAutoHandoffDir: enabled },
       enabled
-        ? "Auto-Export .airlock/HANDOFF.md diaktifkan."
-        : "Auto-Export .airlock/HANDOFF.md dinonaktifkan."
+        ? "Auto-Export .airlock/HANDOFF.md enabled."
+        : "Auto-Export .airlock/HANDOFF.md disabled."
     );
   });
   $("toggle-webmcp-allow-image").addEventListener("change", async (e) => {
@@ -982,8 +981,8 @@ export function initBridgeView(
     await saveWebmcpSettings(
       { webmcpAllowImageContent: enabled },
       enabled
-        ? "Inline Image Content pada WebMCP diaktifkan."
-        : "Inline Image Content pada WebMCP dinonaktifkan (cache ke .airlock)."
+        ? "Inline Image Content in WebMCP enabled."
+        : "Inline Image Content in WebMCP disabled (cached in .airlock)."
     );
   });
 
@@ -1010,7 +1009,7 @@ export function initBridgeView(
         webmcpAutoHandoffDir: ($("toggle-webmcp-auto-handoff") as HTMLInputElement).checked,
         webmcpAllowImageContent: ($("toggle-webmcp-allow-image") as HTMLInputElement).checked,
       },
-      "Pengaturan WebMCP Optimization disimpan."
+      "WebMCP Optimization settings saved."
     );
   });
 
@@ -1022,9 +1021,9 @@ export function initBridgeView(
       onSnapshot(snap);
       ($("command-allowlist-input") as HTMLTextAreaElement).value =
         snap.command_allowlist.join(", ");
-      setToast("Command Allowlist dikembalikan ke daftar default.", "info");
+      setToast("Command Allowlist restored to defaults.", "info");
     } catch (err) {
-      setToast(`Gagal reset Command Allowlist: ${String(err)}`, "warn");
+      setToast(`Failed to reset Command Allowlist: ${String(err)}`, "warn");
     }
   });
 
@@ -1032,9 +1031,9 @@ export function initBridgeView(
     try {
       const snap = await invoke<DashboardSnapshot>("revoke_all_oauth");
       onSnapshot(snap);
-      setToast("Seluruh client dan token OAuth telah dicabut.");
+      setToast("All OAuth clients and tokens revoked.");
     } catch (err) {
-      setToast(`Gagal mencabut semua OAuth: ${String(err)}`);
+      setToast(`Failed to revoke all OAuth clients: ${String(err)}`);
     }
   });
 
@@ -1058,12 +1057,12 @@ export function initBridgeView(
 
   $("btn-self-diag").addEventListener("click", async () => {
     try {
-      setToast("Menjalankan self-diagnostic MCP...");
+      setToast("Running MCP self-diagnostic...");
       const report = await invoke<DiagnosticReport>("run_self_diagnostic");
       openDiagnosticModal(report);
-      setToast(`Diagnostik selesai (${report.latency_ms}ms).`);
+      setToast(`Diagnostics complete (${report.latency_ms}ms).`);
     } catch (err) {
-      setToast(`Diagnostik gagal: ${String(err)}`);
+      setToast(`Diagnostics failed: ${String(err)}`);
     }
   });
 
@@ -1082,16 +1081,16 @@ export function initBridgeView(
   $("btn-clear-traffic").addEventListener("click", async () => {
     const snap = await invoke<DashboardSnapshot>("clear_http_traffic");
     onSnapshot(snap);
-    setToast("Riwayat HTTP traffic dibersihkan.");
+    setToast("HTTP traffic history cleared.");
   });
 
   $("btn-clear-finished-jobs").addEventListener("click", async () => {
     try {
       const snap = await invoke<DashboardSnapshot>("clear_finished_jobs");
       onSnapshot(snap);
-      setToast("Daftar background job yang selesai dibersihkan.");
+      setToast("Cleared finished background jobs.");
     } catch (err) {
-      setToast(`Gagal membersihkan job: ${String(err)}`);
+      setToast(`Failed to clear jobs: ${String(err)}`);
     }
   });
 
@@ -1099,9 +1098,9 @@ export function initBridgeView(
     try {
       const snap = await invoke<DashboardSnapshot>("stop_lsp_server", { key: null });
       onSnapshot(snap);
-      setToast("Seluruh LSP server aktif telah dihentikan.");
+      setToast("All active LSP servers stopped.");
     } catch (err) {
-      setToast(`Gagal menghentikan LSP servers: ${String(err)}`);
+      setToast(`Failed to stop LSP servers: ${String(err)}`);
     }
   });
 
@@ -1142,7 +1141,7 @@ export function initBridgeView(
       };
       await copyToClipboard(JSON.stringify(rpc, null, 2), "JSON-RPC Payload");
     } catch (err) {
-      setToast(`JSON argumen tidak valid: ${String(err)}`);
+      setToast(`Invalid JSON arguments: ${String(err)}`);
     }
   });
 
@@ -1164,23 +1163,23 @@ export function initBridgeView(
   document.getElementById("btn-export-vault")?.addEventListener("click", async () => {
     const passphrase = vaultPassInput?.value ?? "";
     if (passphrase.length < 8) {
-      setToast("Masukkan passphrase minimal 8 karakter untuk mengekspor vault.", "warn");
+      setToast("Enter a passphrase of at least 8 characters to export the vault.", "warn");
       return;
     }
     try {
       const encrypted = await invoke<string>("export_encrypted_vault", { passphrase });
       downloadJsonFile("airlock-vault.enc.json", encrypted);
       if (vaultPassInput) vaultPassInput.value = "";
-      setToast("Encrypted Vault diekspor ke airlock-vault.enc.json.");
+      setToast("Encrypted Vault exported to airlock-vault.enc.json.");
     } catch (err) {
-      setToast(`Gagal ekspor vault: ${String(err)}`, "warn");
+      setToast(`Failed to export vault: ${String(err)}`, "warn");
     }
   });
 
   document.getElementById("btn-import-vault")?.addEventListener("click", () => {
     const passphrase = vaultPassInput?.value ?? "";
     if (!passphrase) {
-      setToast("Masukkan passphrase vault terlebih dahulu sebelum memilih file.", "warn");
+      setToast("Enter the vault passphrase before choosing a file.", "warn");
       return;
     }
     if (vaultFileInput) {
@@ -1201,9 +1200,9 @@ export function initBridgeView(
       });
       if (vaultPassInput) vaultPassInput.value = "";
       onSnapshot(snap);
-      setToast("Encrypted Vault berhasil diimpor dan diaktifkan.");
+      setToast("Encrypted Vault imported and activated.");
     } catch (err) {
-      setToast(`Gagal impor vault: ${String(err)}`, "warn");
+      setToast(`Failed to import vault: ${String(err)}`, "warn");
     }
   });
 
@@ -1213,9 +1212,9 @@ export function initBridgeView(
     try {
       const jsonStr = await invoke<string>("export_settings_json");
       downloadJsonFile("airlock-settings.json", jsonStr);
-      setToast("Pengaturan (tanpa rahasia) diekspor ke airlock-settings.json.");
+      setToast("Settings (without secrets) exported to airlock-settings.json.");
     } catch (err) {
-      setToast(`Gagal ekspor pengaturan: ${String(err)}`, "warn");
+      setToast(`Failed to export settings: ${String(err)}`, "warn");
     }
   });
 
@@ -1233,9 +1232,9 @@ export function initBridgeView(
       const payload = await file.text();
       const snap = await invoke<DashboardSnapshot>("import_settings_json", { payload });
       onSnapshot(snap);
-      setToast("Pengaturan berhasil diimpor.");
+      setToast("Settings imported successfully.");
     } catch (err) {
-      setToast(`Gagal impor pengaturan: ${String(err)}`, "warn");
+      setToast(`Failed to import settings: ${String(err)}`, "warn");
     }
   });
 
@@ -1244,7 +1243,7 @@ export function initBridgeView(
   document.getElementById("btn-export-ui-prefs")?.addEventListener("click", () => {
     const bundle = exportUiPreferencesJson();
     downloadJsonFile("airlock-ui-prefs.json", bundle);
-    setToast("Preferensi UI Studio diekspor ke airlock-ui-prefs.json.");
+    setToast("UI preferences exported to airlock-ui-prefs.json.");
   });
 
   document.getElementById("btn-import-ui-prefs")?.addEventListener("click", () => {
@@ -1260,8 +1259,8 @@ export function initBridgeView(
     try {
       const raw = await file.text();
       const count = importUiPreferencesJson(raw);
-      loadThemeAndEffects();
-      initAccentTheme();
+      loadAppearance();
+      syncAppearanceUI();
       const collapsed = readStorage(UI_STORAGE_KEYS.railCollapsed) === "1";
       const shell = document.getElementById("app-shell");
       shell?.classList.toggle("rail-collapsed", collapsed);
@@ -1269,9 +1268,9 @@ export function initBridgeView(
         .getElementById("btn-toggle-rail")
         ?.setAttribute("aria-expanded", collapsed ? "false" : "true");
       requestAnimationFrame(syncRailIndicator);
-      setToast(`Preferensi UI Studio berhasil diimpor (${count} item).`);
+      setToast(`UI Studio preferences imported (${count} items).`);
     } catch (err) {
-      setToast(`Gagal impor preferensi UI: ${String(err)}`, "warn");
+      setToast(`Failed to import UI preferences: ${String(err)}`, "warn");
     }
   });
 }

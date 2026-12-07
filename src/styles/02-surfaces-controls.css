@@ -3,11 +3,11 @@
    ================================================================= */
 .card {
   position: relative;
-  background: var(--bg-rail);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
 }
 
 .card-header-row {
@@ -457,14 +457,14 @@ textarea {
 }
 
 .tactile-switch:checked {
-  background: var(--accent-tint);
-  border-color: var(--accent-border);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .tactile-switch:checked::after {
   transform: translateX(16px);
-  background: var(--accent-fg);
-  box-shadow: 0 0 8px color-mix(in oklab, var(--accent) 50%, transparent);
+  background: var(--on-accent);
+  box-shadow: none;
 }
 
 .mono-muted {

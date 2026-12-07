@@ -1,32 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 export type ToastKind = "info" | "warn" | "offline";
-export type AccentTheme = "amber" | "mint" | "cyan" | "rose" | "blue" | "mono";
-
-export const ACCENT_ORDER: readonly AccentTheme[] = [
-  "amber",
-  "mint",
-  "cyan",
-  "rose",
-  "blue",
-  "mono",
-];
-
-export const ACCENT_LABELS: Record<AccentTheme, string> = {
-  amber: "Solar Amber",
-  mint: "Electric Mint",
-  cyan: "Telemetry Cyan",
-  rose: "Crimson Rose",
-  blue: "Precision Blue",
-  mono: "Carbon Mono",
-};
-
-export function nextAccentTheme(current?: string): AccentTheme {
-  const idx = ACCENT_ORDER.indexOf((current ?? "amber") as AccentTheme);
-  return ACCENT_ORDER[(idx + 1) % ACCENT_ORDER.length];
-}
-
-const ACCENT_STORAGE_KEY = "airlock_accent";
 
 export function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -45,7 +19,9 @@ export function setToast(
   kind: ToastKind = "info",
   options?: ToastActionOptions
 ): void {
-  $("toast-region").textContent = msg;
+  const region = $("toast-region");
+  region.textContent = msg;
+  region.title = msg;
   const stack = document.getElementById("toast-stack");
   if (!stack || !msg.trim()) return;
 
@@ -86,10 +62,10 @@ export function setToast(
 export async function copyToClipboard(text: string, label: string): Promise<void> {
   try {
     await writeText(text);
-    setToast(`${label} disalin ke clipboard.`);
+    setToast(`${label} copied to clipboard.`);
   } catch {
     await navigator.clipboard.writeText(text);
-    setToast(`${label} disalin ke clipboard.`);
+    setToast(`${label} copied to clipboard.`);
   }
 }
 
@@ -247,41 +223,6 @@ export function setupDialogLightDismiss(dialog: HTMLDialogElement): void {
       });
     }
   }
-}
-
-export function setAccentTheme(accent: AccentTheme, announce = true): void {
-  document.documentElement.dataset.accent = accent;
-  try {
-    localStorage.setItem(ACCENT_STORAGE_KEY, accent);
-  } catch {
-    // ignore storage errors
-  }
-  const display = ACCENT_LABELS[accent];
-  const label = document.getElementById("accent-name-label");
-  if (label) {
-    label.textContent = display;
-  }
-  const btn = document.getElementById("btn-toggle-accent");
-  if (btn) {
-    btn.title = `Theme & Effects Studio · Accent: ${display}`;
-  }
-  if (announce) {
-    setToast(`Accent: ${display}`);
-  }
-}
-
-export function initAccentTheme(): AccentTheme {
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(ACCENT_STORAGE_KEY);
-  } catch {
-    stored = null;
-  }
-  const accent: AccentTheme = ACCENT_ORDER.includes(stored as AccentTheme)
-    ? (stored as AccentTheme)
-    : "amber";
-  setAccentTheme(accent, false);
-  return accent;
 }
 
 export function activateSubTab(groupName: string, key: string): void {

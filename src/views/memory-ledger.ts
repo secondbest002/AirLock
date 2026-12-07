@@ -130,7 +130,7 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
 
   const flaggedHtml =
     flaggedEntries.length > 0
-      ? `<div class="ledger-flagged-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);">${flaggedEntries
+      ? `<div class="ledger-flagged-list">${flaggedEntries
           .slice(0, 4)
           .map((entry) => {
             const status = normalizeVerificationStatus(entry.status);
@@ -138,21 +138,21 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
             const safeClaim = escapeHtml(entry.claim);
             const safeCmd = escapeHtml(entry.command);
             const safeId = escapeHtml(entry.id);
-            return `<span class="badge ${badgeClass}" data-entry-id="${safeId}" title="${safeCmd}" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(status)}: ${safeClaim}</span>`;
+            return `<span class="badge ${badgeClass} ledger-flag-badge" data-entry-id="${safeId}" title="${safeCmd}">${escapeHtml(status)}: ${safeClaim}</span>`;
           })
           .join("")}</div>`
       : "";
 
   const totalLabel =
     entries.length === 0
-      ? `<span style="font-size:11px;color:var(--text-muted);">No verification checks recorded</span>`
-      : `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${entries.length} check${entries.length === 1 ? "" : "s"}</span>`;
+      ? `<span class="ledger-total">No verification checks recorded</span>`
+      : `<span class="ledger-total ledger-total-mono">${entries.length} check${entries.length === 1 ? "" : "s"}</span>`;
 
   return [
-    `<section class="card verification-ledger-strip" role="region" aria-label="Verification Ledger" style="padding:10px 12px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-md);">`,
-    `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">`,
-    `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">`,
-    `<span style="font-size:11.5px;font-weight:600;color:var(--text-primary);letter-spacing:0.01em;">Verification Ledger</span>`,
+    `<section class="verification-ledger-strip" role="region" aria-label="Verification Ledger">`,
+    `<div class="ledger-row">`,
+    `<div class="ledger-badges">`,
+    `<span class="ledger-title">Verification Ledger</span>`,
     `<span class="badge badge-ok" data-status="Pass">${counts.Pass} Pass</span>`,
     `<span class="badge badge-warn" data-status="Stale">${counts.Stale} Stale</span>`,
     `<span class="badge badge-danger" data-status="Fail">${counts.Fail} Fail</span>`,
@@ -168,8 +168,8 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
 export function renderMemoryPanel(memories: MemoryRecord[]): string {
   if (memories.length === 0) {
     return [
-      `<section class="card memory-ledger-panel" role="region" aria-label="Procedural Memory" style="background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-lg);padding:var(--space-4);">`,
-      `<div style="font-size:12px;color:var(--text-muted);">No procedural memories recorded for this workspace yet.</div>`,
+      `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
+      `<div class="memory-empty">No procedural memories recorded for this workspace yet.</div>`,
       `</section>`,
     ].join("");
   }
@@ -192,34 +192,31 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
 
       const pathsHtml =
         memory.covered_paths.length > 0
-          ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">${memory.covered_paths
+          ? `<div class="memory-paths">${memory.covered_paths
               .slice(0, 4)
-              .map(
-                (p) =>
-                  `<span class="badge badge-muted" style="font-family:var(--font-mono);font-size:10.5px;">${escapeHtml(p)}</span>`
-              )
+              .map((p) => `<span class="badge badge-muted memory-path-badge">${escapeHtml(p)}</span>`)
               .join("")}</div>`
           : "";
 
       return [
-        `<article class="memory-card" data-memory-card="${safeId}" style="background:var(--bg-elevated);border:1px solid var(--border-default);border-radius:var(--radius-md);padding:12px;display:flex;flex-direction:column;gap:8px;">`,
-        `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">`,
-        `<div style="min-width:0;flex:1;">`,
-        `<div style="font-size:12.5px;font-weight:600;color:var(--text-primary);word-break:break-word;">${safeTrigger}</div>`,
-        `<div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);margin-top:2px;">${safeProvenance} · ${safeTier} · reuses: ${safeReuseCount}</div>`,
+        `<article class="memory-card" data-memory-card="${safeId}">`,
+        `<div class="memory-card-top">`,
+        `<div class="memory-card-heading">`,
+        `<div class="memory-card-trigger">${safeTrigger}</div>`,
+        `<div class="memory-card-meta">${safeProvenance} · ${safeTier} · reuses: ${safeReuseCount}</div>`,
         `</div>`,
         `<span class="badge badge-${badge.variant}" data-memory-badge="${escapeHtml(badge.label)}">${escapeHtml(badge.label)}</span>`,
         `</div>`,
-        `<p style="margin:0;font-size:12px;color:var(--text-secondary);line-height:1.45;">${safeLesson}</p>`,
-        `<div style="font-size:11px;color:var(--text-muted);">Outcome: ${safeOutcome}</div>`,
+        `<p class="memory-lesson">${safeLesson}</p>`,
+        `<div class="memory-outcome">Outcome: ${safeOutcome}</div>`,
         pathsHtml,
-        `<div style="display:flex;align-items:center;gap:8px;">`,
-        `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);min-width:74px;">Strength ${safeStrengthValue}</span>`,
-        `<div role="meter" aria-label="Memory strength" aria-valuemin="0" aria-valuemax="${MAX_STRENGTH_SCALE}" aria-valuenow="${safeStrengthValue}" style="flex:1;height:6px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-pill);overflow:hidden;">`,
-        `<div style="width:${strengthPct}%;height:100%;background:${fillColor};border-radius:var(--radius-pill);"></div>`,
+        `<div class="memory-meter-row">`,
+        `<span class="memory-meter-label">Strength ${safeStrengthValue}</span>`,
+        `<div class="memory-meter-track" role="meter" aria-label="Memory strength" aria-valuemin="0" aria-valuemax="${MAX_STRENGTH_SCALE}" aria-valuenow="${safeStrengthValue}">`,
+        `<div class="memory-meter-fill" style="width:${strengthPct}%;background:${fillColor};"></div>`,
         `</div>`,
         `</div>`,
-        `<div class="btn-row" style="gap:6px;flex-wrap:wrap;margin-top:2px;">`,
+        `<div class="btn-row memory-actions">`,
         `<button type="button" class="btn btn-secondary btn-xs" data-action="trust" data-memory-id="${safeId}">Trust</button>`,
         `<button type="button" class="btn btn-secondary btn-xs" data-action="promote" data-memory-id="${safeId}">Promote to SKILL.md</button>`,
         `<button type="button" class="btn btn-ghost btn-xs" data-action="deprecate" data-memory-id="${safeId}">Deprecate</button>`,
@@ -231,7 +228,7 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
     .join("");
 
   return [
-    `<section class="card memory-ledger-panel" role="region" aria-label="Procedural Memory" style="background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-lg);padding:var(--space-4);display:flex;flex-direction:column;gap:10px;">`,
+    `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
     cardsHtml,
     `</section>`,
   ].join("");
@@ -260,6 +257,19 @@ export function mountMemoryLedgerController(
     }
     if (options.memoryContainer) {
       options.memoryContainer.innerHTML = renderMemoryPanel(state.memories);
+    }
+    const summaryMeta = document.getElementById("ledger-drawer-summary-meta");
+    if (summaryMeta) {
+      const checksLabel = `${state.entries.length} check${state.entries.length === 1 ? "" : "s"}`;
+      const memLabel = `${state.memories.length} memor${state.memories.length === 1 ? "y" : "ies"}`;
+      summaryMeta.textContent = `${checksLabel} · ${memLabel}`;
+    }
+    const panel = document.getElementById("memory-ledger-panel");
+    if (panel instanceof HTMLDetailsElement) {
+      const hasFail = state.entries.some((e) => normalizeVerificationStatus(e.status) === "Fail");
+      if (hasFail) {
+        panel.open = true;
+      }
     }
   };
 

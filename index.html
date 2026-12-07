@@ -1,13 +1,26 @@
 <!doctype html>
-<html lang="id" data-theme="obsidian" data-accent="amber">
+<html lang="en" data-density="default">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const scheme = localStorage.getItem("airlock_color_scheme");
+        if (scheme === "light" || scheme === "dark") {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute("content", scheme);
+        }
+        const density = localStorage.getItem("airlock_density");
+        if (density === "compact" || density === "default") {
+          document.documentElement.dataset.density = density;
+        }
+      } catch {}
+    </script>
     <title>Airlock — MCP Bridge, Aggregator &amp; Local Agent</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <div class="aurora-bg" aria-hidden="true"></div>
     <div id="app-shell" class="app-shell">
       <!-- TOP COMMAND BAR (40px — Native Frameless Titlebar) -->
       <header class="cmdbar" data-tauri-drag-region>
@@ -46,10 +59,9 @@
               aria-expanded="false"
               aria-controls="workspace-dropdown"
               aria-label="Multi-Workspace Manager"
-              title="Kelola Jailed Workspace &amp; Mounted Repos"
+              title="Manage Jailed Workspaces &amp; Mounted Repos"
             >
               <span id="workspace-alias-pill" class="ws-alias-pill">@workspace</span>
-              <span id="titlebar-guardrail-pill" class="titlebar-guardrail-pill" data-mode="autonomous" title="Active Guardrail Mode">AUTO</span>
               <span id="workspace-mounted-badge" class="ws-mounted-badge" hidden>+0</span>
               <span id="workspace-git-branch" class="git-branch-pill" hidden></span>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -113,31 +125,18 @@
         <div class="cmdbar-spacer" data-tauri-drag-region aria-hidden="true"></div>
 
         <div class="cmdbar-right">
-          <div
-            id="airlock-seal-badge"
-            class="airlock-seal-badge"
-            role="status"
-            aria-live="polite"
-            title="Active Airlock Guardrail Seal"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-            </svg>
-            <span id="airlock-seal-label">SEALED · AUTO</span>
-          </div>
-
           <div id="guardrail-track" class="guardrail-track" data-mode="autonomous" role="group" aria-label="Guardrail Mode">
             <div id="guardrail-glider" class="guardrail-glider" aria-hidden="true"></div>
-            <button type="button" class="guardrail-btn" data-guardrail="read_only" aria-pressed="false" title="Read-Only: semua tool mutasi dan shell diblokir">Read</button>
-            <button type="button" class="guardrail-btn" data-guardrail="safe_edit" aria-pressed="false" title="Safe Edit: shell, commit, dan delete butuh popup konfirmasi">Safe</button>
-            <button type="button" class="guardrail-btn active" data-guardrail="autonomous" aria-pressed="true" title="Autonomous: eksekusi otomatis di dalam workspace jailed">Auto</button>
+            <button type="button" class="guardrail-btn" data-guardrail="read_only" aria-pressed="false" title="Read-Only: all mutation and shell tools blocked">Read</button>
+            <button type="button" class="guardrail-btn" data-guardrail="safe_edit" aria-pressed="false" title="Safe Edit: shell, commit, and delete require approval">Safe</button>
+            <button type="button" class="guardrail-btn active" data-guardrail="autonomous" aria-pressed="true" title="Autonomous: run directly inside jailed workspace">Auto</button>
           </div>
 
           <button
             id="btn-open-palette"
             type="button"
             class="palette-trigger"
-            aria-label="Buka Command Palette (Ctrl+K)"
+            aria-label="Open Command Palette (Ctrl+K)"
             title="Command Palette (Ctrl+K)"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -172,16 +171,8 @@
       <!-- WORKSPACE BODY -->
       <div class="workspace-body">
         <!-- LEFT SIDEBAR RAIL (220px) -->
-        <aside class="side-rail" aria-label="Navigasi Utama">
+        <aside class="side-rail" aria-label="Main navigation">
           <div class="rail-top">
-            <button id="btn-rail-new-chat" type="button" class="rail-new-chat-btn" title="Mulai Sesi Chat Baru">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-              <span class="rail-label">New Chat</span>
-            </button>
-
             <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Main workspaces">
               <div id="rail-indicator" class="rail-indicator" aria-hidden="true"></div>
 
@@ -299,8 +290,22 @@
 
             <!-- Integrated Recent Sessions List -->
             <div id="rail-sessions-section" class="rail-sessions telemetry-full">
-              <div class="rail-section-hdr">Recent Sessions</div>
-              <div id="rail-sessions-list" class="rail-sessions-list" aria-label="Sesi chat terakhir"></div>
+              <div class="rail-section-hdr-row">
+                <span class="rail-section-hdr">Recent sessions</span>
+                <button
+                  id="btn-rail-new-chat"
+                  type="button"
+                  class="icon-btn rail-new-chat-icon"
+                  aria-label="New chat session"
+                  title="New chat session"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                </button>
+              </div>
+              <div id="rail-sessions-list" class="rail-sessions-list" aria-label="Recent chat sessions"></div>
             </div>
           </div>
 
@@ -310,7 +315,7 @@
               id="rail-server-toggle"
               type="button"
               class="telemetry-status-btn"
-              title="Klik untuk Start / Stop MCP Server"
+              title="Click to Start / Stop MCP Server"
             >
               <span class="dot-wrap">
                 <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
@@ -338,23 +343,20 @@
 
         <!-- MAIN VIEWPORT CANVAS -->
         <main class="main-canvas">
-          <div class="dot-matrix-layer" aria-hidden="true"></div>
-          <div class="film-grain-layer" aria-hidden="true"></div>
           <!-- VIEW 1: LOCAL AGENT (Linear Split + Collapsible Zed Inspector) -->
           <section id="panel-agent" role="tabpanel" aria-labelledby="tab-btn-agent" class="view-panel active">
             <div class="agent-subheader">
               <div class="agent-subheader-left">
                 <h1 id="heading-agent" class="agent-session-title" tabindex="-1">Local Agent</h1>
-                <span id="agent-session-meta" class="agent-session-meta mono-muted">Sesi Baru</span>
+                <span id="agent-session-meta" class="agent-session-meta mono-muted">New session</span>
               </div>
               <div class="btn-row">
-                <label for="chat-session-select" class="sr-only">Pilih sesi chat</label>
+                <label for="chat-session-select" class="sr-only">Select chat session</label>
                 <select id="chat-session-select" class="sr-only" tabindex="-1" aria-hidden="true">
-                  <option value="">Sesi Baru</option>
+                  <option value="">New session</option>
                 </select>
-                <button id="btn-new-session" type="button" class="btn btn-ghost btn-xs" title="Mulai Sesi Baru">New</button>
-                <button id="btn-clear-chat" type="button" class="btn btn-ghost btn-xs" title="Bersihkan Transkrip">Clear</button>
-                <button id="btn-delete-session" type="button" class="btn btn-ghost btn-xs" disabled title="Hapus Sesi Aktif">Delete</button>
+                <button id="btn-clear-chat" type="button" class="btn btn-ghost btn-xs" title="Clear transcript">Clear</button>
+                <button id="btn-delete-session" type="button" class="btn btn-ghost btn-xs" disabled title="Delete active session">Delete</button>
                 <span class="subhdr-divider" aria-hidden="true"></span>
                 <button id="btn-hooks-trust" type="button" class="btn btn-secondary btn-xs badge-warn" hidden>
                   Hooks: Untrusted
@@ -363,13 +365,22 @@
                   id="btn-toggle-drawer"
                   type="button"
                   class="provider-pill-btn"
-                  aria-expanded="false"
-                  aria-controls="agent-drawer"
+                  aria-haspopup="dialog"
+                  aria-controls="agent-settings-dialog"
+                  title="Configure AI provider &amp; model"
                 >
                   <span id="provider-pill-dot" class="live-dot warn" aria-hidden="true"></span>
                   <span id="provider-pill-label">Gemini · gemini-2.5-flash</span>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <polyline points="6 9 12 15 18 9"></polyline>
+                    <line x1="4" y1="21" x2="4" y2="14"></line>
+                    <line x1="4" y1="10" x2="4" y2="3"></line>
+                    <line x1="12" y1="21" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12" y2="3"></line>
+                    <line x1="20" y1="21" x2="20" y2="16"></line>
+                    <line x1="20" y1="12" x2="20" y2="3"></line>
+                    <line x1="1" y1="14" x2="7" y2="14"></line>
+                    <line x1="9" y1="8" x2="15" y2="8"></line>
+                    <line x1="17" y1="16" x2="23" y2="16"></line>
                   </svg>
                 </button>
                 <button
@@ -391,7 +402,7 @@
 
                 <div id="chat-messages" class="chat-transcript" aria-live="polite">
                   <div class="chat-empty">
-                    Konfigurasi provider AI melalui tombol model di kanan atas (disimpan aman dengan Windows DPAPI), lalu ketik tugas coding untuk workspace aktif.
+                    Configure an AI provider via the model selector in the top-right, then enter a coding task for the active workspace.
                   </div>
                 </div>
 
@@ -405,18 +416,11 @@
 
                 <div id="composer-shell" class="composer-shell">
                 <form id="chat-form" class="chat-composer">
-                  <div class="prompt-chips" role="group" aria-label="Prompt templates">
-                    <button type="button" class="prompt-chip" data-prompt="Lakukan project_overview pada workspace ini dan jelaskan arsitektur serta entry point utamanya secara ringkas.">Overview Proyek</button>
-                    <button type="button" class="prompt-chip" data-prompt="Jalankan git_ops status dan diff lalu review potensi bug serta edge case pada perubahan terbaru.">Review Git Diff</button>
-                    <button type="button" class="prompt-chip" data-prompt="Audit folder kode utama di workspace ini menggunakan find_files, code_outline, dan read_file_range untuk mencari bug.">Audit Bug</button>
-                    <button type="button" class="prompt-chip" data-prompt="Identifikasi modul kritis yang belum memiliki cakupan unit test memadai dan usulkan atau tambahkan unit test-nya.">Tulis Unit Test</button>
-                  </div>
-
                   <div id="attachment-chips" class="attachment-chips" hidden></div>
 
                   <div class="composer-input-wrap">
                     <div id="slash-popover" class="slash-popover" role="listbox" aria-label="Slash Workflows" hidden></div>
-                    <label for="chat-input" class="sr-only">Perintah untuk Local Agent</label>
+                    <label for="chat-input" class="sr-only">Prompt for Local Agent</label>
                     <textarea
                       id="chat-input"
                       rows="2"
@@ -433,7 +437,7 @@
                           class="composer-tool-btn"
                           aria-expanded="false"
                           aria-controls="attach-file-popover"
-                          title="Lampirkan file workspace (@file)"
+                          title="Attach workspace file (@file)"
                         >
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
@@ -441,12 +445,12 @@
                           @File
                         </button>
                         <div id="attach-file-popover" class="attach-file-popover" hidden>
-                          <label for="attach-file-path" class="sr-only">Path file workspace yang dilampirkan</label>
+                          <label for="attach-file-path" class="sr-only">Workspace file path to attach</label>
                           <input
                             id="attach-file-path"
                             type="text"
                             class="mono-input attach-input"
-                            placeholder="@alias:src/main.rs atau src/main.rs"
+                            placeholder="@alias:src/main.rs or src/main.rs"
                             autocomplete="off"
                             autocorrect="off"
                             autocapitalize="none"
@@ -457,7 +461,7 @@
                       </div>
 
                       <input id="attach-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
-                      <button id="btn-attach-image" type="button" class="composer-tool-btn" title="Lampirkan gambar atau tempel Ctrl+V">
+                      <button id="btn-attach-image" type="button" class="composer-tool-btn" title="Attach image or paste with Ctrl+V">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                           <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
                           <circle cx="8.5" cy="8.5" r="1.5"></circle>
@@ -466,7 +470,7 @@
                         Image
                       </button>
 
-                      <button id="btn-insert-slash" type="button" class="composer-tool-btn" title="Pilih Slash Workflow (/)">
+                      <button id="btn-insert-slash" type="button" class="composer-tool-btn" title="Insert Slash Workflow (/)">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                           <line x1="7" y1="20" x2="17" y2="4"></line>
                         </svg>
@@ -488,13 +492,7 @@
                     <div class="composer-tools-right">
                       <span id="agent-run-status" class="mono-status" aria-live="off">Ready</span>
                       <button id="btn-stop-agent" type="button" class="btn btn-danger btn-xs" hidden>Stop</button>
-                      <button id="btn-send-chat" type="submit" class="btn btn-primary btn-xs">
-                        Run
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                          <line x1="5" y1="12" x2="19" y2="12"></line>
-                          <polyline points="12 5 19 12 12 19"></polyline>
-                        </svg>
-                      </button>
+                      <button id="btn-send-chat" type="submit" class="btn btn-primary btn-xs">Run</button>
                     </div>
                   </div>
                 </form>
@@ -508,7 +506,7 @@
                     <h2 class="card-heading">Artifacts &amp; Plan Inspector</h2>
                     <p id="artifacts-session-label" class="mono-muted" style="font-size: 11px">Session: -</p>
                   </div>
-                  <button id="btn-close-artifacts" type="button" class="icon-btn" aria-label="Tutup panel Artifacts" title="Close Inspector">
+                  <button id="btn-close-artifacts" type="button" class="icon-btn" aria-label="Close Artifacts panel" title="Close Inspector">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                       <line x1="18" y1="6" x2="6" y2="18"></line>
                       <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -541,175 +539,6 @@
                   </div>
                 </div>
               </aside>
-
-              <!-- Collapsible Right Drawer: Provider Config & Smart Tools -->
-              <aside id="agent-drawer" class="agent-drawer" inert aria-label="Konfigurasi Agent dan Smart Tools">
-                <div class="card fx-card">
-                  <h2 id="agent-card-title" class="card-heading">Multi-Provider Agent (SSE)</h2>
-                  <p class="card-desc" style="margin-bottom: 12px">
-                    Streaming langsung di localhost ke Gemini, OpenAI-Compatible, atau Anthropic.
-                  </p>
-
-                  <div class="form-group">
-                    <label for="agent-provider">Provider LLM</label>
-                    <select id="agent-provider" class="mono-select">
-                      <option value="antigravity">Antigravity CLI (agy · ACP)</option>
-                      <option value="gemini" selected>Google Gemini (AI Studio)</option>
-                      <option value="openai_compat">OpenAI-Compatible (Local / Cloud)</option>
-                      <option value="anthropic">Anthropic Claude</option>
-                    </select>
-                  </div>
-
-                  <div id="antigravity-fields" hidden>
-                    <div class="agy-status-box">
-                      <div class="label-action-row">
-                        <span id="agy-status-badge" class="badge badge-muted">Checking agy...</span>
-                        <span id="agy-mcp-badge" class="mono-muted" style="font-size: 11px">MCP: -</span>
-                      </div>
-                      <div id="agy-status-detail" class="mono-muted" style="font-size: 11px">
-                        Menjalankan binary resmi <code>agy acp</code> / <code>agy -p</code> (patuh ToS Section 6).
-                      </div>
-                    </div>
-
-                    <div class="form-group">
-                      <label for="agy-effort">Reasoning Effort</label>
-                      <select id="agy-effort" class="mono-select">
-                        <option value="">Default CLI</option>
-                        <option value="low">low</option>
-                        <option value="medium">medium</option>
-                        <option value="high">high</option>
-                        <option value="xhigh">xhigh</option>
-                        <option value="max">max</option>
-                      </select>
-                    </div>
-
-                    <div class="form-group">
-                      <label for="agy-binary-path">Binary Path (Opsional)</label>
-                      <input id="agy-binary-path" type="text" class="mono-input" placeholder="Auto-detect agy.exe di PATH" autocorrect="off" autocapitalize="none" spellcheck="false" />
-                    </div>
-
-                    <div class="form-group">
-                      <label for="toggle-agy-sandbox" class="inline-check">
-                        <input id="toggle-agy-sandbox" type="checkbox" class="tactile-switch" checked />
-                        <span>Enable agy Terminal Sandbox (--sandbox)</span>
-                      </label>
-                    </div>
-
-                    <div class="btn-row" style="margin-bottom: 10px">
-                      <button id="btn-check-agy-usage" type="button" class="btn btn-secondary btn-xs">Check Usage</button>
-                      <button id="btn-register-agy-mcp" type="button" class="btn btn-secondary btn-xs">Register Airlock MCP</button>
-                    </div>
-                    <pre id="agy-usage-output" class="mono-pre" style="max-height: 110px; margin-bottom: 10px" hidden></pre>
-                  </div>
-
-                  <div id="openai-compat-fields" hidden>
-                    <div class="form-group">
-                      <label for="agent-base-url">OpenAI-Compatible Base URL</label>
-                      <input id="agent-base-url" type="text" class="mono-input" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" />
-                    </div>
-                    <div class="provider-preset-row" role="group" aria-label="Preset URL Provider">
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:11434/v1">Ollama</button>
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:1234/v1">LM Studio</button>
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.groq.com/openai/v1">Groq</button>
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
-                      <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.openai.com/v1">OpenAI</button>
-                    </div>
-                  </div>
-
-                  <div id="agent-api-key-group" class="form-group">
-                    <div class="label-action-row">
-                      <label id="agent-api-key-label" for="agent-api-key">API Key (Windows DPAPI)</label>
-                      <button id="btn-clear-api-key" type="button" class="btn btn-secondary btn-xs">Clear Key</button>
-                    </div>
-                    <input id="agent-api-key" type="password" class="mono-input" placeholder="Isi API Key (disimpan terenkripsi DPAPI)..." autocomplete="off" />
-                  </div>
-
-                  <div class="form-group">
-                    <div class="label-action-row">
-                      <label for="agent-model">Model Target</label>
-                      <button id="btn-fetch-models" type="button" class="btn btn-secondary btn-xs">Fetch Models</button>
-                    </div>
-                    <select id="agent-model" class="mono-select">
-                      <option value="gemini-2.5-flash">gemini-2.5-flash (Cepat &amp; Hemat)</option>
-                      <option value="gemini-2.5-pro">gemini-2.5-pro (Reasoning Kompleks)</option>
-                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra Ringan)</option>
-                      <option value="gemini-3-flash-preview">gemini-3-flash-preview (Preview)</option>
-                      <option value="gemini-2.0-flash">gemini-2.0-flash (Fallback Stabil)</option>
-                    </select>
-                  </div>
-
-                  <div class="form-group">
-                    <label for="agent-custom-model">Custom Model ID (Opsional)</label>
-                    <input id="agent-custom-model" type="text" class="mono-input" placeholder="misal: qwen2.5-coder:7b / claude-sonnet-4-5" spellcheck="false" />
-                  </div>
-
-                  <div class="form-group">
-                    <label for="toggle-auto-rules" class="inline-check">
-                      <input id="toggle-auto-rules" type="checkbox" class="tactile-switch" checked />
-                      <span>Auto-inject AGENTS.md / CLAUDE.md</span>
-                    </label>
-                  </div>
-
-                  <div id="gemini-thinking-group" class="form-group">
-                    <label for="agent-thinking-select">Gemini Thinking Mode</label>
-                    <select id="agent-thinking-select" name="gemini_thinking_mode" class="mono-select">
-                      <option value="auto">auto (Adaptive / Dynamic)</option>
-                      <option value="off">off (Tercepat / Hemat)</option>
-                      <option value="low">low (Ringan)</option>
-                      <option value="medium">medium (Seimbang)</option>
-                      <option value="high">high (Mendalam)</option>
-                    </select>
-                  </div>
-
-                  <div class="agent-tuning-grid">
-                    <div class="form-group">
-                      <label for="agent-max-steps-input">Max Steps</label>
-                      <input id="agent-max-steps-input" name="agent_max_steps" type="number" min="4" max="30" value="16" class="mono-input" />
-                    </div>
-                    <div class="form-group">
-                      <label for="agent-turn-timeout-input">Turn Budget (s)</label>
-                      <input id="agent-turn-timeout-input" name="agent_turn_timeout_secs" type="number" min="30" max="600" value="180" class="mono-input" />
-                    </div>
-                  </div>
-
-                  <button id="btn-save-agent" type="button" class="btn btn-primary" style="width: 100%">Save Config</button>
-                </div>
-
-                <div class="card fx-card">
-                  <h2 id="active-tools-heading" class="card-heading">Smart Tools Aktif (28)</h2>
-                  <ul class="tool-list">
-                    <li><code>list_workspaces</code> <span>Mounted repos</span></li>
-                    <li><code>project_overview</code> <span>Tree + Git status</span></li>
-                    <li><code>smart_search</code> <span>Ripgrep + 2-line ctx</span></li>
-                    <li><code>read_file_range</code> <span>Cross-repo slice</span></li>
-                    <li><code>batch_inspect</code> <span>Parallel inspect</span></li>
-                    <li><code>surgical_edit</code> <span>Block diff replace</span></li>
-                    <li><code>multi_surgical_edit</code> <span>Atomic multi-file</span></li>
-                    <li><code>patch_and_verify</code> <span>Edit + async verify</span></li>
-                    <li><code>run_command_compressed</code> <span>Auto-promote log</span></li>
-                    <li><code>write_file_jailed</code> <span>Snapshot rollback</span></li>
-                    <li><code>find_files</code> <span>Glob / metadata</span></li>
-                    <li><code>code_outline</code> <span>AST symbol map</span></li>
-                    <li><code>read_symbol</code> <span>AST symbol body</span></li>
-                    <li><code>lsp_diagnostics</code> <span>LSP errors / warnings</span></li>
-                    <li><code>lsp_definition</code> <span>Jump to definition</span></li>
-                    <li><code>lsp_references</code> <span>Cross-file references</span></li>
-                    <li><code>lsp_hover</code> <span>Type &amp; docs hover</span></li>
-                    <li><code>git_ops</code> <span>Structured Git ops</span></li>
-                    <li><code>file_ops</code> <span>Mkdir / Move / Delete</span></li>
-                    <li><code>start_command_job</code> <span>Async bg job</span></li>
-                    <li><code>poll_command_job</code> <span>Incremental job log</span></li>
-                    <li><code>stop_command_job</code> <span>Terminate bg job</span></li>
-                    <li><code>list_skills</code> <span>Discover SKILL.md</span></li>
-                    <li><code>load_skill</code> <span>Progressive load</span></li>
-                    <li><code>read_skill_resource</code> <span>Skill references</span></li>
-                    <li><code>upsert_artifact</code> <span>Plan / Tasks / Walkthrough</span></li>
-                    <li><code>request_plan_approval</code> <span>Plan-First gate</span></li>
-                    <li><code>spawn_subagent</code> <span>Parallel RO research</span></li>
-                  </ul>
-                </div>
-              </aside>
             </div>
           </section>
 
@@ -722,7 +551,7 @@
                   <span id="bridge-server-pill" class="badge badge-muted">OFFLINE</span>
                   <span id="bridge-webmcp-profile-badge" class="badge badge-muted">COMPACT (9 TOOLS)</span>
                 </div>
-                <p class="view-subtitle">Embedded HTTP JSON-RPC 2.0 server, remote tunnel exposure, dan kontrol OAuth 2.1.</p>
+                <p class="view-subtitle">Embedded HTTP JSON-RPC 2.0 server, remote tunnel exposure, and OAuth 2.1 access control.</p>
               </div>
               <div class="btn-row">
                 <button id="btn-self-diag" type="button" class="btn btn-secondary">Self-Test</button>
@@ -766,7 +595,7 @@
             </div>
 
             <!-- Horizontal Underline Sub-Tabs -->
-            <div class="subtab-bar" role="tablist" aria-label="Bagian MCP Bridge">
+            <div class="subtab-bar" role="tablist" aria-label="MCP Bridge sections">
               <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="bridge" data-subtab-key="connection">
                 Connection &amp; Tunnel
               </button>
@@ -790,7 +619,7 @@
                     <div class="section-hdr-row">
                       <div>
                         <h2 class="card-heading">Embedded MCP Server (Route A)</h2>
-                        <p class="card-desc">Streamable HTTP JSON-RPC 2.0 + Bearer Auth di localhost.</p>
+                        <p class="card-desc">Streamable HTTP JSON-RPC 2.0 + Bearer Auth on localhost.</p>
                       </div>
                       <button id="btn-copy-mcp-url" type="button" class="btn btn-primary btn-xs">Copy URL + Token</button>
                     </div>
@@ -809,7 +638,7 @@
                         <span class="kv-label">Authorization Token (Bearer)</span>
                         <div class="token-row">
                           <code id="mcp-auth-token" class="kv-value">---</code>
-                          <button id="btn-toggle-secrets" type="button" class="btn btn-secondary btn-xs" aria-pressed="false" aria-label="Tampilkan atau sembunyikan kredensial">Show</button>
+                          <button id="btn-toggle-secrets" type="button" class="btn btn-secondary btn-xs" aria-pressed="false" aria-label="Show or hide credentials">Show</button>
                           <button id="btn-rotate-token" type="button" class="btn btn-secondary btn-xs">Rotate</button>
                         </div>
                       </div>
@@ -829,7 +658,7 @@
                     <div class="section-hdr-row">
                       <div>
                         <h2 class="card-heading">Remote Tunnel Exposure</h2>
-                        <p class="card-desc">Ekspos server MCP via Cloudflare Tunnel atau Tailscale Funnel.</p>
+                        <p class="card-desc">Expose the MCP server via Cloudflare Tunnel or Tailscale Funnel.</p>
                       </div>
                       <button id="btn-toggle-tunnel" type="button" class="btn btn-secondary btn-xs">Start Tunnel</button>
                     </div>
@@ -839,8 +668,8 @@
                         <label for="tunnel-provider-select" class="kv-label">Tunnel Provider</label>
                         <select id="tunnel-provider-select" class="mono-select">
                           <option value="cloudflare" selected>Cloudflare Quick Tunnel (HTTP/2)</option>
-                          <option value="cloudflare_named">Cloudflare Named Tunnel (Domain Permanen)</option>
-                          <option value="tailscale">Tailscale Funnel (Link Permanen &amp; Anti-Blokir)</option>
+                          <option value="cloudflare_named">Cloudflare Named Tunnel (Permanent Domain)</option>
+                          <option value="tailscale">Tailscale Funnel (Permanent Link &amp; Resilient)</option>
                         </select>
                       </div>
 
@@ -851,7 +680,7 @@
                         </div>
                         <div class="form-group">
                           <label for="cf-named-url">Public Hostname URL</label>
-                          <input id="cf-named-url" type="text" class="mono-input" placeholder="https://mcp.domain-anda.com" spellcheck="false" />
+                          <input id="cf-named-url" type="text" class="mono-input" placeholder="https://mcp.your-domain.com" spellcheck="false" />
                         </div>
                         <div class="btn-row">
                           <button id="btn-save-cf-named" type="button" class="btn btn-primary btn-xs">Save Named Tunnel</button>
@@ -861,16 +690,16 @@
 
                       <div class="kv-item">
                         <span class="kv-label">Active Public HTTPS URL</span>
-                        <code id="public-tunnel-url" class="kv-value">Belum aktif</code>
+                        <code id="public-tunnel-url" class="kv-value">Not active</code>
                       </div>
 
                       <div class="kv-item">
                         <label for="idle-timeout-select" class="kv-label">Auto-Kill Idle Timer</label>
                         <select id="idle-timeout-select" class="mono-select">
-                          <option value="0" selected>Nonaktif (Direkomendasikan)</option>
-                          <option value="15">15 Menit</option>
-                          <option value="30">30 Menit</option>
-                          <option value="60">60 Menit</option>
+                          <option value="0" selected>Disabled (Recommended)</option>
+                          <option value="15">15 Minutes</option>
+                          <option value="30">30 Minutes</option>
+                          <option value="60">60 Minutes</option>
                         </select>
                       </div>
                     </div>
@@ -880,7 +709,7 @@
                         <span>Live Tunnel RPC Stream</span>
                         <button id="btn-clear-tunnel-logs" type="button" class="btn btn-secondary btn-xs">Clear</button>
                       </summary>
-                      <pre id="tunnel-logs-pre" class="mono-pre tunnel-logs-pre">Belum ada log tunnel.</pre>
+                      <pre id="tunnel-logs-pre" class="mono-pre tunnel-logs-pre">No tunnel logs yet.</pre>
                     </details>
                   </div>
                 </div>
@@ -892,21 +721,21 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Security &amp; Desktop Behavior Guardrails</h2>
-                      <p class="card-desc">Proteksi file sensitif, tray behavior, dan kebijakan eksekusi shell.</p>
+                      <p class="card-desc">Sensitive file protection, tray behavior, and shell command execution policy.</p>
                     </div>
                   </div>
                   <div class="toggle-grid" style="margin-bottom: 14px">
                     <label for="toggle-sensitive-guard" class="toggle-row">
                       <div>
-                        <span class="toggle-title">Blokir baca/edit file sensitif (.env, *.key, auth.json)</span>
-                        <span class="toggle-hint">Mencegah token atau kunci rahasia terbaca oleh LLM lokal maupun remote MCP.</span>
+                        <span class="toggle-title">Block reading/editing sensitive files (.env, *.key, auth.json)</span>
+                        <span class="toggle-hint">Prevents tokens or secret keys from being read by local LLMs or remote MCP clients.</span>
                       </div>
                       <input id="toggle-sensitive-guard" type="checkbox" class="tactile-switch" checked />
                     </label>
                     <label for="toggle-close-to-tray" class="toggle-row">
                       <div>
-                        <span class="toggle-title">Minimize to Tray saat tutup jendela</span>
-                        <span class="toggle-hint">Menjaga MCP Server dan Tunnel tetap aktif di latar belakang saat tombol X ditekan.</span>
+                        <span class="toggle-title">Minimize to Tray on Window Close</span>
+                        <span class="toggle-hint">Keeps the MCP Server and Tunnel running in the background when closing the window.</span>
                       </div>
                       <input id="toggle-close-to-tray" type="checkbox" class="tactile-switch" checked />
                     </label>
@@ -916,14 +745,14 @@
                       <label for="command-policy-select" class="kv-label">Command Execution Policy (Shell Hardening)</label>
                       <select id="command-policy-select" class="mono-select">
                         <option value="guarded" selected>Guarded (Hardened Blocklist + Guardrail Mode)</option>
-                        <option value="allowlist">Strict Allowlist (Hanya Prefix Aman, Tanpa Chaining)</option>
-                        <option value="hitl">Always HITL (Popup Konfirmasi Shell di Semua Mode)</option>
+                        <option value="allowlist">Strict Allowlist (Safe Prefixes Only, No Chaining)</option>
+                        <option value="hitl">Always HITL (Shell Confirmation Prompt in All Modes)</option>
                       </select>
-                      <span class="toggle-hint">Di mode Autonomous, shell berjalan tanpa sandbox kernel OS. Gunakan Strict Allowlist atau Always HITL untuk isolasi lebih ketat.</span>
+                      <span class="toggle-hint">In Autonomous mode, shell commands run without an OS kernel sandbox. Use Strict Allowlist or Always HITL for stricter isolation.</span>
                     </div>
                     <div id="command-allowlist-box" class="cf-named-box" hidden>
                       <div class="form-group">
-                        <label for="command-allowlist-input">Allowed Command Prefixes (pisahkan dengan koma atau baris baru)</label>
+                        <label for="command-allowlist-input">Allowed Command Prefixes (comma or newline separated)</label>
                         <textarea id="command-allowlist-input" class="mono-input" rows="3" spellcheck="false" placeholder="cargo, npm, npx, tsc, pytest, git status, git diff"></textarea>
                       </div>
                       <div class="btn-row">
@@ -938,7 +767,7 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Portable Backup &amp; Encrypted Vault</h2>
-                      <p class="card-desc">Ekspor atau impor seluruh API key &amp; token secara terenkripsi (Argon2id + AES-256-GCM), atau cadangkan pengaturan &amp; preferensi UI tanpa rahasia.</p>
+                      <p class="card-desc">Export or import all API keys &amp; tokens encrypted (Argon2id + AES-256-GCM), or back up settings &amp; UI preferences without secrets.</p>
                     </div>
                   </div>
                   <div class="kv-grid">
@@ -950,7 +779,7 @@
                           type="password"
                           class="mono-input"
                           style="flex: 1; min-width: 210px"
-                          placeholder="Passphrase vault (min. 8 karakter)"
+                          placeholder="Vault passphrase (min. 8 chars)"
                           autocomplete="new-password"
                         />
                         <button id="btn-export-vault" type="button" class="btn btn-primary btn-xs">Export Vault</button>
@@ -959,13 +788,13 @@
                       </div>
                     </div>
                     <div class="kv-item">
-                      <span class="kv-label">Settings &amp; UI Studio Preferences (Tanpa Rahasia)</span>
+                      <span class="kv-label">Settings &amp; UI Studio Preferences (No Secrets)</span>
                       <div class="btn-row" style="margin-top: 4px; flex-wrap: wrap">
                         <button id="btn-export-settings" type="button" class="btn btn-secondary btn-xs">Export Settings JSON</button>
                         <button id="btn-import-settings" type="button" class="btn btn-secondary btn-xs">Import Settings JSON</button>
                         <input id="file-import-settings" type="file" accept=".json" hidden />
-                        <button id="btn-export-ui-prefs" type="button" class="btn btn-secondary btn-xs">Export UI Theme/FX</button>
-                        <button id="btn-import-ui-prefs" type="button" class="btn btn-secondary btn-xs">Import UI Theme/FX</button>
+                        <button id="btn-export-ui-prefs" type="button" class="btn btn-secondary btn-xs">Export UI Preferences</button>
+                        <button id="btn-import-ui-prefs" type="button" class="btn btn-secondary btn-xs">Import UI Preferences</button>
                         <input id="file-import-ui-prefs" type="file" accept=".json" hidden />
                       </div>
                     </div>
@@ -979,7 +808,7 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">WebMCP Optimization (Gemini Web &amp; Remote Clients)</h2>
-                      <p class="card-desc">Atur profil tool default, mode eksekusi (Chat vs Task), long-poll wait, budget output, SSE keepalive, dan handoff.</p>
+                      <p class="card-desc">Configure default tool profile, execution mode (Chat vs Task), long-poll wait, output budget, SSE keepalive, and handoff.</p>
                     </div>
                     <div class="btn-row">
                       <button id="btn-copy-antigravity-handoff" type="button" class="btn btn-secondary btn-xs">Copy Antigravity Handoff</button>
@@ -1025,14 +854,14 @@
                     <label for="toggle-webmcp-sse" class="toggle-row">
                       <div>
                         <span class="toggle-title">Enable SSE Keepalive for Long WebMCP Calls (&gt;3s)</span>
-                        <span class="toggle-hint">Kirim komentar SSE :keepalive setiap 6 detik bila client mengirim Accept: text/event-stream.</span>
+                        <span class="toggle-hint">Send SSE :keepalive comments every 6 seconds when clients send Accept: text/event-stream.</span>
                       </div>
                       <input id="toggle-webmcp-sse" type="checkbox" class="tactile-switch" />
                     </label>
                     <label for="toggle-webmcp-write-delegation" class="toggle-row">
                       <div>
                         <span class="toggle-title">Allow Local Agent Write Delegation (execute mode)</span>
-                        <span class="toggle-hint">Izinkan WebMCP mendelegasikan edit kode ke Local Agent secara asinkron (default OFF).</span>
+                        <span class="toggle-hint">Allow WebMCP to delegate code edits asynchronously to Local Agent (default OFF).</span>
                       </div>
                       <input id="toggle-webmcp-write-delegation" type="checkbox" class="tactile-switch" />
                     </label>
@@ -1046,28 +875,28 @@
                     <label for="toggle-webmcp-session-harness" class="toggle-row">
                       <div>
                         <span class="toggle-title">Session Harness &amp; Loop Guard</span>
-                        <span class="toggle-hint">Lacak sesi mcp-session-id untuk jangkar checkpoint dan anti read-loop.</span>
+                        <span class="toggle-hint">Track mcp-session-id sessions for checkpoint anchoring and read-loop prevention.</span>
                       </div>
                       <input id="toggle-webmcp-session-harness" type="checkbox" class="tactile-switch" />
                     </label>
                     <label for="toggle-webmcp-auto-verify-edit" class="toggle-row">
                       <div>
                         <span class="toggle-title">Auto Warm-LSP Verify on Edit</span>
-                        <span class="toggle-hint">Jalankan diagnostic LSP hangat otomatis setelah WebMCP mengedit file.</span>
+                        <span class="toggle-hint">Automatically run warm LSP diagnostics after WebMCP edits a file.</span>
                       </div>
                       <input id="toggle-webmcp-auto-verify-edit" type="checkbox" class="tactile-switch" />
                     </label>
                     <label for="toggle-webmcp-auto-handoff" class="toggle-row">
                       <div>
                         <span class="toggle-title">Auto-Export Workspace .airlock/HANDOFF.md</span>
-                        <span class="toggle-hint">Sinkronkan progres, checkpoint, diff, dan audit WebMCP ke .airlock/ lokal.</span>
+                        <span class="toggle-hint">Sync WebMCP progress, checkpoints, diffs, and audit state to local .airlock/.</span>
                       </div>
                       <input id="toggle-webmcp-auto-handoff" type="checkbox" class="tactile-switch" checked />
                     </label>
                     <label for="toggle-webmcp-allow-image" class="toggle-row">
                       <div>
                         <span class="toggle-title">Allow Inline Image Content in WebMCP</span>
-                        <span class="toggle-hint">Kirim blok gambar base64 langsung ke host WebMCP (nonaktif = simpan ke cache .airlock untuk delegate_local_agent).</span>
+                        <span class="toggle-hint">Return base64 image blocks directly to WebMCP host (off = cache in .airlock for delegate_local_agent).</span>
                       </div>
                       <input id="toggle-webmcp-allow-image" type="checkbox" class="tactile-switch" />
                     </label>
@@ -1081,7 +910,7 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Authorized OAuth Clients (Interactive Consent)</h2>
-                      <p class="card-desc">Setiap koneksi OAuth baru membutuhkan persetujuan popup di aplikasi sebelum memperoleh akses MCP.</p>
+                      <p class="card-desc">Every new OAuth connection requires in-app popup approval before receiving MCP access.</p>
                     </div>
                     <button id="btn-revoke-all-oauth" type="button" class="btn btn-danger btn-xs">Revoke All</button>
                   </div>
@@ -1098,7 +927,7 @@
                       </thead>
                       <tbody id="oauth-clients-body">
                         <tr>
-                          <td colspan="5" class="traffic-empty">Belum ada OAuth client yang terdaftar.</td>
+                          <td colspan="5" class="traffic-empty">No OAuth clients registered yet.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1113,7 +942,7 @@
             <div class="view-header">
               <div>
                 <h1 id="heading-hub" class="view-title" tabindex="-1">Hub &amp; Smart Tools</h1>
-                <p id="hub-tools-subtitle" class="view-subtitle">Gabungkan downstream MCP servers (<code class="md-inline-code">namespace__tool</code>), kelola Agent Plugins &amp; Skills, dan uji 28 tool hemat token.</p>
+                <p id="hub-tools-subtitle" class="view-subtitle">Aggregate downstream MCP servers (<code class="md-inline-code">namespace__tool</code>), manage plugins &amp; skills, and test token-efficient tools.</p>
               </div>
               <div class="btn-row">
                 <button id="btn-install-plugin" type="button" class="btn btn-secondary">+ Install Plugin</button>
@@ -1121,10 +950,14 @@
               </div>
             </div>
 
-            <div class="subtab-bar" role="tablist" aria-label="Bagian Hub & Tools">
+            <div class="subtab-bar" role="tablist" aria-label="Hub and Tools sections">
               <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="hub" data-subtab-key="aggregator">
-                Downstream Aggregator
+                Downstream Servers
                 <span id="hub-agg-count" class="subtab-count">0</span>
+              </button>
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="builtin">
+                Built-in Tools
+                <span id="hub-builtin-count" class="subtab-count">28</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="skills">
                 Skills Catalog
@@ -1140,7 +973,7 @@
               <!-- SUBTAB 1: DOWNSTREAM AGGREGATOR + SPLIT SIMULATOR -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="aggregator">
                 <div class="hub-aggregator-wrap">
-                  <div class="traffic-table-wrap">
+                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Downstream MCP servers">
                     <table class="traffic-table">
                       <thead>
                         <tr>
@@ -1154,7 +987,7 @@
                       </thead>
                       <tbody id="mcp-hub-body">
                         <tr>
-                          <td colspan="6" class="traffic-empty">Belum ada downstream MCP server terdaftar.</td>
+                          <td colspan="6" class="traffic-empty">No downstream MCP servers configured.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1164,72 +997,85 @@
                 <div class="hub-simulator-workbench">
                   <div class="section-hdr-row">
                     <div>
-                      <h2 class="card-heading">Smart Tool Simulator &amp; Testbench</h2>
-                      <p class="card-desc">Uji langsung eksekusi tool hemat kuota terhadap folder workspace secara lokal.</p>
+                      <h2 class="card-heading">Smart Tool Simulator</h2>
+                      <p class="card-desc">Execute token-efficient tools locally against a mounted workspace.</p>
                     </div>
-                    <div class="sim-controls">
-                      <label for="sim-workspace-select" class="sr-only">Pilih workspace simulasi</label>
-                      <select id="sim-workspace-select" class="mono-select" aria-label="Workspace target">
-                        <option value="">Default Workspace</option>
-                      </select>
-                      <label for="sim-profile-select" class="sr-only">Pilih profil skema WebMCP</label>
-                      <select id="sim-profile-select" class="mono-select" aria-label="Schema profile">
-                        <option value="compact">compact</option>
-                        <option value="full">full</option>
-                      </select>
-                      <label for="sim-tool-select" class="sr-only">Pilih tool simulasi</label>
-                      <select id="sim-tool-select" class="mono-select">
-                        <option value="list_workspaces">list_workspaces</option>
-                        <option value="project_overview">project_overview</option>
-                        <option value="smart_search">smart_search</option>
-                        <option value="read_file_range">read_file_range</option>
-                        <option value="batch_inspect">batch_inspect</option>
-                        <option value="surgical_edit">surgical_edit</option>
-                        <option value="multi_surgical_edit">multi_surgical_edit</option>
-                        <option value="patch_and_verify">patch_and_verify</option>
-                        <option value="run_command_compressed">run_command_compressed</option>
-                        <option value="write_file_jailed">write_file_jailed</option>
-                        <option value="find_files">find_files</option>
-                        <option value="code_outline">code_outline</option>
-                        <option value="read_symbol">read_symbol</option>
-                        <option value="lsp_diagnostics">lsp_diagnostics</option>
-                        <option value="lsp_definition">lsp_definition</option>
-                        <option value="lsp_references">lsp_references</option>
-                        <option value="lsp_hover">lsp_hover</option>
-                        <option value="git_ops">git_ops</option>
-                        <option value="file_ops">file_ops</option>
-                        <option value="start_command_job">start_command_job</option>
-                        <option value="poll_command_job">poll_command_job</option>
-                        <option value="stop_command_job">stop_command_job</option>
-                        <option value="list_skills">list_skills</option>
-                        <option value="load_skill">load_skill</option>
-                        <option value="read_skill_resource">read_skill_resource</option>
-                        <option value="upsert_artifact">upsert_artifact</option>
-                        <option value="request_plan_approval">request_plan_approval</option>
-                        <option value="spawn_subagent">spawn_subagent</option>
-                        <option value="run_command">run_command</option>
-                        <option value="lsp_query">lsp_query</option>
-                        <option value="session_checkpoint">session_checkpoint</option>
-                        <option value="delegate_local_agent">delegate_local_agent</option>
-                      </select>
+                  </div>
+                  <div class="sim-toolbar">
+                    <div class="sim-toolbar-primary">
+                      <div class="sim-selects">
+                        <label for="sim-workspace-select" class="sr-only">Target workspace</label>
+                        <select id="sim-workspace-select" class="mono-select" aria-label="Workspace target">
+                          <option value="">Default Workspace</option>
+                        </select>
+                        <label for="sim-profile-select" class="sr-only">WebMCP schema profile</label>
+                        <select id="sim-profile-select" class="mono-select sim-profile-select" aria-label="Schema profile">
+                          <option value="compact">compact</option>
+                          <option value="full">full</option>
+                        </select>
+                        <label for="sim-tool-select" class="sr-only">Simulation tool</label>
+                        <select id="sim-tool-select" class="mono-select">
+                          <option value="list_workspaces">list_workspaces</option>
+                          <option value="project_overview">project_overview</option>
+                          <option value="smart_search">smart_search</option>
+                          <option value="read_file_range">read_file_range</option>
+                          <option value="batch_inspect">batch_inspect</option>
+                          <option value="surgical_edit">surgical_edit</option>
+                          <option value="multi_surgical_edit">multi_surgical_edit</option>
+                          <option value="patch_and_verify">patch_and_verify</option>
+                          <option value="run_command_compressed">run_command_compressed</option>
+                          <option value="write_file_jailed">write_file_jailed</option>
+                          <option value="find_files">find_files</option>
+                          <option value="code_outline">code_outline</option>
+                          <option value="read_symbol">read_symbol</option>
+                          <option value="lsp_diagnostics">lsp_diagnostics</option>
+                          <option value="lsp_definition">lsp_definition</option>
+                          <option value="lsp_references">lsp_references</option>
+                          <option value="lsp_hover">lsp_hover</option>
+                          <option value="git_ops">git_ops</option>
+                          <option value="file_ops">file_ops</option>
+                          <option value="start_command_job">start_command_job</option>
+                          <option value="poll_command_job">poll_command_job</option>
+                          <option value="stop_command_job">stop_command_job</option>
+                          <option value="list_skills">list_skills</option>
+                          <option value="load_skill">load_skill</option>
+                          <option value="read_skill_resource">read_skill_resource</option>
+                          <option value="upsert_artifact">upsert_artifact</option>
+                          <option value="request_plan_approval">request_plan_approval</option>
+                          <option value="spawn_subagent">spawn_subagent</option>
+                          <option value="run_command">run_command</option>
+                          <option value="lsp_query">lsp_query</option>
+                          <option value="session_checkpoint">session_checkpoint</option>
+                          <option value="delegate_local_agent">delegate_local_agent</option>
+                        </select>
+                      </div>
+                      <div class="sim-actions">
+                        <button id="btn-copy-sim-rpc" type="button" class="btn btn-secondary btn-xs">Copy JSON-RPC</button>
+                        <button id="btn-run-sim" type="button" class="btn btn-primary btn-xs">Execute Tool</button>
+                      </div>
+                    </div>
+                    <div class="sim-toolbar-presets">
+                      <span class="sim-presets-label">Quick presets</span>
                       <div class="sim-preset-pills" role="group" aria-label="Simulator quick presets">
                         <button type="button" class="prompt-chip sim-preset-pill" data-sim-tool="code_outline">code_outline</button>
                         <button type="button" class="prompt-chip sim-preset-pill" data-sim-tool="smart_search">smart_search</button>
                         <button type="button" class="prompt-chip sim-preset-pill" data-sim-tool="read_file_range">read_file_range</button>
                       </div>
-                      <button id="btn-copy-sim-rpc" type="button" class="btn btn-secondary btn-xs">Copy JSON-RPC</button>
-                      <button id="btn-run-sim" type="button" class="btn btn-primary btn-xs">Execute Tool</button>
                     </div>
                   </div>
                   <div class="sim-grid">
-                    <div>
-                      <label for="sim-args-input" class="bar-label">JSON Arguments</label>
-                      <textarea id="sim-args-input" class="mono-textarea" rows="8">{}</textarea>
+                    <div class="sim-col">
+                      <div class="sim-col-hdr">
+                        <label for="sim-args-input" class="bar-label">JSON Arguments</label>
+                      </div>
+                      <textarea id="sim-args-input" class="mono-textarea sim-editor" rows="8">{}</textarea>
                     </div>
-                    <div>
-                      <span class="bar-label">Tool Output</span>
-                      <div id="sim-metrics-bar" class="card-desc" aria-live="polite" style="margin-bottom: 6px;">Siap — pilih workspace &amp; tool lalu klik Execute Tool.</div>
-                      <pre id="sim-output" class="mono-pre">Klik "Execute Tool" untuk melihat output...</pre>
+                    <div class="sim-col">
+                      <div class="sim-col-hdr">
+                        <span class="bar-label">Tool Output</span>
+                        <span id="sim-metrics-bar" class="sim-metrics-inline" aria-live="polite">Ready</span>
+                      </div>
+                      <pre id="sim-output" class="mono-pre sim-output-pre">Click "Execute Tool" to inspect output...</pre>
                     </div>
                   </div>
                 </div>
@@ -1237,12 +1083,12 @@
                 <div class="subpanel-section" style="margin-top: 16px;">
                   <div class="section-hdr-row">
                     <div>
-                      <h2 class="card-heading">WebMCP 1-Click Benchmark Runner</h2>
-                      <p id="bench-summary" class="card-desc" aria-live="polite">Jalankan 4 skenario E2E deterministik untuk memverifikasi compact schema, auto-promote job, harness steering, dan guardrail isolation.</p>
+                      <h2 class="card-heading">WebMCP Benchmark Runner</h2>
+                      <p id="bench-summary" class="card-desc" aria-live="polite">Run 4 deterministic E2E scenarios to verify compact schema, async job promotion, harness steering, and guardrail isolation.</p>
                     </div>
                     <div class="filter-bar">
                       <button id="btn-copy-webmcp-bench" type="button" class="btn btn-secondary btn-xs" disabled>Copy Markdown</button>
-                      <button id="btn-run-webmcp-bench" type="button" class="btn btn-primary btn-xs">Run WebMCP Benchmark</button>
+                      <button id="btn-run-webmcp-bench" type="button" class="btn btn-primary btn-xs">Run Benchmark</button>
                     </div>
                   </div>
                   <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="WebMCP benchmark results">
@@ -1258,11 +1104,53 @@
                       </thead>
                       <tbody id="bench-results-body">
                         <tr>
-                          <td colspan="5" class="muted">Belum dijalankan. Klik "Run WebMCP Benchmark".</td>
+                          <td colspan="5" class="traffic-empty">Not run yet. Click "Run Benchmark".</td>
                         </tr>
                       </tbody>
                     </table>
                   </div>
+                </div>
+              </section>
+
+              <!-- SUBTAB 2: BUILT-IN SMART TOOLS -->
+              <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="builtin" hidden>
+                <div class="subpanel-section">
+                  <div class="section-hdr-row">
+                    <div>
+                      <h2 id="active-tools-heading" class="card-heading">Active Smart Tools (28)</h2>
+                      <p class="card-desc">Jailed workspace operations exposed over WebMCP and Local Agent without token bloat.</p>
+                    </div>
+                  </div>
+                  <ul class="builtin-tools-grid">
+                    <li><code>list_workspaces</code> <span>Mounted repos</span></li>
+                    <li><code>project_overview</code> <span>Tree + Git status</span></li>
+                    <li><code>smart_search</code> <span>Ripgrep + 2-line ctx</span></li>
+                    <li><code>read_file_range</code> <span>Cross-repo slice</span></li>
+                    <li><code>batch_inspect</code> <span>Parallel inspect</span></li>
+                    <li><code>surgical_edit</code> <span>Block diff replace</span></li>
+                    <li><code>multi_surgical_edit</code> <span>Atomic multi-file</span></li>
+                    <li><code>patch_and_verify</code> <span>Edit + async verify</span></li>
+                    <li><code>run_command_compressed</code> <span>Auto-promote log</span></li>
+                    <li><code>write_file_jailed</code> <span>Snapshot rollback</span></li>
+                    <li><code>find_files</code> <span>Glob &amp; metadata</span></li>
+                    <li><code>code_outline</code> <span>AST symbol map</span></li>
+                    <li><code>read_symbol</code> <span>AST symbol body</span></li>
+                    <li><code>lsp_diagnostics</code> <span>LSP errors &amp; warnings</span></li>
+                    <li><code>lsp_definition</code> <span>Jump to definition</span></li>
+                    <li><code>lsp_references</code> <span>Cross-file references</span></li>
+                    <li><code>lsp_hover</code> <span>Type &amp; docs hover</span></li>
+                    <li><code>git_ops</code> <span>Structured Git ops</span></li>
+                    <li><code>file_ops</code> <span>Mkdir / Move / Delete</span></li>
+                    <li><code>start_command_job</code> <span>Async background job</span></li>
+                    <li><code>poll_command_job</code> <span>Incremental job log</span></li>
+                    <li><code>stop_command_job</code> <span>Terminate background job</span></li>
+                    <li><code>list_skills</code> <span>Discover SKILL.md</span></li>
+                    <li><code>load_skill</code> <span>Progressive load</span></li>
+                    <li><code>read_skill_resource</code> <span>Skill references</span></li>
+                    <li><code>upsert_artifact</code> <span>Plan / Tasks / Walkthrough</span></li>
+                    <li><code>request_plan_approval</code> <span>Plan-First gate</span></li>
+                    <li><code>spawn_subagent</code> <span>Parallel read-only research</span></li>
+                  </ul>
                 </div>
               </section>
 
@@ -1272,10 +1160,10 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Agent Skills Catalog (<code class="md-inline-code">SKILL.md</code>)</h2>
-                      <p class="card-desc">Progressive Disclosure (~30 tok katalog; isi penuh &amp; referensi dimuat on-demand lewat <code class="md-inline-code">load_skill</code> / <code class="md-inline-code">skill://</code>).</p>
+                      <p class="card-desc">Progressive Disclosure (~30 tok catalog; full body &amp; references loaded on demand via <code class="md-inline-code">load_skill</code> / <code class="md-inline-code">skill://</code>).</p>
                     </div>
                     <div class="filter-bar">
-                      <div class="skill-filter-group" role="group" aria-label="Filter scope skill">
+                      <div class="skill-filter-group" role="group" aria-label="Filter skill scope">
                         <button type="button" class="btn btn-secondary btn-xs skill-filter-btn active" data-skill-filter="all" aria-pressed="true">All</button>
                         <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="workspace" aria-pressed="false">Workspace</button>
                         <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="plugin" aria-pressed="false">Plugin</button>
@@ -1298,7 +1186,7 @@
                       </thead>
                       <tbody id="skills-body">
                         <tr>
-                          <td colspan="5" class="traffic-empty">Belum ada Agent Skill (<code class="md-inline-code">SKILL.md</code>) yang ditemukan.</td>
+                          <td colspan="5" class="traffic-empty">No Agent Skills (<code class="md-inline-code">SKILL.md</code>) discovered yet.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1308,7 +1196,7 @@
                   <div class="section-hdr-row">
                     <div>
                       <h3 class="card-heading">Skills Discovery &amp; Trust</h3>
-                      <p class="card-desc">Tambahkan folder skill eksternal bersama (mis. <code class="md-inline-code">~/.agents/skills</code>) dan aktifkan verifikasi hash SHA-256 untuk workspace skills.</p>
+                      <p class="card-desc">Add shared external skill directories (e.g. <code class="md-inline-code">~/.agents/skills</code>) and enable SHA-256 hash verification for workspace skills.</p>
                     </div>
                     <div class="btn-row">
                       <button id="btn-trust-ws-skills" type="button" class="btn btn-secondary btn-xs">Trust Workspace Skills</button>
@@ -1316,13 +1204,13 @@
                     </div>
                   </div>
                   <div class="form-group">
-                    <label for="skills-external-dirs">External Skill Directories (1 path per baris)</label>
+                    <label for="skills-external-dirs">External Skill Directories (1 path per line)</label>
                     <textarea id="skills-external-dirs" class="mono-textarea" rows="3" placeholder="~/.agents/skills&#10;D:\shared-skills" spellcheck="false"></textarea>
                   </div>
                   <div class="form-group">
                     <label class="checkbox-row" for="chk-require-ws-skill-trust">
                       <input id="chk-require-ws-skill-trust" type="checkbox" class="tactile-switch" />
-                      <span>Wajibkan SHA-256 Trust untuk Workspace Skills (otomatis diblokir jika SKILL.md berubah)</span>
+                      <span>Require SHA-256 Trust for Workspace Skills (auto-blocked if SKILL.md changes)</span>
                     </label>
                   </div>
                 </div>
@@ -1334,7 +1222,7 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Installed Plugins (Agent Plugins 1.0.0)</h2>
-                      <p class="card-desc">Paket plugin terintegrasi (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) dengan 2-step Security Review &amp; secret DPAPI.</p>
+                      <p class="card-desc">Integrated plugin bundles (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) with 2-step Security Review &amp; DPAPI secrets.</p>
                     </div>
                   </div>
                   <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
@@ -1351,7 +1239,7 @@
                       </thead>
                       <tbody id="plugins-body">
                         <tr>
-                          <td colspan="6" class="traffic-empty">Belum ada Agent Plugin yang terinstal.</td>
+                          <td colspan="6" class="traffic-empty">No Agent Plugins installed yet.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1369,11 +1257,11 @@
                   <h1 id="heading-monitor" class="view-title" tabindex="-1">Live Monitor</h1>
                   <span id="traffic-count-label" class="badge badge-muted">0 requests</span>
                 </div>
-                <p class="view-subtitle">Pantau request HTTP JSON-RPC real-time (klik baris untuk Payload Inspector) &amp; async background jobs.</p>
+                <p class="view-subtitle">Monitor real-time HTTP JSON-RPC requests (click a row for Payload Inspector) &amp; async background jobs.</p>
               </div>
               <div class="filter-bar">
                 <label for="traffic-filter-input" class="sr-only">Filter traffic HTTP</label>
-                <input id="traffic-filter-input" type="search" class="mono-input filter-input" placeholder="Filter RPC, method, atau note..." />
+                <input id="traffic-filter-input" type="search" class="mono-input filter-input" placeholder="Filter RPC, method, or note..." />
                 <label for="traffic-status-filter" class="sr-only">Filter status HTTP</label>
                 <select id="traffic-status-filter" class="mono-select filter-select">
                   <option value="all">All Status</option>
@@ -1436,7 +1324,7 @@
                     </thead>
                     <tbody id="http-traffic-body">
                       <tr>
-                        <td colspan="6" class="traffic-empty">Belum ada traffic HTTP masuk pada sesi ini.</td>
+                        <td colspan="6" class="traffic-empty">No HTTP traffic recorded in this session.</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1457,7 +1345,7 @@
                     </div>
                   </div>
                   <div id="jobs-body" class="jobs-card-list" role="region" aria-label="Background command jobs">
-                    <div class="traffic-empty">Belum ada background command job yang dijalankan.</div>
+                    <div class="traffic-empty">No background command jobs running yet.</div>
                   </div>
                 </section>
 
@@ -1465,12 +1353,12 @@
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Active LSP Servers (On-Demand)</h2>
-                      <p class="card-desc">Maks 2 server (LRU + idle reap 5m) untuk tool <code class="md-inline-code">lsp_*</code>.</p>
+                      <p class="card-desc">Max 2 servers (LRU + 5m idle reap) for <code class="md-inline-code">lsp_*</code> tools.</p>
                     </div>
                     <button id="btn-stop-all-lsp" type="button" class="btn btn-secondary btn-xs">Stop All LSP</button>
                   </div>
                   <div id="lsp-servers-list" class="lsp-strip-list">
-                    <div class="traffic-empty">Belum ada LSP server aktif (lazy spawn saat tool <code class="md-inline-code">lsp_*</code> dipanggil).</div>
+                    <div class="traffic-empty">No active LSP servers (lazy spawned when <code class="md-inline-code">lsp_*</code> tools are called).</div>
                   </div>
                 </section>
               </div>
@@ -1486,15 +1374,18 @@
                     <h1 id="heading-audit" class="card-heading" tabindex="-1">Audit Trail</h1>
                     <p class="card-desc">SHA-256 snapshot rollback</p>
                   </div>
-                  <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs">Refresh</button>
+                  <div class="btn-row">
+                    <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs" popovertarget="rp-popover" title="Manage named restore points">+ Point</button>
+                    <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs">Refresh</button>
+                  </div>
                 </div>
                 <div class="audit-filter-stack">
-                  <label for="audit-search-input" class="sr-only">Cari entri audit</label>
-                  <input id="audit-search-input" type="search" class="mono-input" placeholder="Cari file, tool, atau ringkasan..." />
+                  <label for="audit-search-input" class="sr-only">Search audit entries</label>
+                  <input id="audit-search-input" type="search" class="mono-input" placeholder="Search file, tool, or summary..." />
                   <div class="audit-filter-row">
-                    <label for="audit-source-filter" class="sr-only">Filter sumber audit</label>
+                    <label for="audit-source-filter" class="sr-only">Filter audit source</label>
                     <select id="audit-source-filter" class="mono-select">
-                      <option value="ALL">Semua Source</option>
+                      <option value="ALL">All Sources</option>
                       <option value="WebMCP">WebMCP</option>
                       <option value="LocalAgent">LocalAgent</option>
                       <option value="Simulator">Simulator</option>
@@ -1504,15 +1395,24 @@
                       <span>Revertable</span>
                     </label>
                   </div>
-                  <div class="audit-filter-row" style="margin-top: 8px;">
-                    <label for="rp-name-input" class="sr-only">Nama restore point</label>
-                    <input id="rp-name-input" type="text" class="mono-input" placeholder="Restore point label (e.g. before-refactor)..." />
-                    <button id="btn-create-rp" type="button" class="btn btn-secondary btn-xs">Save Point</button>
+                </div>
+                <div id="rp-popover" class="rp-popover" popover="auto" aria-label="Restore Points">
+                  <div class="rp-popover-header">
+                    <div>
+                      <strong class="rp-popover-title">Restore Points</strong>
+                      <span class="rp-popover-sub">Create named workspace snapshots</span>
+                    </div>
+                    <button type="button" class="icon-btn" popovertarget="rp-popover" popovertargetaction="hide" aria-label="Close restore points">×</button>
                   </div>
-                  <div id="rp-list" class="audit-rp-list" aria-label="Named restore points" style="margin-top: 6px; display: flex; flex-direction: column; gap: 4px;"></div>
+                  <div class="audit-filter-row" style="margin-bottom: 8px;">
+                    <label for="rp-name-input" class="sr-only">Restore point label</label>
+                    <input id="rp-name-input" type="text" class="mono-input" placeholder="Label (e.g. before-refactor)..." />
+                    <button id="btn-create-rp" type="button" class="btn btn-primary btn-xs">Save Point</button>
+                  </div>
+                  <div id="rp-list" class="audit-rp-list" aria-label="Named restore points"></div>
                 </div>
                 <div id="audit-list" class="audit-list">
-                  <div class="chat-empty">Belum ada aktivitas tool pada sesi ini.</div>
+                  <div class="chat-empty">No tool activity recorded in this session.</div>
                 </div>
               </div>
 
@@ -1523,7 +1423,7 @@
                       <h2 id="diff-title" class="card-heading">Visual Diff Inspector</h2>
                       <div id="diff-stats" class="diff-stats" hidden aria-label="Diff statistics"></div>
                     </div>
-                    <p id="diff-meta" class="card-desc diff-meta-line">Pilih entri log di sebelah kiri untuk melihat detail atau melakukan 1-Click Revert.</p>
+                    <p id="diff-meta" class="card-desc diff-meta-line">Select an audit entry on the left to inspect details or revert.</p>
                   </div>
                   <div class="diff-actions-row">
                     <div class="diff-mode-toggle" role="group" aria-label="Diff view mode">
@@ -1537,17 +1437,18 @@
                   </div>
                 </div>
                 <div id="diff-viewer" class="diff-viewer">
-                  <div class="chat-empty">Tidak ada diff yang dipilih.</div>
+                  <div class="chat-empty">Select an audit entry to inspect details or diff.</div>
                 </div>
-                <section
-                  id="memory-ledger-panel"
-                  class="card"
-                  aria-label="Verification Ledger and Procedural Memory"
-                  style="flex-shrink: 0; max-height: 38%; overflow-y: auto; margin: 0 12px 12px; display: flex; flex-direction: column; gap: 10px;"
-                >
-                  <div id="verification-ledger-strip"></div>
-                  <div id="procedural-memory-list"></div>
-                </section>
+                <details id="memory-ledger-panel" class="ledger-drawer" aria-label="Verification Ledger and Procedural Memory">
+                  <summary class="ledger-drawer-summary">
+                    <span class="ledger-drawer-title">Verification &amp; Memory</span>
+                    <span id="ledger-drawer-summary-meta" class="ledger-drawer-meta mono-muted">0 checks · 0 memories</span>
+                  </summary>
+                  <div class="ledger-drawer-body">
+                    <div id="verification-ledger-strip"></div>
+                    <div id="procedural-memory-list"></div>
+                  </div>
+                </details>
               </div>
             </div>
           </section>
@@ -1560,7 +1461,7 @@
                   <h1 id="heading-automations" class="view-title" tabindex="-1">Task Automations</h1>
                   <span id="auto-summary-badge" class="badge badge-muted">0 active</span>
                 </div>
-                <p class="view-subtitle">Jadwal cron, interval, dan incoming webhook dengan 2-tier execution (0-token shell/MCP atau Antigravity <code>agy -p</code>).</p>
+                <p class="view-subtitle">Cron schedules, intervals, and incoming webhooks with 2-tier execution (0-token shell/MCP or Antigravity <code>agy -p</code>).</p>
               </div>
               <div class="btn-row">
                 <button id="btn-refresh-automations" type="button" class="btn btn-secondary">Refresh</button>
@@ -1573,7 +1474,7 @@
                 <div class="label-action-row" style="margin-bottom: 10px">
                   <h2 class="card-heading">Automation Rules</h2>
                   <select id="auto-filter-kind" aria-label="Filter tipe trigger" class="mono-select" style="width: auto; min-width: 120px">
-                    <option value="all">Semua Trigger</option>
+                    <option value="all">All Triggers</option>
                     <option value="cron">Cron</option>
                     <option value="interval">Interval</option>
                     <option value="webhook">Webhook</option>
@@ -1581,17 +1482,17 @@
                   </select>
                 </div>
                 <div id="automations-list" class="auto-cards-list">
-                  <div class="chat-empty">Belum ada task automation. Klik "+ New Automation" untuk membuat jadwal atau webhook.</div>
+                  <div class="chat-empty">No task automations yet. Click "+ New Automation" to create a schedule or webhook.</div>
                 </div>
               </div>
 
               <div class="card fx-card auto-runs-pane">
                 <div class="label-action-row" style="margin-bottom: 10px">
                   <h2 class="card-heading">Run History &amp; Output</h2>
-                  <span id="auto-runs-filter-label" class="mono-muted" style="font-size: 11px">Semua run terakhir</span>
+                  <span id="auto-runs-filter-label" class="mono-muted" style="font-size: 11px">All recent runs</span>
                 </div>
                 <div id="automation-runs-list" class="auto-runs-list">
-                  <div class="chat-empty">Belum ada riwayat eksekusi automation.</div>
+                  <div class="chat-empty">No automation execution history yet.</div>
                 </div>
                 <div id="automation-run-detail" class="auto-run-detail" hidden>
                   <div class="label-action-row" style="margin-bottom: 6px">
@@ -1614,7 +1515,7 @@
             type="button"
             class="preview-pill job-live-pill"
             hidden
-            title="Klik untuk membuka Background Command Jobs di Live Monitor"
+            title="Click to open Background Command Jobs in Live Monitor"
           >
             <span class="live-dot warn" aria-hidden="true"></span>
             <span id="statusbar-jobs-text">0 jobs running</span>
@@ -1624,14 +1525,12 @@
             type="button"
             class="preview-pill"
             popovertarget="theme-studio-popover"
-            title="Buka Theme &amp; Effects Studio (Shift+Klik untuk ganti aksen cepat)"
+            title="Appearance settings (Theme &amp; Density)"
           >
             <span class="theme-pill-dot" aria-hidden="true"></span>
-            <strong id="theme-name-label">Obsidian</strong>
-            <span aria-hidden="true">·</span>
-            <strong id="accent-name-label" style="color: var(--accent-fg)">Solar Amber</strong>
+            <span id="theme-name-label">System</span>
           </button>
-          <span id="statusbar-meta" class="mono-muted">Port 9494 · Jailed FS · Token Guard Active</span>
+          <span id="statusbar-meta" class="mono-muted">Port 9494 · Guard ON · 28 tools</span>
         </div>
       </footer>
     </div>
@@ -1639,14 +1538,14 @@
     <!-- Floating Toast Stack -->
     <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-    <!-- Native Top-Layer Theme & Effects Studio Popover (Blueprint 11) -->
-    <div id="theme-studio-popover" class="theme-studio-popover" popover="auto" aria-label="Theme and Effects Studio"></div>
+    <!-- Native Top-Layer Appearance Popover -->
+    <div id="theme-studio-popover" class="appearance-popover" popover="auto" aria-label="Appearance settings"></div>
 
     <!-- OAuth Consent Approval Modal (Security critical: closedby="none") -->
     <dialog id="oauth-consent-dialog" closedby="none" class="modal-dialog" aria-labelledby="oauth-dialog-title">
       <div class="modal-header">
-        <h2 id="oauth-dialog-title" class="card-heading">Permintaan Koneksi OAuth Baru</h2>
-        <p class="card-desc">Aplikasi eksternal meminta izin akses penuh ke MCP Server pada workspace aktif Anda.</p>
+        <h2 id="oauth-dialog-title" class="card-heading">New OAuth Connection Request</h2>
+        <p class="card-desc">An external application is requesting access to the MCP Server for your active workspace.</p>
       </div>
       <div class="modal-body">
         <div class="kv-grid">
@@ -1664,7 +1563,7 @@
           </div>
         </div>
         <p class="modal-warning">
-          Hanya setujui jika Anda sendiri yang baru saja memicu autentikasi dari klien MCP (seperti Gemini Web).
+          Approve only if you initiated this authentication flow yourself from an MCP client (such as Gemini Web).
         </p>
       </div>
       <div class="modal-footer">
@@ -1677,8 +1576,8 @@
     <!-- Revert Conflict Confirmation Modal (Destructive confirmation: closedby="none") -->
     <dialog id="revert-conflict-dialog" closedby="none" class="modal-dialog" aria-labelledby="revert-dialog-title">
       <div class="modal-header">
-        <h2 id="revert-dialog-title" class="card-heading">Konflik Revert Terdeteksi</h2>
-        <p class="card-desc">File target mengalami perubahan setelah entri audit ini dibuat.</p>
+        <h2 id="revert-dialog-title" class="card-heading">Revert Conflict Detected</h2>
+        <p class="card-desc">The target file has been modified since this audit entry was recorded.</p>
       </div>
       <div class="modal-body">
         <p id="revert-conflict-message" class="modal-warning"></p>
@@ -1727,7 +1626,7 @@
           <code id="preset-modal-file" class="kv-label">-</code>
           <label for="preset-modal-use-tunnel" class="inline-check">
             <input id="preset-modal-use-tunnel" type="checkbox" />
-            <span>Gunakan Public Tunnel URL</span>
+            <span>Use Public Tunnel URL</span>
           </label>
         </div>
         <pre id="preset-modal-code" class="mono-pre insp-pre">-</pre>
@@ -1742,7 +1641,7 @@
     <dialog id="diagnostic-dialog" closedby="any" class="modal-dialog" aria-labelledby="diag-modal-title">
       <div class="modal-header">
         <h2 id="diag-modal-title" class="card-heading">MCP Self-Diagnostic Report</h2>
-        <p class="card-desc">Hasil pengecekan loopback HTTP, handshake initialize, daftar tools, dan status tunnel.</p>
+        <p class="card-desc">Results of loopback HTTP, initialize handshake, tools list, and tunnel status checks.</p>
       </div>
       <div class="modal-body">
         <div id="diagnostic-checks-grid" class="diag-grid"></div>
@@ -1758,12 +1657,12 @@
       <div class="modal-header">
         <h2 id="palette-title" class="sr-only">Command Palette</h2>
         <div class="palette-search-row">
-          <label for="palette-search-input" class="sr-only">Cari perintah</label>
+          <label for="palette-search-input" class="sr-only">Search commands</label>
           <input
             id="palette-search-input"
             type="search"
             class="mono-input"
-            placeholder="Ketik perintah (server, tunnel, workspace, VS Code, blue, mint, amber, mono)..."
+            placeholder="Type a command (server, tunnel, workspace, VS Code, dark, light, compact)..."
           />
           <button id="btn-close-palette" type="button" class="btn btn-secondary btn-xs">Esc</button>
         </div>
@@ -1774,7 +1673,7 @@
     <!-- HITL Tool Execution Approval Modal (Security critical: closedby="none") -->
     <dialog id="tool-approval-dialog" closedby="none" class="modal-dialog modal-dialog-wide" aria-labelledby="tool-approval-title">
       <div class="modal-header">
-        <h2 id="tool-approval-title" class="card-heading">Konfirmasi Eksekusi Tool (Safe Edit Mode)</h2>
+        <h2 id="tool-approval-title" class="card-heading">Confirm Tool Execution (Safe Edit Mode)</h2>
         <p id="tool-req-summary" class="card-desc">-</p>
       </div>
       <div class="modal-body">
@@ -1804,7 +1703,7 @@
     <dialog id="mcp-elicitation-dialog" closedby="none" class="modal-dialog modal-dialog-wide" aria-labelledby="mcp-elic-title">
       <form id="mcp-elic-form" novalidate>
         <div class="modal-header">
-          <h2 id="mcp-elic-title" class="card-heading">Downstream MCP Meminta Input</h2>
+          <h2 id="mcp-elic-title" class="card-heading">Downstream MCP Input Request</h2>
           <p id="mcp-elic-message" class="card-desc">-</p>
         </div>
         <div class="modal-body">
@@ -1845,7 +1744,7 @@
             <span>Auto-scroll</span>
           </label>
         </div>
-        <pre id="job-logs-pre" class="mono-pre insp-pre job-logs-pre">Memuat log...</pre>
+        <pre id="job-logs-pre" class="mono-pre insp-pre job-logs-pre">Loading logs...</pre>
       </div>
       <div class="modal-footer">
         <button id="btn-stop-job-modal" type="button" class="btn btn-danger" hidden>Stop Job</button>
@@ -1859,17 +1758,17 @@
     <dialog id="add-mcp-dialog" closedby="any" class="modal-dialog" aria-labelledby="add-mcp-title">
       <form id="add-mcp-form">
         <div class="modal-header">
-          <h2 id="add-mcp-title" class="card-heading">Tambah Downstream MCP Server</h2>
-          <p class="card-desc">Hubungkan server MCP HTTP/SSE atau proses CLI stdio untuk digabungkan ke <code class="md-inline-code">tools/list</code>.</p>
+          <h2 id="add-mcp-title" class="card-heading">Add Downstream MCP Server</h2>
+          <p class="card-desc">Connect an HTTP/SSE MCP server or stdio CLI process to merge into <code class="md-inline-code">tools/list</code>.</p>
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label for="mcp-name">Nama Server</label>
-            <input id="mcp-name" type="text" class="mono-input" required placeholder="misal: GitHub / Context7 / Postgres" />
+            <label for="mcp-name">Server Name</label>
+            <input id="mcp-name" type="text" class="mono-input" required placeholder="e.g. GitHub / Context7 / Postgres" />
           </div>
           <div class="form-group">
-            <label for="mcp-namespace">Namespace Prefix (ASCII lowercase/angka)</label>
-            <input id="mcp-namespace" type="text" class="mono-input" required placeholder="misal: github" spellcheck="false" />
+            <label for="mcp-namespace">Namespace Prefix (ASCII lowercase/digits)</label>
+            <input id="mcp-namespace" type="text" class="mono-input" required placeholder="e.g. github" spellcheck="false" />
           </div>
           <div class="form-group">
             <label for="mcp-transport">Transport</label>
@@ -1884,8 +1783,8 @@
               <input id="mcp-url" type="url" class="mono-input" placeholder="https://example.com/mcp" spellcheck="false" />
             </div>
             <div class="form-group">
-              <label for="mcp-bearer">Bearer Token (Opsional)</label>
-              <input id="mcp-bearer" type="password" class="mono-input" placeholder="Opsional..." autocomplete="off" />
+              <label for="mcp-bearer">Bearer Token (Optional)</label>
+              <input id="mcp-bearer" type="password" class="mono-input" placeholder="Optional..." autocomplete="off" />
             </div>
           </div>
           <div id="mcp-stdio-fields" hidden>
@@ -1894,26 +1793,26 @@
               <input id="mcp-command" type="text" class="mono-input" placeholder="npx / uvx / python" spellcheck="false" />
             </div>
             <div class="form-group">
-              <label for="mcp-args">Arguments (pisahkan spasi atau koma)</label>
+              <label for="mcp-args">Arguments (space or comma separated)</label>
               <input id="mcp-args" type="text" class="mono-input" placeholder="-y @modelcontextprotocol/server-filesystem C:\path" spellcheck="false" />
             </div>
             <div class="form-group">
-              <label for="mcp-idle-timeout">Idle Auto-Recycle (detik, 0 = nonaktif)</label>
-              <input id="mcp-idle-timeout" type="number" min="0" step="30" value="0" class="mono-input" placeholder="0 (misal: 600 untuk 10 menit)" />
+              <label for="mcp-idle-timeout">Idle Auto-Recycle (seconds, 0 = disabled)</label>
+              <input id="mcp-idle-timeout" type="number" min="0" step="30" value="0" class="mono-input" placeholder="0 (e.g. 600 for 10 minutes)" />
             </div>
           </div>
           <div class="form-group">
-            <label for="mcp-tools-include">Tools Include Glob (Opsional, pisahkan koma)</label>
-            <input id="mcp-tools-include" type="text" class="mono-input" placeholder="kosong = semua tool, misal: list_*, *_issue*" spellcheck="false" />
+            <label for="mcp-tools-include">Tools Include Glob (Optional, comma separated)</label>
+            <input id="mcp-tools-include" type="text" class="mono-input" placeholder="empty = all tools, e.g. list_*, *_issue*" spellcheck="false" />
           </div>
           <div class="form-group">
-            <label for="mcp-tools-exclude">Tools Exclude Glob (Opsional, pisahkan koma)</label>
-            <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="misal: delete_*, drop_*" spellcheck="false" />
+            <label for="mcp-tools-exclude">Tools Exclude Glob (Optional, comma separated)</label>
+            <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="e.g. delete_*, drop_*" spellcheck="false" />
           </div>
           <div class="form-group">
             <label class="checkbox-row" for="mcp-lazy">
               <input id="mcp-lazy" type="checkbox" />
-              <span>Lazy Start (pakai cache skema saat startup, nyalakan saat tool dipanggil)</span>
+              <span>Lazy Start (use cached schema at startup, spawn on first tool call)</span>
             </label>
           </div>
         </div>
@@ -1928,10 +1827,10 @@
     <dialog id="install-plugin-dialog" closedby="none" class="modal-dialog modal-dialog-wide" aria-labelledby="install-plugin-title">
       <div class="modal-header">
         <h2 id="install-plugin-title" class="card-heading">Install Agent Plugin (1.0.0)</h2>
-        <p id="install-plugin-subtitle" class="card-desc">Periksa manifest <code class="md-inline-code">mcp.json</code> &amp; skills sebelum menyetujui eksekusi.</p>
+        <p id="install-plugin-subtitle" class="card-desc">Inspect the <code class="md-inline-code">mcp.json</code> manifest &amp; skills before approving execution.</p>
       </div>
       <div id="plugin-step-1" class="modal-body">
-        <div class="plugin-source-tabs" role="group" aria-label="Sumber plugin">
+        <div class="plugin-source-tabs" role="group" aria-label="Plugin source">
           <button id="btn-plg-src-local" type="button" class="btn btn-secondary btn-xs active" aria-pressed="true">Local Folder</button>
           <button id="btn-plg-src-git" type="button" class="btn btn-secondary btn-xs" aria-pressed="false">Git URL</button>
         </div>
@@ -1963,7 +1862,7 @@
           />
         </div>
         <div class="form-group">
-          <label for="plugin-subdir">Subfolder (Opsional, untuk monorepo)</label>
+          <label for="plugin-subdir">Subfolder (Optional, for monorepos)</label>
           <input
             id="plugin-subdir"
             type="text"
@@ -1986,12 +1885,12 @@
           <ul id="plugin-prev-assets" class="diag-notes"></ul>
         </div>
         <div id="plugin-prev-secrets-wrap" class="insp-section" hidden>
-          <div class="bar-label">Secrets Diperlukan (<code class="md-inline-code">DPAPI Vault</code>)</div>
+          <div class="bar-label">Required Secrets (<code class="md-inline-code">DPAPI Vault</code>)</div>
           <div id="plugin-prev-secrets-inputs" class="plugin-secrets-grid"></div>
         </div>
         <label for="plugin-enable-immediately" class="inline-check">
           <input id="plugin-enable-immediately" type="checkbox" checked />
-          <span>Langsung aktifkan MCP server &amp; skills plugin setelah di-trust</span>
+          <span>Immediately enable plugin MCP servers &amp; skills after trust approval</span>
         </label>
       </div>
       <div class="modal-footer">
@@ -2038,12 +1937,12 @@
     <dialog id="create-skill-dialog" closedby="none" class="modal-dialog" aria-labelledby="create-skill-title">
       <form id="create-skill-form">
         <div class="modal-header">
-          <h2 id="create-skill-title" class="card-heading">Buat Global Skill Baru</h2>
-          <p class="card-desc">Disimpan di <code class="md-inline-code">~/.smart-tauri-hub/skills/&lt;name&gt;/SKILL.md</code>.</p>
+          <h2 id="create-skill-title" class="card-heading">Create New Global Skill</h2>
+          <p class="card-desc">Saved to <code class="md-inline-code">~/.smart-tauri-hub/skills/&lt;name&gt;/SKILL.md</code>.</p>
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label for="new-skill-name">Nama Skill (kebab-case a-z, 0-9, '-')</label>
+            <label for="new-skill-name">Skill Name (kebab-case a-z, 0-9, '-')</label>
             <input
               id="new-skill-name"
               type="text"
@@ -2056,7 +1955,7 @@
             />
           </div>
           <div class="form-group">
-            <label for="new-skill-desc">Deskripsi Katalog (~25-40 token)</label>
+            <label for="new-skill-desc">Catalog Description (~25-40 tokens)</label>
             <input
               id="new-skill-desc"
               type="text"
@@ -2066,7 +1965,7 @@
             />
           </div>
           <div class="form-group">
-            <label for="new-skill-body">Instruksi Markdown (<code class="md-inline-code">SKILL.md</code> body)</label>
+            <label for="new-skill-body">Markdown Instructions (<code class="md-inline-code">SKILL.md</code> body)</label>
             <textarea
               id="new-skill-body"
               class="mono-textarea"
@@ -2086,7 +1985,7 @@
     <dialog id="hooks-trust-dialog" closedby="none" class="modal-dialog modal-dialog-wide" aria-labelledby="hooks-trust-title">
       <div class="modal-header">
         <h2 id="hooks-trust-title" class="card-heading">Workspace Lifecycle Hooks Review</h2>
-        <p id="hooks-trust-meta" class="card-desc">Periksa perintah di <code class="md-inline-code">.airlock/hooks.json</code> sebelum mengizinkan eksekusi otomatis.</p>
+        <p id="hooks-trust-meta" class="card-desc">Inspect commands in <code class="md-inline-code">.airlock/hooks.json</code> before allowing automatic execution.</p>
       </div>
       <div class="modal-body">
         <div id="hooks-trust-warning" class="plugin-security-box" hidden></div>
@@ -2115,7 +2014,7 @@
     <dialog id="shortcuts-dialog" class="modal-dialog" aria-labelledby="shortcuts-title">
       <div class="modal-header">
         <h2 id="shortcuts-title" class="card-heading">Keyboard Shortcuts</h2>
-        <p class="card-desc">Navigasi cepat AirLock Studio tanpa melepas keyboard.</p>
+        <p class="card-desc">Navigate AirLock Studio quickly without leaving the keyboard.</p>
       </div>
       <div class="modal-body">
         <div class="kv-grid">
@@ -2136,17 +2035,17 @@
       <form id="automation-form" novalidate>
         <div class="modal-header">
           <h2 id="auto-dialog-title" class="card-heading">New Task Automation</h2>
-          <p class="card-desc">Atur jadwal atau webhook dengan guardrail Airlock dan opsi hemat kuota preflight.</p>
+          <p class="card-desc">Configure schedules or webhooks with Airlock guardrails and quota-saving preflight options.</p>
         </div>
         <div class="modal-body">
           <div id="auto-form-error" class="modal-warning" role="status" aria-live="polite" hidden></div>
           <input id="auto-edit-id" type="hidden" value="" />
 
           <fieldset class="form-fieldset">
-            <legend>Identitas &amp; Workspace</legend>
+            <legend>Identity &amp; Workspace</legend>
             <div class="agent-tuning-grid">
               <div class="form-group">
-                <label for="auto-name">Nama Automation <span aria-hidden="true">*</span></label>
+                <label for="auto-name">Automation Name <span aria-hidden="true">*</span></label>
                 <input id="auto-name" name="name" type="text" class="mono-input" required autofocus placeholder="Nightly Test &amp; Audit" />
               </div>
               <div class="form-group">
@@ -2155,19 +2054,19 @@
               </div>
             </div>
             <div class="form-group">
-              <label for="auto-description">Deskripsi Singkat</label>
-              <input id="auto-description" name="description" type="text" class="mono-input" placeholder="Opsional: ringkasan tujuan task" />
+              <label for="auto-description">Short Description</label>
+              <input id="auto-description" name="description" type="text" class="mono-input" placeholder="Optional: summary of task goal" />
             </div>
           </fieldset>
 
           <fieldset class="form-fieldset">
-            <legend>Trigger Jadwal / Webhook</legend>
+            <legend>Schedule / Webhook Trigger</legend>
             <div class="agent-tuning-grid">
               <div class="form-group">
-                <label for="auto-trigger-kind">Tipe Trigger</label>
+                <label for="auto-trigger-kind">Trigger Type</label>
                 <select id="auto-trigger-kind" name="trigger_kind" class="mono-select">
                   <option value="cron">Cron Schedule (5-field)</option>
-                  <option value="interval">Interval Menit</option>
+                  <option value="interval">Minute Interval</option>
                   <option value="webhook">Incoming Webhook</option>
                   <option value="manual">Manual Only</option>
                 </select>
@@ -2175,38 +2074,38 @@
               <div id="auto-cron-group" class="form-group">
                 <label for="auto-cron-expr">Cron Expression</label>
                 <input id="auto-cron-expr" name="cron_expr" type="text" class="mono-input" value="0 9 * * 1-5" aria-describedby="auto-cron-help" autocorrect="off" autocapitalize="none" spellcheck="false" />
-                <span id="auto-cron-help" class="mono-muted" style="font-size: 11px">Format: menit jam tanggal bulan hari (mis. <code>*/30 * * * *</code>)</span>
+                <span id="auto-cron-help" class="mono-muted" style="font-size: 11px">Format: min hour day month weekday (e.g. <code>*/30 * * * *</code>)</span>
               </div>
               <div id="auto-interval-group" class="form-group" hidden>
-                <label for="auto-interval-mins">Interval (menit)</label>
+                <label for="auto-interval-mins">Interval (minutes)</label>
                 <input id="auto-interval-mins" name="interval_mins" type="number" min="1" max="10080" value="60" class="mono-input" />
               </div>
               <div id="auto-webhook-group" class="form-group" hidden>
-                <label for="auto-webhook-secret">Webhook Secret (kosong = auto-generate)</label>
+                <label for="auto-webhook-secret">Webhook Secret (empty = auto-generate)</label>
                 <input id="auto-webhook-secret" name="webhook_secret" type="text" class="mono-input" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Auto-generated secret token" />
               </div>
             </div>
           </fieldset>
 
           <fieldset class="form-fieldset">
-            <legend>Aksi &amp; Hemat Kuota</legend>
+            <legend>Action &amp; Quota Saving</legend>
             <div class="agent-tuning-grid">
               <div class="form-group">
-                <label for="auto-action-kind">Tipe Eksekusi</label>
+                <label for="auto-action-kind">Action Type</label>
                 <select id="auto-action-kind" name="action_kind" class="mono-select">
-                  <option value="preflight_then_agent">Preflight Shell -> Escalate agy -p (Hemat Kuota)</option>
+                  <option value="preflight_then_agent">Preflight Shell -&gt; Escalate agy -p (Quota-Saving)</option>
                   <option value="agent_agy">Antigravity Headless (agy -p)</option>
-                  <option value="shell">Shell Command (0 Token AI)</option>
-                  <option value="mcp_tool">MCP Tool Call (0 Token AI)</option>
+                  <option value="shell">Shell Command (0 AI Tokens)</option>
+                  <option value="mcp_tool">MCP Tool Call (0 AI Tokens)</option>
                   <option value="agent_local">Local API Agent (Gemini / Ollama / Claude)</option>
                 </select>
               </div>
               <div id="auto-preflight-cond-group" class="form-group">
-                <label for="auto-preflight-trigger">Kondisi Eskalasi AI</label>
+                <label for="auto-preflight-trigger">AI Escalation Condition</label>
                 <select id="auto-preflight-trigger" name="preflight_trigger" class="mono-select">
-                  <option value="on_nonzero">Hanya saat exit code != 0</option>
-                  <option value="on_output">Saat ada output stdout/stderr</option>
-                  <option value="always">Selalu teruskan output ke AI</option>
+                  <option value="on_nonzero">Only on exit code != 0</option>
+                  <option value="on_output">When stdout/stderr has output</option>
+                  <option value="always">Always forward output to AI</option>
                 </select>
               </div>
             </div>
@@ -2219,45 +2118,45 @@
             <div id="auto-mcp-group" hidden>
               <div class="agent-tuning-grid">
                 <div class="form-group">
-                  <label for="auto-mcp-tool">Nama MCP Tool</label>
-                  <input id="auto-mcp-tool" name="mcp_tool_name" type="text" class="mono-input" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="project_overview atau namespace__tool" />
+                  <label for="auto-mcp-tool">MCP Tool Name</label>
+                  <input id="auto-mcp-tool" name="mcp_tool_name" type="text" class="mono-input" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="project_overview or namespace__tool" />
                 </div>
                 <div class="form-group">
-                  <label for="auto-mcp-args">Argumen JSON</label>
+                  <label for="auto-mcp-args">JSON Arguments</label>
                   <input id="auto-mcp-args" name="mcp_tool_args_json" type="text" class="mono-input" value="{}" autocorrect="off" autocapitalize="none" spellcheck="false" />
                 </div>
               </div>
             </div>
 
             <div id="auto-prompt-group" class="form-group">
-              <label for="auto-prompt">Instruksi / Prompt Agent</label>
-              <textarea id="auto-prompt" name="prompt" class="mono-textarea" rows="4" placeholder="Analisa kegagalan test atau diff terbaru lalu tulis laporan ringkas beserta patch aman."></textarea>
+              <label for="auto-prompt">Agent Instructions / Prompt</label>
+              <textarea id="auto-prompt" name="prompt" class="mono-textarea" rows="4" placeholder="Analyze test failures or the latest diff, then write a concise report with a safe patch."></textarea>
             </div>
           </fieldset>
 
           <fieldset class="form-fieldset">
-            <legend>Guardrail, Isolasi &amp; Notifikasi</legend>
+            <legend>Guardrails, Isolation &amp; Notifications</legend>
             <div class="agent-tuning-grid">
               <div class="form-group">
                 <label for="auto-guardrail">Guardrail Override</label>
                 <select id="auto-guardrail" name="guardrail_override" class="mono-select">
-                  <option value="">Ikuti Guardrail Workspace</option>
+                  <option value="">Follow Workspace Guardrail</option>
                   <option value="read_only">read_only (Plan / Non-Mutative)</option>
                   <option value="safe_edit">safe_edit (Accept Edits)</option>
                   <option value="autonomous">autonomous (Auto)</option>
                 </select>
               </div>
               <div class="form-group">
-                <label for="auto-timeout">Timeout (detik)</label>
+                <label for="auto-timeout">Timeout (seconds)</label>
                 <input id="auto-timeout" name="timeout_secs" type="number" min="10" max="1800" value="300" class="mono-input" />
               </div>
               <div class="form-group">
-                <label for="auto-model">Model Override (Opsional)</label>
-                <input id="auto-model" name="model_override" type="text" class="mono-input" placeholder="Kosong = ikut model aktif" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <label for="auto-model">Model Override (Optional)</label>
+                <input id="auto-model" name="model_override" type="text" class="mono-input" placeholder="Empty = use active model" autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
               <div class="form-group">
-                <label for="auto-notify-url">Outgoing Webhook URL (Opsional)</label>
-                <input id="auto-notify-url" name="notify_webhook_url" type="text" class="mono-input" placeholder="'default' atau https://..." autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <label for="auto-notify-url">Outgoing Webhook URL (Optional)</label>
+                <input id="auto-notify-url" name="notify_webhook_url" type="text" class="mono-input" placeholder="'default' or https://..." autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
             </div>
 
@@ -2268,7 +2167,7 @@
               </label>
               <label for="auto-worktree" class="inline-check">
                 <input id="auto-worktree" type="checkbox" class="tactile-switch" />
-                <span>Isolasi Git Worktree</span>
+                <span>Git Worktree Isolation</span>
               </label>
               <label for="auto-sandbox" class="inline-check">
                 <input id="auto-sandbox" type="checkbox" class="tactile-switch" checked />
@@ -2276,7 +2175,7 @@
               </label>
               <label for="auto-save-artifact" class="inline-check">
                 <input id="auto-save-artifact" type="checkbox" class="tactile-switch" checked />
-                <span>Simpan Review Artifact</span>
+                <span>Save Review Artifact</span>
               </label>
             </div>
           </fieldset>
@@ -2286,6 +2185,156 @@
           <button id="btn-save-auto-modal" type="submit" class="btn btn-primary">Save Automation</button>
         </div>
       </form>
+    </dialog>
+
+    <!-- Provider & Model Settings Modal -->
+    <dialog id="agent-settings-dialog" closedby="any" class="modal-dialog modal-dialog-settings" aria-labelledby="agent-card-title">
+      <div class="modal-header">
+        <div class="modal-header-row">
+          <div>
+            <h2 id="agent-card-title" class="card-heading">Provider &amp; Model Settings</h2>
+            <p class="card-desc">Configure local or cloud LLM providers. Credentials are encrypted via Windows DPAPI.</p>
+          </div>
+          <button id="btn-close-agent-settings" type="button" class="icon-btn" aria-label="Close provider settings" title="Close">×</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <div class="agent-settings-grid">
+          <div class="form-group">
+            <label for="agent-provider">LLM Provider</label>
+            <select id="agent-provider" class="mono-select">
+              <option value="antigravity">Antigravity CLI (agy · ACP)</option>
+              <option value="gemini" selected>Google Gemini (AI Studio)</option>
+              <option value="openai_compat">OpenAI-Compatible (Local / Cloud)</option>
+              <option value="anthropic">Anthropic Claude</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <div class="label-action-row">
+              <label for="agent-model">Target Model</label>
+              <button id="btn-fetch-models" type="button" class="btn btn-secondary btn-xs">Fetch Models</button>
+            </div>
+            <select id="agent-model" class="mono-select">
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; Balanced)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (Complex Reasoning)</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra Light)</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview (Preview)</option>
+              <option value="gemini-2.0-flash">gemini-2.0-flash (Stable Fallback)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="antigravity-fields" hidden>
+          <div class="agy-status-box">
+            <div class="label-action-row">
+              <span id="agy-status-badge" class="badge badge-muted">Checking agy...</span>
+              <span id="agy-mcp-badge" class="mono-muted" style="font-size: 11px">MCP: -</span>
+            </div>
+            <div id="agy-status-detail" class="mono-muted" style="font-size: 11px">
+              Uses the official <code>agy acp</code> / <code>agy -p</code> CLI binary.
+            </div>
+          </div>
+
+          <div class="agent-settings-grid">
+            <div class="form-group">
+              <label for="agy-effort">Reasoning Effort</label>
+              <select id="agy-effort" class="mono-select">
+                <option value="">Default CLI</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="agy-binary-path">Binary Path (Optional)</label>
+              <input id="agy-binary-path" type="text" class="mono-input" placeholder="Auto-detect agy.exe in PATH" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="toggle-agy-sandbox" class="inline-check">
+              <input id="toggle-agy-sandbox" type="checkbox" class="tactile-switch" checked />
+              <span>Enable agy terminal sandbox (--sandbox)</span>
+            </label>
+          </div>
+
+          <div class="btn-row" style="margin-bottom: 10px">
+            <button id="btn-check-agy-usage" type="button" class="btn btn-secondary btn-xs">Check Usage</button>
+            <button id="btn-register-agy-mcp" type="button" class="btn btn-secondary btn-xs">Register Airlock MCP</button>
+          </div>
+          <div id="agy-usage-structured" class="agy-quota-list" hidden></div>
+          <pre id="agy-usage-output" class="mono-pre" style="max-height: 110px; margin-bottom: 10px" hidden></pre>
+        </div>
+
+        <div id="openai-compat-fields" hidden>
+          <div class="form-group">
+            <label for="agent-base-url">OpenAI-Compatible Base URL</label>
+            <input id="agent-base-url" type="text" class="mono-input" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" />
+          </div>
+          <div class="provider-preset-row" role="group" aria-label="Provider URL presets">
+            <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:11434/v1">Ollama</button>
+            <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:1234/v1">LM Studio</button>
+            <button type="button" class="prompt-chip preset-url-btn" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
+            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.groq.com/openai/v1">Groq</button>
+            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
+            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.openai.com/v1">OpenAI</button>
+          </div>
+        </div>
+
+        <div id="agent-api-key-group" class="form-group">
+          <div class="label-action-row">
+            <label id="agent-api-key-label" for="agent-api-key">API Key (Windows DPAPI)</label>
+            <button id="btn-clear-api-key" type="button" class="btn btn-secondary btn-xs">Clear Key</button>
+          </div>
+          <input id="agent-api-key" type="password" class="mono-input" placeholder="Enter API key (encrypted via Windows DPAPI)..." autocomplete="off" />
+        </div>
+
+        <div class="agent-settings-grid">
+          <div class="form-group">
+            <label for="agent-custom-model">Custom Model ID (Optional)</label>
+            <input id="agent-custom-model" type="text" class="mono-input" placeholder="e.g. qwen2.5-coder:7b / claude-sonnet-4-5" spellcheck="false" />
+          </div>
+
+          <div id="gemini-thinking-group" class="form-group">
+            <label for="agent-thinking-select">Gemini Thinking Mode</label>
+            <select id="agent-thinking-select" name="gemini_thinking_mode" class="mono-select">
+              <option value="auto">auto (Adaptive / Dynamic)</option>
+              <option value="off">off (Fastest / Token-lean)</option>
+              <option value="low">low (Light)</option>
+              <option value="medium">medium (Balanced)</option>
+              <option value="high">high (Deep)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="agent-tuning-grid">
+          <div class="form-group">
+            <label for="agent-max-steps-input">Max Steps</label>
+            <input id="agent-max-steps-input" name="agent_max_steps" type="number" min="4" max="30" value="16" class="mono-input" />
+          </div>
+          <div class="form-group">
+            <label for="agent-turn-timeout-input">Turn Budget (s)</label>
+            <input id="agent-turn-timeout-input" name="agent_turn_timeout_secs" type="number" min="30" max="600" value="180" class="mono-input" />
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0">
+          <label for="toggle-auto-rules" class="inline-check">
+            <input id="toggle-auto-rules" type="checkbox" class="tactile-switch" checked />
+            <span>Auto-inject AGENTS.md / CLAUDE.md project instructions</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-cancel-agent-settings" type="button" class="btn btn-secondary">Close</button>
+        <button id="btn-save-agent" type="button" class="btn btn-primary">Save Configuration</button>
+      </div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

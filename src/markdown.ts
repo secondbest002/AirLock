@@ -262,7 +262,7 @@ function renderProseBlock(container: HTMLElement, blockText: string): void {
       cb.className = "md-task-checkbox";
       cb.disabled = true;
       cb.checked = taskMatch[1].toLowerCase() === "x";
-      cb.setAttribute("aria-label", taskMatch[1].toLowerCase() === "x" ? "Selesai" : "Belum selesai");
+      cb.setAttribute("aria-label", taskMatch[1].toLowerCase() === "x" ? "Completed" : "Not completed");
       const labelSpan = document.createElement("span");
       appendInlineFormatted(labelSpan, taskMatch[2]);
       li.append(cb, labelSpan);

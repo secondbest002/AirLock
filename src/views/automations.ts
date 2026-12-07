@@ -13,14 +13,14 @@ import type {
 export function validateCronExprClient(expr: string): string | null {
   const fields = expr.trim().split(/\s+/).filter(Boolean);
   if (fields.length !== 5) {
-    return `Ekspresi cron harus memiliki 5 field (menit jam tanggal bulan hari), ditemukan ${fields.length}.`;
+    return `Cron expression must have 5 fields (minute hour day month weekday), found ${fields.length}.`;
   }
   const limits: Array<[number, number, string]> = [
-    [0, 59, "menit"],
-    [0, 23, "jam"],
-    [1, 31, "tanggal"],
-    [1, 12, "bulan"],
-    [0, 7, "hari"],
+    [0, 59, "minute"],
+    [0, 23, "hour"],
+    [1, 31, "day"],
+    [1, 12, "month"],
+    [0, 7, "weekday"],
   ];
   for (let i = 0; i < 5; i += 1) {
     const field = fields[i];
@@ -28,20 +28,20 @@ export function validateCronExprClient(expr: string): string | null {
     const parts = field.split(",");
     for (const part of parts) {
       const p = part.trim();
-      if (!p) return `Field ${label} tidak valid pada '${field}'.`;
+      if (!p) return `Invalid ${label} field in '${field}'.`;
       const slash = p.split("/");
-      if (slash.length > 2) return `Format step salah pada '${p}'.`;
+      if (slash.length > 2) return `Invalid step format in '${p}'.`;
       if (slash.length === 2) {
         const step = Number.parseInt(slash[1], 10);
         if (!Number.isInteger(step) || step <= 0 || String(step) !== slash[1].trim()) {
-          return `Step cron harus bilangan bulat > 0 pada '${p}'.`;
+          return `Cron step must be an integer > 0 in '${p}'.`;
         }
       }
       const rangeStr = slash[0].trim();
       if (rangeStr === "*") continue;
       if (rangeStr.includes("-")) {
         const bounds = rangeStr.split("-");
-        if (bounds.length !== 2) return `Rentang cron tidak valid pada '${p}'.`;
+        if (bounds.length !== 2) return `Invalid cron range in '${p}'.`;
         const a = Number.parseInt(bounds[0], 10);
         const b = Number.parseInt(bounds[1], 10);
         if (
@@ -53,12 +53,12 @@ export function validateCronExprClient(expr: string): string | null {
           b > maxV ||
           a > b
         ) {
-          return `Rentang ${label} harus ${minV}..${maxV} pada '${p}'.`;
+          return `Range for ${label} must be ${minV}..${maxV} in '${p}'.`;
         }
       } else {
         const val = Number.parseInt(rangeStr, 10);
         if (!Number.isInteger(val) || String(val) !== rangeStr || val < minV || val > maxV) {
-          return `Nilai ${label} harus ${minV}..${maxV} pada '${p}'.`;
+          return `Value for ${label} must be ${minV}..${maxV} in '${p}'.`;
         }
       }
     }
@@ -153,8 +153,8 @@ function renderAutomationsList(): void {
     empty.className = "chat-empty";
     empty.textContent =
       cachedAutomations.length === 0
-        ? 'Belum ada task automation. Klik "+ New Automation" untuk membuat jadwal atau webhook.'
-        : "Tidak ada automation untuk filter trigger ini.";
+        ? 'No task automations yet. Click "+ New Automation" to create a schedule or webhook.'
+        : "No automations match this trigger filter.";
     listEl.replaceChildren(empty);
     return;
   }
@@ -207,7 +207,7 @@ function renderAutomationsList(): void {
         await refreshAutomationsData();
       } catch (err) {
         toggle.checked = !toggle.checked;
-        setToast(`Gagal mengubah status automation: ${String(err)}`, "warn");
+        setToast(`Failed to toggle automation status: ${String(err)}`, "warn");
       } finally {
         toggle.disabled = false;
       }
@@ -253,10 +253,10 @@ function renderAutomationsList(): void {
       try {
         const rid = await invoke<string>("run_automation_now", { id: auto.id });
         selectedRunId = rid;
-        setToast(`Automation '${auto.name}' dijalankan (${rid}).`);
+        setToast(`Automation '${auto.name}' started (${rid}).`);
         await refreshAutomationsData();
       } catch (err) {
-        setToast(`Gagal menjalankan automation: ${String(err)}`, "warn");
+        setToast(`Failed to run automation: ${String(err)}`, "warn");
       } finally {
         runBtn.disabled = false;
       }
@@ -271,10 +271,10 @@ function renderAutomationsList(): void {
       resumeBtn.addEventListener("click", async () => {
         try {
           await invoke("clear_automation_pause", { id: auto.id });
-          setToast(`Pause dihapus untuk '${auto.name}'.`);
+          setToast(`Quota pause cleared for '${auto.name}'.`);
           await refreshAutomationsData();
         } catch (err) {
-          setToast(`Gagal resume: ${String(err)}`, "warn");
+          setToast(`Failed to resume: ${String(err)}`, "warn");
         }
       });
       actions.appendChild(resumeBtn);
@@ -309,10 +309,10 @@ function renderAutomationsList(): void {
     delBtn.addEventListener("click", async () => {
       try {
         await invoke("delete_automation", { id: auto.id });
-        setToast(`Automation '${auto.name}' dihapus.`);
+        setToast(`Automation '${auto.name}' deleted.`);
         await refreshAutomationsData();
       } catch (err) {
-        setToast(`Gagal menghapus: ${String(err)}`, "warn");
+        setToast(`Failed to delete automation: ${String(err)}`, "warn");
       }
     });
     actions.appendChild(delBtn);
@@ -341,7 +341,7 @@ function renderRunDetail(run: AutomationRunRecord | null): void {
     cancelBtn.disabled = true;
     try {
       await invoke("cancel_automation_run", { runId: run.id });
-      setToast(`Sinyal pembatalan dikirim ke ${run.id}.`);
+      setToast(`Cancellation signal sent to ${run.id}.`);
       await refreshAutomationsData();
     } finally {
       cancelBtn.disabled = false;
@@ -367,7 +367,7 @@ function renderRunsList(): void {
   if (cachedRuns.length === 0) {
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    empty.textContent = "Belum ada riwayat eksekusi automation.";
+    empty.textContent = "No automation execution history yet.";
     listEl.replaceChildren(empty);
     renderRunDetail(null);
     return;
@@ -574,7 +574,7 @@ export function initAutomationsView(
     const nameEl = $("auto-name") as HTMLInputElement;
     const name = nameEl.value.trim();
     if (!name) {
-      setFormError("Nama automation wajib diisi.", nameEl);
+      setFormError("Automation name is required.", nameEl);
       return;
     }
 
@@ -595,22 +595,22 @@ export function initAutomationsView(
     const promptEl = $("auto-prompt") as HTMLTextAreaElement;
 
     if ((actionKind === "shell" || actionKind === "preflight_then_agent") && !shellEl.value.trim()) {
-      setFormError("Shell command wajib diisi.", shellEl);
+      setFormError("Shell command is required.", shellEl);
       return;
     }
     if (actionKind === "mcp_tool") {
       if (!mcpToolEl.value.trim()) {
-        setFormError("Nama MCP tool wajib diisi.", mcpToolEl);
+        setFormError("MCP tool name is required.", mcpToolEl);
         return;
       }
       try {
         const parsed = JSON.parse(mcpArgsEl.value.trim() || "{}");
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setFormError("Argumen MCP tool harus berupa JSON object.", mcpArgsEl);
+          setFormError("MCP tool arguments must be a JSON object.", mcpArgsEl);
           return;
         }
       } catch {
-        setFormError("Argumen MCP tool bukan JSON yang valid.", mcpArgsEl);
+        setFormError("MCP tool arguments are not valid JSON.", mcpArgsEl);
         return;
       }
     }
@@ -620,7 +620,7 @@ export function initAutomationsView(
         actionKind === "agent_local") &&
       !promptEl.value.trim()
     ) {
-      setFormError("Prompt agent wajib diisi.", promptEl);
+      setFormError("Agent prompt is required.", promptEl);
       return;
     }
 
@@ -665,7 +665,7 @@ export function initAutomationsView(
 
       await invoke("upsert_automation", { input });
       dialog?.close("saved");
-      setToast(`Automation '${name}' disimpan.`);
+      setToast(`Automation '${name}' saved.`);
       await refreshAutomationsData();
       const snap = await invoke<DashboardSnapshot>("get_dashboard_state").catch(() => null);
       if (snap && onSnapshotRef) {

@@ -40,7 +40,10 @@ interface ParsedDiffData {
 }
 
 const DIFF_MODE_KEY = "airlock_diff_mode";
-const narrowDiffQuery = window.matchMedia("(max-width: 1040px)");
+const narrowDiffQuery =
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 1040px)")
+    : null;
 
 let selectedAuditId: string | null = null;
 let auditSearchQuery = "";
@@ -286,6 +289,37 @@ function buildAuditItem(
   return btn;
 }
 
+export function buildNonDiffSummaryElement(entry: AuditEntry): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "diff-summary-block";
+
+  const metaRow = document.createElement("div");
+  metaRow.className = "diff-summary-meta";
+
+  const addBadge = (label: string, value: string): void => {
+    const pill = document.createElement("span");
+    pill.className = "badge badge-muted";
+    pill.textContent = `${label}: ${value}`;
+    metaRow.appendChild(pill);
+  };
+
+  addBadge("Tool", entry.tool_name);
+  addBadge("Source", entry.source);
+  if (entry.workspace_alias) {
+    addBadge("Workspace", `@${entry.workspace_alias}`);
+  }
+  if (entry.tokens_saved > 0) {
+    addBadge("Saved", `${entry.tokens_saved} tok`);
+  }
+
+  const pre = document.createElement("pre");
+  pre.className = "diff-summary-pre";
+  pre.textContent = entry.summary;
+
+  wrap.append(metaRow, pre);
+  return wrap;
+}
+
 export function renderDiffInspector(entry: AuditEntry | null): void {
   const titleEl = $("diff-title");
   const metaEl = $("diff-meta");
@@ -300,7 +334,7 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
   if (!entry) {
     titleEl.textContent = "Visual Diff Inspector";
     metaEl.textContent =
-      "Pilih entri log di sebelah kiri untuk melihat detail atau melakukan 1-Click Revert.";
+      "Select an audit entry on the left to inspect details or perform 1-Click Revert.";
     renderDiffStats(0, 0);
     revertBtn.disabled = true;
     groupBtn.hidden = true;
@@ -309,7 +343,7 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
     explorerBtn.disabled = true;
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    empty.textContent = "Tidak ada diff yang dipilih.";
+    empty.textContent = "No diff selected.";
     viewerEl.appendChild(empty);
     return;
   }
@@ -341,10 +375,7 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
 
   if (!entry.diff_text) {
     renderDiffStats(0, 0);
-    const pre = document.createElement("div");
-    pre.className = "diff-line";
-    pre.textContent = entry.summary;
-    viewerEl.appendChild(pre);
+    viewerEl.appendChild(buildNonDiffSummaryElement(entry));
     return;
   }
 
@@ -352,7 +383,7 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
   renderDiffStats(parsed.added, parsed.removed);
 
   const effectiveMode: DiffViewMode =
-    diffViewMode === "split" && !narrowDiffQuery.matches ? "split" : "unified";
+    diffViewMode === "split" && !(narrowDiffQuery?.matches ?? false) ? "split" : "unified";
 
   if (effectiveMode === "split") {
     const grid = document.createElement("div");
@@ -441,8 +472,8 @@ export function renderAuditList(
     empty.className = "chat-empty";
     empty.textContent =
       logs.length === 0
-        ? "Belum ada aktivitas tool pada sesi ini."
-        : "Tidak ada entri audit yang cocok dengan filter.";
+        ? "No tool activity recorded in this session."
+        : "No audit entries match the current filter.";
     container.appendChild(empty);
     const currentSelected = logs.find((e) => e.id === selectedAuditId) ?? null;
     renderDiffInspector(currentSelected);
@@ -531,7 +562,7 @@ export function initAuditView(
 
   $("btn-diff-unified").addEventListener("click", () => setMode("unified"));
   $("btn-diff-split").addEventListener("click", () => setMode("split"));
-  narrowDiffQuery.addEventListener("change", () => {
+  narrowDiffQuery?.addEventListener("change", () => {
     const snap = getSnap();
     const selected = snap?.audit_logs.find((e) => e.id === selectedAuditId) ?? null;
     if (selected && diffViewMode === "split") {
@@ -568,7 +599,7 @@ export function initAuditView(
       setToast(msg);
       await onRefresh();
     } catch (err) {
-      setToast(`Gagal force revert: ${String(err)}`);
+      setToast(`Force revert failed: ${String(err)}`);
     }
   };
 
@@ -587,7 +618,7 @@ export function initAuditView(
       if (errStr.includes("CONFLICT:")) {
         openRevertConflictModal(targetAuditId, errStr, executeForceRevert);
       } else {
-        setToast(`Gagal revert: ${errStr}`);
+        setToast(`Revert failed: ${errStr}`);
       }
     }
   });
@@ -601,7 +632,7 @@ export function initAuditView(
       setToast(msg);
       await onRefresh();
     } catch (err) {
-      setToast(`Gagal force revert group: ${String(err)}`);
+      setToast(`Force group revert failed: ${String(err)}`);
     }
   };
 
@@ -622,7 +653,7 @@ export function initAuditView(
       if (errStr.includes("CONFLICT:")) {
         openRevertConflictModal(targetGroupId, errStr, executeForceGroupRevert);
       } else {
-        setToast(`Gagal revert turn group: ${errStr}`);
+        setToast(`Turn group revert failed: ${errStr}`);
       }
     }
   });
@@ -686,7 +717,7 @@ export function initAuditView(
               pointId: pt.id,
             });
             $("diff-title").textContent = `Restore Point: ${pt.name}`;
-            $("diff-meta").textContent = `@${pt.workspace_alias} · ${diff.affected_files.length} file berubah sejak ${pt.created_at}`;
+            $("diff-meta").textContent = `@${pt.workspace_alias} · ${diff.affected_files.length} files changed since ${pt.created_at}`;
             const viewer = $("diff-viewer");
             viewer.replaceChildren();
             const pre = document.createElement("pre");
@@ -694,7 +725,7 @@ export function initAuditView(
             pre.textContent = diff.unified_diff;
             viewer.appendChild(pre);
           } catch (err) {
-            setToast(`Gagal memuat diff restore point: ${String(err)}`);
+            setToast(`Failed to load restore point diff: ${String(err)}`);
           }
         });
         actions.appendChild(diffBtn);
@@ -713,7 +744,7 @@ export function initAuditView(
             await onRefresh();
             await renderRestorePointsList();
           } catch (err) {
-            setToast(`Gagal force restore: ${String(err)}`);
+            setToast(`Force restore failed: ${String(err)}`);
           }
         };
         restoreBtn.addEventListener("click", async () => {
@@ -730,7 +761,7 @@ export function initAuditView(
             if (errStr.includes("CONFLICT:")) {
               openRevertConflictModal(pt.id, errStr, execForceRestore);
             } else {
-              setToast(`Gagal restore point: ${errStr}`);
+              setToast(`Restore point failed: ${errStr}`);
             }
           }
         });
@@ -760,10 +791,10 @@ export function initAuditView(
           workspace: null,
         });
         rpInput.value = "";
-        setToast(`Restore point '${pt.name}' disimpan (@${pt.workspace_alias}).`);
+        setToast(`Restore point '${pt.name}' saved (@${pt.workspace_alias}).`);
         await renderRestorePointsList();
       } catch (err) {
-        setToast(`Gagal menyimpan restore point: ${String(err)}`);
+        setToast(`Failed to save restore point: ${String(err)}`);
       } finally {
         createRpBtn.disabled = false;
       }
@@ -798,10 +829,10 @@ export function initAuditView(
       memoryContainer,
       workspaceId: getWorkspaceId(),
       onActionResult: (action, memoryId) => {
-        setToast(`Memory ${memoryId}: ${action} selesai.`);
+        setToast(`Memory ${memoryId}: ${action} completed.`);
       },
       onError: (context, err) => {
-        setToast(`Memory Ledger (${context}) gagal: ${String(err)}`);
+        setToast(`Memory Ledger (${context}) failed: ${String(err)}`);
       },
     });
   }

@@ -4,6 +4,8 @@ export const UI_STORAGE_KEYS = {
   fxFlags: "airlock_fx_flags",
   studioTuning: "airlock_studio_tuning",
   railCollapsed: "airlock_rail_collapsed",
+  colorScheme: "airlock_color_scheme",
+  density: "airlock_density",
 } as const;
 
 export type UiStorageKey = (typeof UI_STORAGE_KEYS)[keyof typeof UI_STORAGE_KEYS];

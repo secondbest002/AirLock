@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { $, setToast, switchTab } from "../dom";
+import { $, closeTopLayer, setToast, setupDialogLightDismiss, switchTab } from "../dom";
 import { renderMarkdownInto } from "../markdown";
 import type {
   AgyStatusSummary,
@@ -19,12 +19,7 @@ import type {
   StoredChatMessage,
   WorkflowSummary,
 } from "../types";
-import {
-  isArtifactsPanelOpen,
-  loadSessionArtifacts,
-  openRunsTab,
-  toggleArtifactsPanel,
-} from "./artifacts";
+import { loadSessionArtifacts, openRunsTab } from "./artifacts";
 
 const LEGACY_STORAGE_KEYS = [
   "smart_mcp_hub_gemini_api_key",
@@ -33,32 +28,30 @@ const LEGACY_STORAGE_KEYS = [
   "smart_mcp_hub_gemini_custom_model",
 ];
 
-const DRAWER_STORAGE_KEY = "airlock_agent_drawer_open";
-
 const STARTER_PROMPTS: ReadonlyArray<{ title: string; subtitle: string; prompt: string }> = [
   {
-    title: "Overview Proyek",
-    subtitle: "Peta arsitektur & entry point",
+    title: "Project overview",
+    subtitle: "Architecture & entry points",
     prompt:
-      "Lakukan project_overview pada workspace ini dan jelaskan arsitektur serta entry point utamanya secara ringkas.",
+      "Run project_overview on this workspace and summarize the architecture and primary entry points.",
   },
   {
-    title: "Review Git Diff",
-    subtitle: "Cek potensi bug & edge case",
+    title: "Review git diff",
+    subtitle: "Spot bugs & edge cases",
     prompt:
-      "Jalankan git_ops status dan diff lalu review potensi bug serta edge case pada perubahan terbaru.",
+      "Run git_ops status and diff, then review recent changes for bugs and edge cases.",
   },
   {
-    title: "Audit Bug",
-    subtitle: "Inspeksi file, AST & search",
+    title: "Audit bugs",
+    subtitle: "AST outline & targeted search",
     prompt:
-      "Audit folder kode utama di workspace ini menggunakan find_files, code_outline, dan read_file_range untuk mencari bug.",
+      "Audit the main source directories using find_files, code_outline, and read_file_range to locate potential bugs.",
   },
   {
-    title: "Tulis Unit Test",
-    subtitle: "Perkuat cakupan modul kritis",
+    title: "Write unit tests",
+    subtitle: "Cover critical modules",
     prompt:
-      "Identifikasi modul kritis yang belum memiliki cakupan unit test memadai dan usulkan atau tambahkan unit test-nya.",
+      "Identify critical modules lacking unit test coverage and propose or add focused unit tests.",
   },
 ];
 
@@ -85,22 +78,54 @@ function classifyToolStep(toolName: string): "read" | "edit" | "exec" {
   }
 }
 
-function setAgentDrawerOpen(open: boolean, persist = true): void {
-  const shell = $("agent-shell");
-  const toggleBtn = $("btn-toggle-drawer");
-  const drawer = $("agent-drawer");
-  if (open && isArtifactsPanelOpen()) {
-    toggleArtifactsPanel(false);
+export interface AgyQuotaRow {
+  label: string;
+  percent: number;
+  resetAt: string | null;
+}
+
+export function parseAgyUsageQuota(raw: string): AgyQuotaRow[] {
+  const rows: AgyQuotaRow[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(.*?)\s+(\d{1,3})%(?:\s+(.+))?$/.exec(line);
+    if (!match) continue;
+    const label = match[1].replace(/\s{2,}/g, " · ").trim();
+    if (!label) continue;
+    const percent = Math.max(0, Math.min(100, Number.parseInt(match[2], 10)));
+    const resetAt = match[3]?.trim() || null;
+    rows.push({ label, percent, resetAt });
   }
-  shell.classList.toggle("drawer-open", open);
-  toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
-  drawer.toggleAttribute("inert", !open);
-  if (persist) {
-    try {
-      localStorage.setItem(DRAWER_STORAGE_KEY, open ? "1" : "0");
-    } catch {
-      // ignore storage errors
+  return rows;
+}
+
+function formatQuotaReset(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw.includes("T")) {
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      return `Resets ${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
     }
+  }
+  return `Resets ${raw}`;
+}
+
+function openAgentSettingsModal(): void {
+  const dialog = document.getElementById("agent-settings-dialog") as HTMLDialogElement | null;
+  if (!dialog) return;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  if (getSelectedProvider() === "antigravity" && !agyStatusLastProbed) {
+    void refreshAgyStatusPanel(false);
+  }
+}
+
+function closeAgentSettingsModal(): void {
+  const dialog = document.getElementById("agent-settings-dialog") as HTMLDialogElement | null;
+  if (dialog?.open) {
+    void closeTopLayer(dialog);
   }
 }
 
@@ -109,11 +134,11 @@ const DEFAULT_MODELS: Record<AgentProvider, Array<{ id: string; label: string }>
     { id: "", label: "CLI Default Model (recommended)" },
   ],
   gemini: [
-    { id: "gemini-2.5-flash", label: "gemini-2.5-flash (Cepat & Hemat)" },
-    { id: "gemini-2.5-pro", label: "gemini-2.5-pro (Reasoning Kompleks)" },
-    { id: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (Ultra Ringan)" },
+    { id: "gemini-2.5-flash", label: "gemini-2.5-flash (Fast & Balanced)" },
+    { id: "gemini-2.5-pro", label: "gemini-2.5-pro (Complex Reasoning)" },
+    { id: "gemini-2.5-flash-lite", label: "gemini-2.5-flash-lite (Ultra Light)" },
     { id: "gemini-3-flash-preview", label: "gemini-3-flash-preview (Preview)" },
-    { id: "gemini-2.0-flash", label: "gemini-2.0-flash (Fallback Stabil)" },
+    { id: "gemini-2.0-flash", label: "gemini-2.0-flash (Stable Fallback)" },
   ],
   openai_compat: [
     { id: "qwen2.5-coder:7b", label: "qwen2.5-coder:7b (Ollama Local)" },
@@ -146,7 +171,6 @@ let workspaceWorkflows: WorkflowSummary[] = [];
 let currentSessionId: string = generateSessionId();
 let currentSessionCreatedAt: string | null = null;
 let lastRenderedProvider: AgentProvider | null = null;
-let drawerAutoInitialized = false;
 let activeExecutionMode: ExecutionMode = "direct";
 let activeTurnSessionId: string | null = null;
 let activeTurnRunId: string | null = null;
@@ -345,6 +369,7 @@ async function refreshAgyStatusPanel(includeUsage: boolean): Promise<void> {
   const badge = document.getElementById("agy-status-badge");
   const mcpBadge = document.getElementById("agy-mcp-badge");
   const detail = document.getElementById("agy-status-detail");
+  const structuredOut = document.getElementById("agy-usage-structured");
   const usageOut = document.getElementById("agy-usage-output");
   try {
     const status = await invoke<AgyStatusSummary>("get_agy_status", { includeUsage });
@@ -363,11 +388,57 @@ async function refreshAgyStatusPanel(includeUsage: boolean): Promise<void> {
     if (detail) {
       detail.textContent = status.binary_path
         ? `Path: ${status.binary_path}${status.error ? ` · ${status.error}` : ""}`
-        : status.error ?? "Binary agy tidak ditemukan di PATH.";
+        : status.error ?? "Binary agy not found in PATH.";
     }
-    if (includeUsage && usageOut) {
-      usageOut.hidden = false;
-      usageOut.textContent = status.usage_text || status.error || "(tidak ada output usage)";
+    if (includeUsage) {
+      const parsed = status.usage_text ? parseAgyUsageQuota(status.usage_text) : [];
+      if (structuredOut && parsed.length > 0) {
+        const cards = parsed.map((row) => {
+          const item = document.createElement("div");
+          item.className = "agy-quota-item";
+
+          const top = document.createElement("div");
+          top.className = "agy-quota-top";
+          const lbl = document.createElement("span");
+          lbl.className = "agy-quota-label";
+          lbl.textContent = row.label;
+          const pct = document.createElement("span");
+          pct.className = "agy-quota-pct";
+          pct.textContent = `${row.percent}%`;
+          top.append(lbl, pct);
+
+          const track = document.createElement("div");
+          track.className = "agy-quota-track";
+          const fill = document.createElement("div");
+          fill.className = `agy-quota-fill ${
+            row.percent < 15 ? "is-danger" : row.percent < 40 ? "is-warn" : "is-ok"
+          }`;
+          fill.style.width = `${row.percent}%`;
+          track.appendChild(fill);
+
+          item.append(top, track);
+          const resetLabel = formatQuotaReset(row.resetAt);
+          if (resetLabel) {
+            const reset = document.createElement("div");
+            reset.className = "agy-quota-reset";
+            reset.textContent = resetLabel;
+            item.appendChild(reset);
+          }
+          return item;
+        });
+        structuredOut.replaceChildren(...cards);
+        structuredOut.hidden = false;
+        if (usageOut) usageOut.hidden = true;
+      } else {
+        if (structuredOut) {
+          structuredOut.hidden = true;
+          structuredOut.replaceChildren();
+        }
+        if (usageOut) {
+          usageOut.hidden = false;
+          usageOut.textContent = status.usage_text || status.error || "(no usage output)";
+        }
+      }
     }
   } catch (err) {
     if (badge) {
@@ -445,11 +516,11 @@ function syncProviderFieldsUi(prov: AgentProvider, snap: DashboardSnapshot | nul
   const keyInput = $("agent-api-key") as HTMLInputElement;
   const hasKey = hasSavedKeyForProvider(snap, prov);
   if (hasKey) {
-    keyInput.placeholder = "Tersimpan aman di Windows DPAPI (isi baru untuk mengganti)";
+    keyInput.placeholder = "Saved securely in Windows DPAPI (enter new key to replace)";
   } else if (prov === "openai_compat") {
-    keyInput.placeholder = "Opsional untuk Ollama/LM Studio lokal, atau isi API Key...";
+    keyInput.placeholder = "Optional for local Ollama/LM Studio, or enter API key...";
   } else {
-    keyInput.placeholder = "Isi API Key (disimpan terenkripsi DPAPI)...";
+    keyInput.placeholder = "Enter API key (encrypted via Windows DPAPI)...";
   }
 
   if (snap && prov === "openai_compat") {
@@ -528,7 +599,7 @@ function renderAttachmentChips(): void {
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "attach-chip-remove";
-    rm.setAttribute("aria-label", `Hapus lampiran ${att.name}`);
+    rm.setAttribute("aria-label", `Remove attachment ${att.name}`);
     rm.textContent = "×";
     rm.addEventListener("click", () => {
       pendingAttachments.splice(idx, 1);
@@ -548,7 +619,7 @@ function readFileAsBase64(file: File): Promise<string> {
       const idx = raw.indexOf(",");
       resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
     };
-    reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+    reader.onerror = () => reject(new Error("Failed to read image file."));
     reader.readAsDataURL(file);
   });
 }
@@ -583,17 +654,6 @@ function createStudioLaunchpad(): HTMLElement {
   wsPill.textContent = defWs ? `@${defWs.alias}` : "@workspace";
   pills.appendChild(wsPill);
 
-  const sealPill = document.createElement("span");
-  sealPill.className = "airlock-seal-badge";
-  const mode = lastSnap?.guardrail_mode ?? "autonomous";
-  sealPill.textContent =
-    mode === "read_only"
-      ? "LOCKED · READ"
-      : mode === "safe_edit"
-        ? "GATED · SAFE"
-        : "SEALED · AUTO";
-  pills.appendChild(sealPill);
-
   const title = document.createElement("h2");
   title.className = "launchpad-title";
   title.textContent = "Airlock Agent Studio";
@@ -601,7 +661,7 @@ function createStudioLaunchpad(): HTMLElement {
   const desc = document.createElement("p");
   desc.className = "launchpad-desc";
   desc.textContent =
-    "Konfigurasi provider AI melalui tombol config di kanan atas (tersimpan aman di Windows DPAPI), lalu pilih workflow atau ketik tugas coding.";
+    "Select a starter workflow or ask Airlock to inspect, edit, and verify code in this workspace.";
 
   const grid = document.createElement("div");
   grid.className = "launchpad-grid";
@@ -775,7 +835,7 @@ function renderSessionSelector(): void {
 
   const newOpt = document.createElement("option");
   newOpt.value = "";
-  newOpt.textContent = `Sesi Baru (${workspaceSessions.length} tersimpan)`;
+  newOpt.textContent = `New session (${workspaceSessions.length} saved)`;
   sel.appendChild(newOpt);
 
   for (const s of workspaceSessions) {
@@ -800,7 +860,7 @@ function renderSessionSelector(): void {
     headingEl.textContent = activeSession ? activeSession.title : "Local Agent";
   }
   if (metaEl) {
-    metaEl.textContent = activeSession ? `${activeSession.messages.length} msg` : "Sesi Baru";
+    metaEl.textContent = activeSession ? `${activeSession.messages.length} msg` : "New session";
   }
 
   const railList = document.getElementById("rail-sessions-list");
@@ -808,7 +868,7 @@ function renderSessionSelector(): void {
     if (workspaceSessions.length === 0) {
       const empty = document.createElement("div");
       empty.className = "rail-session-empty";
-      empty.textContent = "Belum ada riwayat";
+      empty.textContent = "No recent sessions";
       railList.replaceChildren(empty);
     } else {
       const items = workspaceSessions.slice(0, 6).map((s) => {
@@ -869,8 +929,8 @@ async function persistActiveChatSession(): Promise<void> {
   if (!currentSessionCreatedAt) {
     currentSessionCreatedAt = nowIso;
   }
-  const firstUser = chatHistory.find((m) => m.role === "user")?.content ?? "Sesi Coding";
-  const cleanTitle = firstUser.replace(/\s+/g, " ").trim().slice(0, 48) || "Sesi Coding";
+  const firstUser = chatHistory.find((m) => m.role === "user")?.content ?? "Coding Session";
+  const cleanTitle = firstUser.replace(/\s+/g, " ").trim().slice(0, 48) || "Coding Session";
 
   const storedMsgs: StoredChatMessage[] = chatHistory.map((m) => ({
     role: m.role,
@@ -929,7 +989,10 @@ function formatCheckpointReason(reason: string): string {
 export function renderAgentView(snap: DashboardSnapshot): void {
   lastSnap = snap;
   const builtinCount = snap.builtin_tools_count ?? 28;
-  $("active-tools-heading").textContent = `Smart Tools Aktif (${builtinCount + (snap.aggregated_tools_count ?? 0)})`;
+  const activeToolsHeading = document.getElementById("active-tools-heading");
+  if (activeToolsHeading) {
+    activeToolsHeading.textContent = `Active Smart Tools (${builtinCount + (snap.aggregated_tools_count ?? 0)})`;
+  }
 
   const providerSel = $("agent-provider") as HTMLSelectElement;
   const prov = snap.agent_provider ?? "gemini";
@@ -996,15 +1059,6 @@ export function renderAgentView(snap: DashboardSnapshot): void {
   syncProviderFieldsUi(activeProv, snap);
   syncProviderPill(snap);
 
-  if (!drawerAutoInitialized) {
-    drawerAutoInitialized = true;
-    const needsFirstRunSetup =
-      !hasSavedKeyForProvider(snap, activeProv) && activeProv !== "openai_compat";
-    if (needsFirstRunSetup) {
-      setAgentDrawerOpen(true, false);
-    }
-  }
-
   if (loadedWorkspaceForSessions !== snap.workspace_root) {
     const switchedFromAnother = loadedWorkspaceForSessions !== null;
     loadedWorkspaceForSessions = snap.workspace_root;
@@ -1063,7 +1117,7 @@ function createStreamingCard(): void {
 
   const bodyEl = document.createElement("div");
   bodyEl.className = "msg-body";
-  bodyEl.textContent = "Menunggu respons streaming...";
+  bodyEl.textContent = "Waiting for streaming response...";
 
   card.append(hdr, thoughtBox, bodyEl);
   container.appendChild(card);
@@ -1113,23 +1167,19 @@ export async function initAgentView(
   const providerSel = $("agent-provider") as HTMLSelectElement;
   const modelSel = $("agent-model") as HTMLSelectElement;
 
-  const toggleDrawerBtn = $("btn-toggle-drawer");
-  try {
-    const savedDrawer = localStorage.getItem(DRAWER_STORAGE_KEY);
-    if (savedDrawer === "1") {
-      drawerAutoInitialized = true;
-      setAgentDrawerOpen(true, false);
-    } else if (savedDrawer === "0") {
-      drawerAutoInitialized = true;
-      setAgentDrawerOpen(false, false);
-    }
-  } catch {
-    // ignore storage errors
+  const settingsDialog = document.getElementById("agent-settings-dialog") as HTMLDialogElement | null;
+  if (settingsDialog) {
+    setupDialogLightDismiss(settingsDialog);
   }
 
-  toggleDrawerBtn.addEventListener("click", () => {
-    const nextOpen = !$("agent-shell").classList.contains("drawer-open");
-    setAgentDrawerOpen(nextOpen, true);
+  $("btn-toggle-drawer").addEventListener("click", () => {
+    openAgentSettingsModal();
+  });
+  document.getElementById("btn-close-agent-settings")?.addEventListener("click", () => {
+    closeAgentSettingsModal();
+  });
+  document.getElementById("btn-cancel-agent-settings")?.addEventListener("click", () => {
+    closeAgentSettingsModal();
   });
 
   $("btn-mode-direct").addEventListener("click", () => setExecutionMode("direct"));
@@ -1230,7 +1280,7 @@ export async function initAgentView(
       setToast(msg);
       await refreshAgyStatusPanel(false);
     } catch (err) {
-      setToast(`Gagal mendaftarkan Airlock MCP ke agy: ${String(err)}`, "warn");
+      setToast(`Failed to register Airlock MCP in agy: ${String(err)}`, "warn");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1239,9 +1289,10 @@ export async function initAgentView(
   $("btn-save-agent").addEventListener("click", async () => {
     try {
       await saveAgentConfig();
-      setToast(`Konfigurasi ${getSelectedProvider()} disimpan aman.`);
+      setToast(`Saved ${getSelectedProvider()} configuration.`);
+      closeAgentSettingsModal();
     } catch (err) {
-      setToast(`Gagal menyimpan konfigurasi agent: ${String(err)}`);
+      setToast(`Failed to save agent configuration: ${String(err)}`, "warn");
     }
   });
 
@@ -1251,7 +1302,7 @@ export async function initAgentView(
       ($("agent-api-key") as HTMLInputElement).value = "";
       setToast(`API Key ${getSelectedProvider()} dihapus dari DPAPI store.`);
     } catch (err) {
-      setToast(`Gagal menghapus API key: ${String(err)}`);
+      setToast(`Failed to clear API key: ${String(err)}`);
     }
   });
 
@@ -1271,9 +1322,9 @@ export async function initAgentView(
       const prev = modelSel.value;
       populateModelSelect(prov, models.some((m) => m.id === prev) ? prev : undefined);
       syncProviderPill(lastSnap);
-      setToast(`Berhasil memuat ${models.length} model (${prov}).`);
+      setToast(`Loaded ${models.length} models (${prov}).`);
     } catch (err) {
-      setToast(`Gagal fetch models: ${String(err)}`);
+      setToast(`Failed to fetch models: ${String(err)}`);
     } finally {
       btn.disabled = false;
     }
@@ -1281,12 +1332,12 @@ export async function initAgentView(
 
   $("btn-clear-chat").addEventListener("click", async () => {
     await startNewChatSession();
-    setToast("Riwayat chat lokal dibersihkan.");
+    setToast("Local chat history cleared.");
   });
 
-  $("btn-new-session").addEventListener("click", async () => {
+  document.getElementById("btn-new-session")?.addEventListener("click", async () => {
     await startNewChatSession();
-    setToast("Memulai sesi chat baru.");
+    setToast("Started new chat session.");
   });
 
   ($("chat-session-select") as HTMLSelectElement).addEventListener("change", async (e) => {
@@ -1302,9 +1353,9 @@ export async function initAgentView(
         sessionId: targetToDelete,
       });
       await startNewChatSession();
-      setToast("Sesi chat dihapus.");
+      setToast("Chat session deleted.");
     } catch (err) {
-      setToast(`Gagal menghapus sesi: ${String(err)}`);
+      setToast(`Failed to delete session: ${String(err)}`);
     }
   });
 
@@ -1494,7 +1545,7 @@ export async function initAgentView(
     await invoke("cancel_local_agent", {
       runId: activeTurnRunId,
     }).catch(() => {});
-    updateAgentStepStatus("Membatalkan...");
+    updateAgentStepStatus("Canceling...");
   });
 
   const chatForm = $("chat-form") as HTMLFormElement;
@@ -1680,7 +1731,7 @@ export async function initAgentView(
       onSnapshot(next);
       setToast("Checkpoint dibuang.");
     } catch (err) {
-      setToast(`Gagal membuang checkpoint: ${String(err)}`);
+      setToast(`Failed to discard checkpoint: ${String(err)}`);
     }
   });
 
@@ -1702,7 +1753,7 @@ export async function initAgentView(
           setExecutionMode("plan_first");
         }
         if (wf.prompt_template.includes("{{input}}")) {
-          effectivePrompt = wf.prompt_template.replaceAll("{{input}}", tailInput || "(workspace aktif)");
+          effectivePrompt = wf.prompt_template.replaceAll("{{input}}", tailInput || "(active workspace)");
         } else {
           effectivePrompt = tailInput
             ? `${wf.prompt_template}\n\nKonteks Tambahan User:\n${tailInput}`

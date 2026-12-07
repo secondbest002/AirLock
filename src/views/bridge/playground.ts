@@ -123,8 +123,8 @@ export function bindPlaygroundHandlers(onRefresh: () => Promise<void>): void {
       await onRefresh();
       setToast(
         res.is_error
-          ? `Tool ${simSelect.value} diblokir / error.`
-          : `Tool ${simSelect.value} selesai (${res.duration_ms}ms).`
+          ? `Tool ${simSelect.value} returned an error / was blocked.`
+          : `Tool ${simSelect.value} finished (${res.duration_ms}ms).`
       );
     } catch (err) {
       $("sim-output").textContent = `Error: ${String(err)}`;
@@ -145,7 +145,7 @@ export function bindPlaygroundHandlers(onRefresh: () => Promise<void>): void {
       benchBtn.textContent = "Running Benchmark...";
       const summaryEl = document.getElementById("bench-summary");
       if (summaryEl) {
-        summaryEl.textContent = "Menjalankan 4 skenario deterministik WebMCP...";
+        summaryEl.textContent = "Running 4 deterministic WebMCP scenarios...";
       }
       try {
         const resp = await invoke<WebMcpBenchmarkUiResponse>("run_webmcp_benchmark_ui");
@@ -153,13 +153,13 @@ export function bindPlaygroundHandlers(onRefresh: () => Promise<void>): void {
         setToast(
           resp.report.total_failed === 0
             ? `Benchmark PASS (${resp.report.total_passed}/${resp.report.scenarios.length}).`
-            : `Benchmark selesai dengan ${resp.report.total_failed} kegagalan.`
+            : `Benchmark finished with ${resp.report.total_failed} failure(s).`
         );
       } catch (err) {
         if (summaryEl) {
-          summaryEl.textContent = `Benchmark gagal: ${String(err)}`;
+          summaryEl.textContent = `Benchmark failed: ${String(err)}`;
         }
-        setToast(`Benchmark gagal: ${String(err)}`);
+        setToast(`Benchmark failed: ${String(err)}`, "warn");
       } finally {
         benchBtn.disabled = false;
         benchBtn.textContent = origLabel;

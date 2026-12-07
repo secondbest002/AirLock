@@ -9,21 +9,18 @@ import {
   $,
   activateSubTab,
   copyToClipboard,
-  initAccentTheme,
-  nextAccentTheme,
   positionGuardrailGlider,
-  setAccentTheme,
   setToast,
   switchTab,
   syncRailIndicator,
 } from "./dom";
 import {
-  SURFACE_THEME_META,
-  SURFACE_THEME_ORDER,
-  applyQuickMix,
-  initEffectsEngine,
-  saveSurfaceTheme,
-  syncThemeStudioUI,
+  COLOR_SCHEME_META,
+  COLOR_SCHEME_ORDER,
+  getUiDensity,
+  initAppearanceEngine,
+  saveColorScheme,
+  saveUiDensity,
 } from "./effects";
 import type {
   AgentChunkV2Payload,
@@ -105,36 +102,17 @@ function getSnap(): DashboardSnapshot | null {
 }
 
 function renderStatusbarMeta(snap: DashboardSnapshot): void {
-  const srv = snap.server_running ? "ONLINE" : "OFFLINE";
   const guard = snap.allow_sensitive_reads ? "OFF" : "ON";
   const builtinCount = snap.builtin_tools_count ?? 28;
   const toolsTotal = builtinCount + (snap.aggregated_tools_count ?? 0);
   $("statusbar-meta").textContent =
-    `Port ${snap.server_port} · Server ${srv} · Mode ${snap.guardrail_mode} · Sensitive Guard ${guard} · ${toolsTotal} tools`;
-
-  const guardPill = document.getElementById("titlebar-guardrail-pill");
-  if (guardPill) {
-    const mode = snap.guardrail_mode || "autonomous";
-    guardPill.dataset.mode = mode;
-    guardPill.textContent =
-      mode === "read_only" ? "RO" : mode === "safe_edit" ? "HITL" : "AUTO";
-    guardPill.title = `Guardrail Mode: ${mode}`;
-  }
+    `Port ${snap.server_port} · Guard ${guard} · ${toolsTotal} tools`;
 }
 
 function renderSnapshot(snap: DashboardSnapshot): void {
   currentSnapshot = snap;
 
   document.documentElement.dataset.guardrail = snap.guardrail_mode;
-  const sealLabel = document.getElementById("airlock-seal-label");
-  if (sealLabel) {
-    sealLabel.textContent =
-      snap.guardrail_mode === "read_only"
-        ? "LOCKED · READ"
-        : snap.guardrail_mode === "safe_edit"
-          ? "GATED · SAFE"
-          : "SEALED · AUTO";
-  }
 
   const track = $("guardrail-track");
   track.dataset.mode = snap.guardrail_mode;
@@ -173,6 +151,10 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   const builtinCount = snap.builtin_tools_count ?? 28;
   const aggCount = snap.aggregated_tools_count ?? 0;
   $("rail-hub-count").textContent = aggCount > 0 ? `${builtinCount}+${aggCount}` : String(builtinCount);
+  const builtinTabBadge = document.getElementById("hub-builtin-count");
+  if (builtinTabBadge) {
+    builtinTabBadge.textContent = String(builtinCount);
+  }
   $("rail-monitor-count").textContent = String((snap.http_traffic ?? []).length);
   $("audit-count-badge").textContent = String(snap.audit_logs.length);
   const autoCountEl = document.getElementById("rail-automations-count");
@@ -234,13 +216,13 @@ function buildPaletteActions(): CommandPaletteAction[] {
   const actions: CommandPaletteAction[] = [
     {
       id: "tab-agent",
-      label: "Buka View: Local Agent",
+      label: "Open View: Local Agent",
       hint: "Ctrl+1",
       run: () => switchTab("agent"),
     },
     {
       id: "tab-automations",
-      label: "Buka View: Task Automations",
+      label: "Open View: Task Automations",
       hint: "Ctrl+6",
       run: () => switchTab("automations"),
     },
@@ -255,25 +237,25 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "tab-bridge",
-      label: "Buka View: MCP Bridge & Security",
+      label: "Open View: MCP Bridge & Security",
       hint: "Ctrl+2",
       run: () => switchTab("bridge"),
     },
     {
       id: "tab-hub",
-      label: "Buka View: Hub & Smart Tools",
+      label: "Open View: Hub & Smart Tools",
       hint: "Ctrl+3",
       run: () => switchTab("hub"),
     },
     {
       id: "tab-monitor",
-      label: "Buka View: Live Monitor",
+      label: "Open View: Live Monitor",
       hint: "Ctrl+4",
       run: () => switchTab("monitor"),
     },
     {
       id: "tab-audit",
-      label: "Buka View: Diff & Audit Log",
+      label: "Open View: Diff & Audit Log",
       hint: "Ctrl+5",
       run: () => switchTab("audit"),
     },
@@ -285,8 +267,8 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "open-theme-studio",
-      label: "Buka Theme & Effects Studio",
-      hint: "5 Tema · 6 Aksen · 6 Efek",
+      label: "Open Appearance Settings",
+      hint: "Theme & Density",
       run: () => {
         const pop = document.getElementById("theme-studio-popover") as HTMLElement | null;
         if (pop && "togglePopover" in pop) {
@@ -294,77 +276,17 @@ function buildPaletteActions(): CommandPaletteAction[] {
         }
       },
     },
-    ...SURFACE_THEME_ORDER.map((themeKey) => ({
-      id: `surface-theme-${themeKey}`,
-      label: `Surface Theme: ${SURFACE_THEME_META[themeKey].label}`,
-      hint: SURFACE_THEME_META[themeKey].desc,
-      run: () => saveSurfaceTheme(themeKey),
+    ...COLOR_SCHEME_ORDER.map((scheme) => ({
+      id: `color-scheme-${scheme}`,
+      label: `Theme: ${COLOR_SCHEME_META[scheme].label}`,
+      hint: COLOR_SCHEME_META[scheme].desc,
+      run: () => saveColorScheme(scheme),
     })),
     {
-      id: "quick-mix-balanced",
-      label: "Quick Mix: Balanced (GPU Friendly)",
-      hint: "Obsidian + Amber",
-      run: () => applyQuickMix("balanced"),
-    },
-    {
-      id: "quick-mix-max",
-      label: "Quick Mix: Full Max Effects",
-      hint: "Liquid + All 6 FX",
-      run: () => applyQuickMix("max"),
-    },
-    {
-      id: "accent-amber",
-      label: "Accent Theme: Solar Amber",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("amber");
-        syncThemeStudioUI();
-      },
-    },
-    {
-      id: "accent-mint",
-      label: "Accent Theme: Electric Mint",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("mint");
-        syncThemeStudioUI();
-      },
-    },
-    {
-      id: "accent-cyan",
-      label: "Accent Theme: Telemetry Cyan",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("cyan");
-        syncThemeStudioUI();
-      },
-    },
-    {
-      id: "accent-rose",
-      label: "Accent Theme: Crimson Rose",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("rose");
-        syncThemeStudioUI();
-      },
-    },
-    {
-      id: "accent-blue",
-      label: "Accent Theme: Precision Blue",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("blue");
-        syncThemeStudioUI();
-      },
-    },
-    {
-      id: "accent-mono",
-      label: "Accent Theme: Carbon Monochrome",
-      hint: "Theme Studio",
-      run: () => {
-        setAccentTheme("mono");
-        syncThemeStudioUI();
-      },
+      id: "toggle-density",
+      label: "Density: Toggle Compact / Default",
+      hint: "Appearance",
+      run: () => saveUiDensity(getUiDensity() === "compact" ? "default" : "compact"),
     },
     {
       id: "toggle-server",
@@ -412,7 +334,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "open-ws-vscode",
-      label: "Buka Workspace Aktif di VS Code",
+      label: "Open Active Workspace in VS Code",
       hint: currentSnapshot?.workspace_root ?? "",
       run: async () => {
         const msg = await invoke<string>("open_in_editor", {
@@ -424,7 +346,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "open-ws-explorer",
-      label: "Buka Workspace Aktif di Explorer",
+      label: "Open Active Workspace in Explorer",
       hint: "File Manager",
       run: async () => {
         const msg = await invoke<string>("open_in_editor", {
@@ -437,7 +359,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     {
       id: "guardrail-read-only",
       label: "Guardrail Mode: Read-Only",
-      hint: "Blokir semua mutasi",
+      hint: "Block all mutations",
       run: async () => {
         const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
           mode: "read_only",
@@ -461,7 +383,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     {
       id: "guardrail-autonomous",
       label: "Guardrail Mode: Autonomous",
-      hint: "Eksekusi otomatis di jailed workspace",
+      hint: "Run automatically inside jailed workspace",
       run: async () => {
         const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
           mode: "autonomous",
@@ -472,7 +394,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "add-downstream-mcp",
-      label: "Tambah Downstream MCP Server",
+      label: "Add Downstream MCP Server",
       hint: "Hub & Tools",
       run: () => {
         switchTab("hub");
@@ -499,12 +421,12 @@ function buildPaletteActions(): CommandPaletteAction[] {
         renderSnapshot(next);
         switchTab("hub");
         activateSubTab("hub", "skills");
-        setToast(`Skills dipindai ulang (${next.skills.length} ditemukan).`);
+        setToast(`Skills rescanned (${next.skills.length} found).`);
       },
     },
     {
       id: "new-global-skill",
-      label: "Buat Global Skill Baru (SKILL.md)",
+      label: "Create New Global Skill (SKILL.md)",
       hint: "Skills Catalog",
       run: () => {
         switchTab("hub");
@@ -514,7 +436,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "new-chat-session",
-      label: "Mulai Sesi Chat Local Agent Baru",
+      label: "Start New Local Agent Chat Session",
       hint: "Local Agent",
       run: async () => {
         switchTab("agent");
@@ -569,7 +491,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
       const picked = await open({
         directory: true,
         multiple: false,
-        title: "Tambah Mounted Workspace Folder",
+        title: "Add Mounted Workspace Folder",
       });
       if (typeof picked === "string") {
         const next = await invoke<DashboardSnapshot>("add_workspace", {
@@ -673,9 +595,11 @@ function initFramelessWindowControls(): void {
   };
 
   minBtn.addEventListener("click", () => {
+    (minBtn as HTMLButtonElement).blur();
     void win.minimize().catch(() => {});
   });
   maxBtn.addEventListener("click", () => {
+    (maxBtn as HTMLButtonElement).blur();
     void win.toggleMaximize().then(() => syncMaxState()).catch(() => {});
   });
   closeBtn.addEventListener("click", () => {
@@ -692,8 +616,7 @@ function initFramelessWindowControls(): void {
 }
 
 async function init(): Promise<void> {
-  initAccentTheme();
-  initEffectsEngine();
+  initAppearanceEngine();
   initFramelessWindowControls();
 
   try {
@@ -706,14 +629,6 @@ async function init(): Promise<void> {
   }
 
   $("btn-toggle-rail").addEventListener("click", toggleRail);
-
-  $("btn-toggle-accent").addEventListener("click", (e) => {
-    if (e.shiftKey) {
-      e.preventDefault();
-      setAccentTheme(nextAccentTheme(document.documentElement.dataset.accent));
-      syncThemeStudioUI();
-    }
-  });
 
   $("statusbar-jobs-pill").addEventListener("click", () => {
     switchTab("monitor");
@@ -731,12 +646,12 @@ async function init(): Promise<void> {
       renderSnapshot(next);
       setToast(
         next.server_running
-          ? `MCP Server aktif di 127.0.0.1:${next.server_port}`
-          : "MCP Server dimatikan.",
+          ? `MCP Server active on 127.0.0.1:${next.server_port}`
+          : "MCP Server stopped.",
         next.server_running ? "info" : "offline"
       );
     } catch (err) {
-      setToast(`Error server: ${String(err)}`, "warn");
+      setToast(`Server error: ${String(err)}`, "warn");
     }
   });
 
@@ -761,7 +676,7 @@ async function init(): Promise<void> {
         renderSnapshot(next);
         setToast(`Guardrail Mode: ${mode}`, mode === "safe_edit" ? "warn" : "info");
       } catch (err) {
-        setToast(`Gagal mengubah guardrail mode: ${String(err)}`, "warn");
+        setToast(`Failed to update guardrail mode: ${String(err)}`, "warn");
       }
     });
   });
@@ -775,7 +690,7 @@ async function init(): Promise<void> {
         (await invoke<HooksStatusSummary>("get_workspace_hooks_status"));
       openHooksTrustModal(status, renderSnapshot);
     } catch (err) {
-      setToast(`Gagal membaca status hooks: ${String(err)}`, "warn");
+      setToast(`Failed to read hooks status: ${String(err)}`, "warn");
     }
   });
 
@@ -888,7 +803,7 @@ async function init(): Promise<void> {
 
     await listen<string>("tunnel-dropped", (event) => {
       setToast(
-        `Tunnel (${event.payload}) terputus tak terduga. Buka MCP Bridge untuk menyambung ulang.`,
+        `Tunnel (${event.payload}) disconnected unexpectedly. Open MCP Bridge to reconnect.`,
         "warn"
       );
     });
@@ -952,7 +867,7 @@ async function init(): Promise<void> {
       hooksBtn.hidden = false;
       hooksBtn.textContent = event.payload.hash_changed ? "Hooks: Changed" : "Hooks: Untrusted";
       setToast(
-        `Hooks @${event.payload.workspace_alias} belum di-trust. Klik tombol Hooks untuk inspeksi.`,
+        `Hooks @${event.payload.workspace_alias} are not trusted yet. Click the Hooks button to inspect.`,
         "warn"
       );
     });
@@ -974,7 +889,7 @@ async function init(): Promise<void> {
           const edition = res.portable_mode ? "Portable" : "Installer";
           if (res.asset_name && res.asset_download_url && res.checksums_download_url) {
             setToast(
-              `AirLock v${res.latest_version} tersedia (${edition}). Klik tombol di bawah untuk unduh & verifikasi SHA-256.`,
+              `AirLock v${res.latest_version} available (${edition}). Click the button below to download & verify SHA-256.`,
               "info",
               {
                 actionLabel: "Download & Verify Update",
@@ -999,14 +914,14 @@ async function init(): Promise<void> {
                     });
                     setToast(`SHA-256 terverifikasi (${dl.sha256_hex.slice(0, 12)}...). ${msg}`, "info");
                   } catch (err) {
-                    setToast(`Gagal update terverifikasi: ${String(err)}`, "warn");
+                    setToast(`Verified update failed: ${String(err)}`, "warn");
                   }
                 },
               }
             );
           } else {
             setToast(
-              `AirLock v${res.latest_version} tersedia (${edition}). Cek GitHub Releases untuk update.`,
+              `AirLock v${res.latest_version} available (${edition}). Check GitHub Releases to update.`,
               "info"
             );
           }
