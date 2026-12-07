@@ -3,11 +3,13 @@ import { escapeHtml } from "../dom";
 import type {
   MemoryProvenance,
   MemoryRecord,
+  MemoryTier,
   VerificationEntry,
   VerificationStatus,
 } from "../types";
 
 export type MemoryAction = "trust" | "promote" | "deprecate" | "delete";
+export type MemoryTierFilter = "all" | MemoryTier;
 
 export interface MemoryBadge {
   label: "Verified" | "Candidate" | "Stale" | "Superseded";
@@ -23,6 +25,7 @@ export interface MemoryLedgerState {
   workspaceId: string | null;
   entries: VerificationEntry[];
   memories: MemoryRecord[];
+  activeTier: MemoryTierFilter;
 }
 
 export interface MemoryLedgerControllerOptions {
@@ -41,11 +44,23 @@ export interface MemoryLedgerControllerOptions {
 export interface MemoryLedgerController {
   refresh: (workspaceId?: string | null) => Promise<void>;
   setState: (entries: VerificationEntry[], memories: MemoryRecord[]) => void;
+  setTierFilter: (tier: MemoryTierFilter) => void;
   getState: () => MemoryLedgerState;
   destroy: () => void;
 }
 
 const MAX_STRENGTH_SCALE = 5;
+
+const MEMORY_TIER_FILTERS: ReadonlyArray<{ value: MemoryTierFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "recipe", label: "Recipe" },
+  { value: "playbook", label: "Playbook" },
+  { value: "profile", label: "Profile" },
+];
+
+function isMemoryTierFilter(value: string | null): value is MemoryTierFilter {
+  return value === "all" || value === "recipe" || value === "playbook" || value === "profile";
+}
 
 function normalizeVerificationStatus(status: string): VerificationStatus {
   switch (status.toLowerCase()) {
@@ -165,16 +180,49 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
   ].join("");
 }
 
-export function renderMemoryPanel(memories: MemoryRecord[]): string {
-  if (memories.length === 0) {
+export function renderMemoryPanel(
+  memories: MemoryRecord[],
+  activeTier: MemoryTierFilter = "all"
+): string {
+  const counts: Record<MemoryTierFilter, number> = {
+    all: memories.length,
+    recipe: 0,
+    playbook: 0,
+    profile: 0,
+  };
+  for (const memory of memories) {
+    if (memory.tier === "recipe" || memory.tier === "playbook" || memory.tier === "profile") {
+      counts[memory.tier] += 1;
+    }
+  }
+
+  const filterBarHtml = [
+    `<div class="btn-row memory-tier-filters" role="tablist" aria-label="Memory tier filter">`,
+    ...MEMORY_TIER_FILTERS.map((tab) => {
+      const isSelected = activeTier === tab.value;
+      const btnClass = isSelected ? "btn btn-secondary btn-xs active" : "btn btn-ghost btn-xs";
+      return `<button type="button" role="tab" class="${btnClass}" aria-selected="${isSelected ? "true" : "false"}" data-memory-tier-filter="${tab.value}">${tab.label} (${counts[tab.value]})</button>`;
+    }),
+    `</div>`,
+  ].join("");
+
+  const visibleMemories =
+    activeTier === "all" ? memories : memories.filter((memory) => memory.tier === activeTier);
+
+  if (visibleMemories.length === 0) {
+    const emptyMsg =
+      activeTier === "all"
+        ? "No procedural memories recorded for this workspace yet."
+        : `No ${activeTier} memories recorded for this workspace yet.`;
     return [
       `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
-      `<div class="memory-empty">No procedural memories recorded for this workspace yet.</div>`,
+      filterBarHtml,
+      `<div class="memory-empty">${emptyMsg}</div>`,
       `</section>`,
     ].join("");
   }
 
-  const cardsHtml = memories
+  const cardsHtml = visibleMemories
     .map((memory) => {
       const badge = resolveMemoryBadge(memory);
       const safeId = escapeHtml(memory.id);
@@ -198,8 +246,18 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
               .join("")}</div>`
           : "";
 
+      const outcomeHtml =
+        memory.tier !== "profile" || memory.outcome.trim().length > 0
+          ? `<div class="memory-outcome">Outcome: ${safeOutcome}</div>`
+          : "";
+
+      const promoteBtnHtml =
+        memory.tier !== "profile"
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-action="promote" data-memory-id="${safeId}">Promote to SKILL.md</button>`
+          : "";
+
       return [
-        `<article class="memory-card" data-memory-card="${safeId}">`,
+        `<article class="memory-card" data-memory-card="${safeId}" data-memory-tier="${safeTier}">`,
         `<div class="memory-card-top">`,
         `<div class="memory-card-heading">`,
         `<div class="memory-card-trigger">${safeTrigger}</div>`,
@@ -208,7 +266,7 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
         `<span class="badge badge-${badge.variant}" data-memory-badge="${escapeHtml(badge.label)}">${escapeHtml(badge.label)}</span>`,
         `</div>`,
         `<p class="memory-lesson">${safeLesson}</p>`,
-        `<div class="memory-outcome">Outcome: ${safeOutcome}</div>`,
+        outcomeHtml,
         pathsHtml,
         `<div class="memory-meter-row">`,
         `<span class="memory-meter-label">Strength ${safeStrengthValue}</span>`,
@@ -218,7 +276,7 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
         `</div>`,
         `<div class="btn-row memory-actions">`,
         `<button type="button" class="btn btn-secondary btn-xs" data-action="trust" data-memory-id="${safeId}">Trust</button>`,
-        `<button type="button" class="btn btn-secondary btn-xs" data-action="promote" data-memory-id="${safeId}">Promote to SKILL.md</button>`,
+        promoteBtnHtml,
         `<button type="button" class="btn btn-ghost btn-xs" data-action="deprecate" data-memory-id="${safeId}">Deprecate</button>`,
         `<button type="button" class="btn btn-danger btn-xs" data-action="delete" data-memory-id="${safeId}">Delete</button>`,
         `</div>`,
@@ -229,6 +287,7 @@ export function renderMemoryPanel(memories: MemoryRecord[]): string {
 
   return [
     `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
+    filterBarHtml,
     cardsHtml,
     `</section>`,
   ].join("");
@@ -249,6 +308,7 @@ export function mountMemoryLedgerController(
     workspaceId: options.workspaceId ?? null,
     entries: [],
     memories: [],
+    activeTier: "all",
   };
 
   const render = (): void => {
@@ -256,7 +316,7 @@ export function mountMemoryLedgerController(
       options.ledgerContainer.innerHTML = renderVerificationLedgerStrip(state.entries);
     }
     if (options.memoryContainer) {
-      options.memoryContainer.innerHTML = renderMemoryPanel(state.memories);
+      options.memoryContainer.innerHTML = renderMemoryPanel(state.memories, state.activeTier);
     }
     const summaryMeta = document.getElementById("ledger-drawer-summary-meta");
     if (summaryMeta) {
@@ -326,6 +386,15 @@ export function mountMemoryLedgerController(
   const handleClick = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const filterButton = target.closest<HTMLButtonElement>("button[data-memory-tier-filter]");
+    if (filterButton) {
+      const nextTier = filterButton.getAttribute("data-memory-tier-filter");
+      if (isMemoryTierFilter(nextTier) && nextTier !== state.activeTier) {
+        state.activeTier = nextTier;
+        render();
+      }
+      return;
+    }
     const button = target.closest<HTMLButtonElement>("button[data-action][data-memory-id]");
     if (!button) return;
     const action = button.getAttribute("data-action");
@@ -343,10 +412,15 @@ export function mountMemoryLedgerController(
       state.memories = memories;
       render();
     },
+    setTierFilter: (tier: MemoryTierFilter) => {
+      state.activeTier = tier;
+      render();
+    },
     getState: () => ({
       workspaceId: state.workspaceId,
       entries: [...state.entries],
       memories: [...state.memories],
+      activeTier: state.activeTier,
     }),
     destroy: () => {
       options.memoryContainer?.removeEventListener("click", handleClick);

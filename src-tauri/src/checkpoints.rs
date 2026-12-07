@@ -629,6 +629,181 @@ pub(crate) async fn format_checkpoint_with_drift(
     Ok(Some(out.join("\n")))
 }
 
+fn maybe_draft_skill_from_verified_checkpoint(
+    ws_id: &str,
+    passed_checks: &[String],
+) -> Option<String> {
+    let store = crate::memory_store::MemoryStore::open_default().ok()?;
+    let mut candidates: Vec<crate::memory_store::MemoryRecord> = store
+        .list_memories(Some(ws_id), false)
+        .ok()?
+        .into_iter()
+        .filter(|m| {
+            m.provenance == "verified_run"
+                && m.reuse_count >= 2
+                && !m.trust_level.trim().eq_ignore_ascii_case("quarantined")
+                && m.tier != "profile"
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    candidates.sort_by(|a, b| {
+        b.reuse_count.cmp(&a.reuse_count).then_with(|| {
+            b.strength
+                .partial_cmp(&a.strength)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+
+    let blocked_slugs: HashSet<String> = store
+        .list_skill_drafts(Some(ws_id), None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| {
+            d.status.eq_ignore_ascii_case("approved") || d.status.eq_ignore_ascii_case("rejected")
+        })
+        .map(|d| d.slug.to_ascii_lowercase())
+        .collect();
+
+    for mem in candidates {
+        let base_raw = if mem.trigger_pattern.trim().is_empty() {
+            mem.id.as_str()
+        } else {
+            mem.trigger_pattern.as_str()
+        };
+        let mut slug = crate::skills::sanitize_skill_name(&format!("draft-{base_raw}"));
+        if slug.len() > 48 {
+            slug.truncate(48);
+            while slug.ends_with('-') {
+                slug.pop();
+            }
+        }
+        if slug.is_empty()
+            || slug.eq_ignore_ascii_case(crate::skills::BUILTIN_WORKFLOW_SKILL_NAME)
+            || slug.eq_ignore_ascii_case(crate::skills::BUILTIN_TASK_WORKFLOW_SKILL_NAME)
+            || blocked_slugs.contains(&slug.to_ascii_lowercase())
+        {
+            continue;
+        }
+
+        let (redacted_trigger, _) = crate::plugin_scanner::redact_secrets(&mem.trigger_pattern);
+        let (redacted_steps, _) = crate::plugin_scanner::redact_secrets(&mem.steps);
+        let (redacted_outcome, _) = crate::plugin_scanner::redact_secrets(&mem.outcome);
+        let (redacted_lesson, _) = crate::plugin_scanner::redact_secrets(&mem.lesson);
+        let redacted_paths: Vec<String> = mem
+            .covered_paths
+            .iter()
+            .map(|p| crate::plugin_scanner::redact_secrets(p).0)
+            .collect();
+
+        let desc_src = if !redacted_lesson.trim().is_empty() {
+            redacted_lesson.as_str()
+        } else if !redacted_trigger.trim().is_empty() {
+            redacted_trigger.as_str()
+        } else {
+            "Auto-drafted verified procedural skill"
+        };
+        let description: String = desc_src
+            .replace('\r', " ")
+            .replace('\n', " ")
+            .replace('"', "'")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect();
+        let title: String = redacted_trigger
+            .replace('\r', " ")
+            .replace('\n', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+        let title = if title.is_empty() { slug.clone() } else { title };
+
+        let mut md = String::new();
+        md.push_str("---\n");
+        md.push_str(&format!("name: {slug}\n"));
+        md.push_str(&format!("description: \"{description}\"\n"));
+        md.push_str("---\n\n");
+        md.push_str(&format!("# {slug}\n\n"));
+        md.push_str(&format!(
+            "> Auto-drafted from verified memory `{}` (reuse_count: {}).\n\n",
+            mem.id, mem.reuse_count
+        ));
+        md.push_str("## Trigger\n\n");
+        md.push_str(redacted_trigger.trim());
+        md.push_str("\n\n## Steps\n\n");
+        md.push_str(redacted_steps.trim());
+        md.push_str("\n\n## Expected Outcome\n\n");
+        md.push_str(redacted_outcome.trim());
+        md.push_str("\n\n## Lesson\n\n");
+        md.push_str(redacted_lesson.trim());
+        md.push('\n');
+        if !redacted_paths.is_empty() {
+            md.push_str("\n## Covered Paths\n\n");
+            for p in &redacted_paths {
+                md.push_str(&format!("- `{p}`\n"));
+            }
+        }
+
+        if crate::skills::parse_skill_markdown(&md, Some(&slug)).is_err() {
+            continue;
+        }
+
+        let draft_dir = crate::state::AppState::skill_drafts_dir()
+            .join(ws_id)
+            .join(&slug);
+        if fs::create_dir_all(&draft_dir).is_err() {
+            return None;
+        }
+        let draft_file = draft_dir.join("SKILL.md");
+        if fs::write(&draft_file, &md).is_err() {
+            return None;
+        }
+
+        let draft_id = format!("draft-{ws_id}-{slug}");
+        let report = crate::plugin_scanner::scan_directory(&draft_id, &draft_dir).ok()?;
+        let scan_severity = match report.max_severity {
+            crate::plugin_scanner::ScanSeverity::Info => "info",
+            crate::plugin_scanner::ScanSeverity::Low => "low",
+            crate::plugin_scanner::ScanSeverity::Medium => "medium",
+            crate::plugin_scanner::ScanSeverity::High => "high",
+            crate::plugin_scanner::ScanSeverity::Critical => "critical",
+        };
+        let status = match crate::plugin_scanner::evaluate_install_policy(&report, false) {
+            crate::plugin_scanner::InstallPolicyDecision::Blocked { .. } => "quarantined",
+            _ => "draft",
+        };
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let record = crate::memory_store::SkillDraftRecord {
+            id: draft_id,
+            workspace_id: ws_id.to_string(),
+            slug: slug.clone(),
+            title,
+            source_memory_ids: vec![mem.id.clone()],
+            verification_ids: passed_checks.to_vec(),
+            content_hash: report.content_hash.clone(),
+            scan_severity: scan_severity.to_string(),
+            scan_report_json: serde_json::to_string(&report).ok(),
+            status: status.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        if store.upsert_skill_draft(record).is_ok() {
+            return Some(slug);
+        }
+    }
+
+    None
+}
+
 pub(crate) async fn exec_session_checkpoint(
     state: &AppState,
     source: &str,
@@ -863,6 +1038,31 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
 
             let path = checkpoint_file_path(state, &ws.id);
             save_checkpoint_atomic(&path, &mut cp)?;
+
+            // BP-23 Pillar 1: Best-effort auto-draft candidate SKILL.md on clean verified checkpoint.
+            let is_verified_status = cp
+                .status
+                .as_deref()
+                .map(|s| {
+                    s.eq_ignore_ascii_case("ready_to_verify")
+                        || s.eq_ignore_ascii_case("completed")
+                })
+                .unwrap_or(false);
+            if is_verified_status {
+                if let Some(ev) = cp.evidence_summary.as_ref() {
+                    if ev.failed_checks.is_empty()
+                        && ev.stale_checks.is_empty()
+                        && !ev.passed_checks.is_empty()
+                    {
+                        let draft_ws_id = ws.id.clone();
+                        let passed_checks = ev.passed_checks.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            maybe_draft_skill_from_verified_checkpoint(&draft_ws_id, &passed_checks)
+                        })
+                        .await;
+                    }
+                }
+            }
 
             state
                 .record_audit(

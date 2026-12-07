@@ -460,6 +460,28 @@ async fn build_agent_system_prompt(
             system_prompt.push_str("\n\n");
             system_prompt.push_str(&rules);
         }
+        let db_path = state
+            .data_dir
+            .as_ref()
+            .map(|d| d.join("memory.db"))
+            .unwrap_or_else(crate::memory_store::MemoryStore::default_db_path);
+        if db_path.is_file() {
+            let ws_id = run_ctx.workspace_id.clone();
+            if let Ok(Ok(Some(profile))) = tokio::task::spawn_blocking(move || {
+                crate::memory_store::MemoryStore::open(&db_path)
+                    .and_then(|store| {
+                        store.render_compact_profile(
+                            &ws_id,
+                            crate::memory_store::HARD_PROFILE_MAX_CHARS,
+                        )
+                    })
+            })
+            .await
+            {
+                system_prompt.push_str("\n\n=== OWNER & PROJECT PROFILE ===\n");
+                system_prompt.push_str(&profile);
+            }
+        }
     }
 
     let discovered_skills = state.refresh_skills().await;

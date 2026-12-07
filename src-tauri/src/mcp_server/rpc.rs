@@ -1,4 +1,4 @@
-use super::auth::{AuthPrincipal, McpToolProfile, WebMcpExecutionMode};
+use super::auth::{AuthPrincipal, McpToolProfile, McpToolSurface, WebMcpExecutionMode};
 use crate::state::AppState;
 use crate::tools::mcp_tools_list_for_profile;
 use crate::workspace::{build_workspace_summaries, clean_path_string, default_alias_for_path};
@@ -11,12 +11,21 @@ pub(crate) struct RpcRequestContext<'a> {
     pub pinned_ws: Option<&'a str>,
     pub tool_profile: McpToolProfile,
     pub execution_mode: WebMcpExecutionMode,
+    pub tool_surface: McpToolSurface,
     pub source: &'a str,
     pub session_id: Option<&'a str>,
     pub principal: Option<&'a AuthPrincipal>,
 }
 
-fn is_mutating_tool_call(tool_name: &str, args: Option<&Value>) -> bool {
+async fn is_mutating_tool_call(
+    state: &AppState,
+    cfgs: &[crate::config::DownstreamMcpConfig],
+    tool_name: &str,
+    args: Option<&Value>,
+) -> bool {
+    if tool_name.contains("__") {
+        return !state.mcp_hub.is_tool_read_only(cfgs, tool_name).await;
+    }
     match tool_name {
         "write_file_jailed"
         | "multi_surgical_edit"
@@ -39,6 +48,73 @@ fn is_mutating_tool_call(tool_name: &str, args: Option<&Value>) -> bool {
             .unwrap_or(false),
         _ => false,
     }
+}
+
+fn is_builtin_tool_allowed_in_audit_surface_list(name: &str) -> bool {
+    matches!(
+        name,
+        "git_ops" | "session_checkpoint" | "delegate_local_agent" | "memory_ops"
+    ) || crate::tools::is_tool_read_only(name, &Value::Null)
+}
+
+async fn build_effective_tools_list(
+    state: &AppState,
+    ctx: &RpcRequestContext<'_>,
+) -> (Vec<Value>, usize) {
+    let expose_skills = state.config.read().await.webmcp_expose_skills;
+    let is_webmcp = ctx.source == "WebMCP";
+    let enable_delegation =
+        is_webmcp && crate::local_agent::has_delegation_provider_ready(state).await;
+    let mut merged_tools = mcp_tools_list_for_profile(
+        ctx.tool_profile,
+        enable_delegation,
+        expose_skills,
+        is_webmcp,
+    )
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
+
+    if ctx.tool_surface == McpToolSurface::Audit {
+        merged_tools.retain(|tool| {
+            let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            is_builtin_tool_allowed_in_audit_surface_list(name)
+        });
+    }
+
+    let cfgs = state.resolved_downstream_mcps().await;
+    let downstream_count = cfgs.iter().filter(|c| c.enabled).count();
+
+    match ctx.tool_surface {
+        McpToolSurface::Implement => {
+            let agg = state.mcp_hub.list_aggregated_tools(&cfgs).await;
+            merged_tools.extend(agg);
+        }
+        McpToolSurface::Audit => {
+            let agg = state.mcp_hub.list_aggregated_tools(&cfgs).await;
+            for tool in agg {
+                let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if state.mcp_hub.is_tool_read_only(&cfgs, name).await {
+                    merged_tools.push(tool);
+                }
+            }
+        }
+        McpToolSurface::Core => {}
+    }
+
+    if let Some(AuthPrincipal::OAuthClient { policy, .. }) = ctx.principal {
+        let mut filtered = Vec::with_capacity(merged_tools.len());
+        for tool in merged_tools {
+            let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let is_mut = is_mutating_tool_call(state, &cfgs, name, None).await;
+            if policy.is_tool_allowed(name, is_mut).is_ok() {
+                filtered.push(tool);
+            }
+        }
+        merged_tools = filtered;
+    }
+
+    (merged_tools, downstream_count)
 }
 
 async fn build_mcp_initialize_instructions(
@@ -222,6 +298,7 @@ pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Opt
             pinned_ws: None,
             tool_profile: McpToolProfile::Full,
             execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Implement,
             source: "Stdio",
             session_id: None,
             principal: None,
@@ -243,6 +320,7 @@ pub(crate) async fn handle_single_rpc_with_context(
             pinned_ws,
             tool_profile: McpToolProfile::Full,
             execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Implement,
             source: "WebMCP",
             session_id: None,
             principal: None,
@@ -321,19 +399,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             "result": {}
         }),
         "server/discover" => {
-            let expose_skills = state.config.read().await.webmcp_expose_skills;
-            let is_webmcp = ctx.source == "WebMCP";
-            let enable_delegation = is_webmcp
-                && crate::local_agent::has_delegation_provider_ready(state).await;
-            let mut merged_tools = mcp_tools_list_for_profile(
-                ctx.tool_profile,
-                enable_delegation,
-                expose_skills,
-                is_webmcp,
-            )
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+            let (merged_tools, downstream_count) = build_effective_tools_list(state, &ctx).await;
             let workspaces_count = if pinned_ws.is_some() {
                 1
             } else {
@@ -347,10 +413,6 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     .count()
                     .max(1)
             };
-            let cfgs = state.resolved_downstream_mcps().await;
-            let agg = state.mcp_hub.list_aggregated_tools(&cfgs).await;
-            let downstream_count = cfgs.iter().filter(|c| c.enabled).count();
-            merged_tools.extend(agg);
             let guardrail_mode = state.guardrail_mode.read().await.clone();
             let skills_list = build_skills_rpc_list(state, pinned_ws).await;
             json!({
@@ -395,30 +457,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             })
         }
         "tools/list" => {
-            let expose_skills = state.config.read().await.webmcp_expose_skills;
-            let is_webmcp = ctx.source == "WebMCP";
-            let enable_delegation = is_webmcp
-                && crate::local_agent::has_delegation_provider_ready(state).await;
-            let mut merged_tools = mcp_tools_list_for_profile(
-                ctx.tool_profile,
-                enable_delegation,
-                expose_skills,
-                is_webmcp,
-            )
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-            let cfgs = state.resolved_downstream_mcps().await;
-            let agg = state.mcp_hub.list_aggregated_tools(&cfgs).await;
-            merged_tools.extend(agg);
-            if let Some(AuthPrincipal::OAuthClient { policy, .. }) = ctx.principal {
-                merged_tools.retain(|tool| {
-                    let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    policy
-                        .is_tool_allowed(name, is_mutating_tool_call(name, None))
-                        .is_ok()
-                });
-            }
+            let (merged_tools, _) = build_effective_tools_list(state, &ctx).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -622,9 +661,9 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             if let Some(AuthPrincipal::OAuthClient { policy, .. }) = ctx.principal {
-                if let Err(reason) =
-                    policy.is_tool_allowed(tool_name, is_mutating_tool_call(tool_name, Some(&args)))
-                {
+                let cfgs = state.resolved_downstream_mcps().await;
+                let is_mut = is_mutating_tool_call(state, &cfgs, tool_name, Some(&args)).await;
+                if let Err(reason) = policy.is_tool_allowed(tool_name, is_mut) {
                     let denied = crate::tools::ToolOutput::error(reason);
                     return Some(json!({
                         "jsonrpc": "2.0",
@@ -650,6 +689,45 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         let denied = crate::tools::ToolOutput::error(format!(
                             "OAuth client policy membatasi akses workspace; workspace '@{}' tidak diizinkan.",
                             effective_alias.trim_start_matches('@')
+                        ));
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "content": denied.to_mcp_content_json(),
+                                "isError": true
+                            }
+                        }));
+                    }
+                }
+            }
+            match ctx.tool_surface {
+                McpToolSurface::Implement => {}
+                McpToolSurface::Core => {
+                    if tool_name.contains("__") {
+                        let denied = crate::tools::ToolOutput::error(format!(
+                            "Tool surface 'core' menonaktifkan downstream aggregator tools ('{tool_name}'). Gunakan surface 'implement' atau 'audit'."
+                        ));
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "content": denied.to_mcp_content_json(),
+                                "isError": true
+                            }
+                        }));
+                    }
+                }
+                McpToolSurface::Audit => {
+                    let is_ro = if tool_name.contains("__") {
+                        let cfgs = state.resolved_downstream_mcps().await;
+                        state.mcp_hub.is_tool_read_only(&cfgs, tool_name).await
+                    } else {
+                        crate::tools::is_tool_read_only(tool_name, &args)
+                    };
+                    if !is_ro {
+                        let denied = crate::tools::ToolOutput::error(format!(
+                            "Tool surface 'audit' hanya mengizinkan operasi read-only; '{tool_name}' diblokir."
                         ));
                         return Some(json!({
                             "jsonrpc": "2.0",
@@ -1003,6 +1081,7 @@ mod init_instructions_tests {
             pinned_ws: None,
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Implement,
             source: "WebMCP",
             session_id: None,
             principal: Some(&principal),
@@ -1076,6 +1155,7 @@ mod init_instructions_tests {
             pinned_ws: None,
             tool_profile: McpToolProfile::Compact,
             execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Implement,
             source: "WebMCP",
             session_id: Some("sess-sub-1"),
             principal: None,
@@ -1120,6 +1200,165 @@ mod init_instructions_tests {
                 .is_session_subscribed("sess-sub-1", "airlock://handoff")
                 .await
         );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_tool_surface_filtering_and_discover_policy() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_rpc_surface_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+
+        let state = Arc::new(AppState::new(base_dir.clone()));
+
+        // 1. Audit surface in tools/list and server/discover
+        let audit_ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Audit,
+            source: "WebMCP",
+            session_id: None,
+            principal: None,
+        };
+        let audit_list = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+            audit_ctx,
+        )
+        .await
+        .unwrap();
+        let audit_names: Vec<String> = audit_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert!(audit_names.contains(&"batch_inspect".to_string()));
+        assert!(audit_names.contains(&"git_ops".to_string()));
+        assert!(audit_names.contains(&"session_checkpoint".to_string()));
+        assert!(!audit_names.contains(&"write_file_jailed".to_string()));
+        assert!(!audit_names.contains(&"multi_surgical_edit".to_string()));
+        assert!(!audit_names.contains(&"file_ops".to_string()));
+        assert!(!audit_names.contains(&"run_command".to_string()));
+
+        let audit_discover = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}),
+            audit_ctx,
+        )
+        .await
+        .unwrap();
+        let discover_names: Vec<String> = audit_discover["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert_eq!(audit_names, discover_names);
+
+        // 2. Runtime gate in tools/call for Audit surface
+        let write_denied = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "write_file_jailed", "arguments": { "path": "a.txt", "content": "x" } }
+            }),
+            audit_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(write_denied["result"]["isError"], Value::Bool(true));
+
+        let git_commit_denied = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "git_ops", "arguments": { "op": "commit", "message": "x" } }
+            }),
+            audit_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(git_commit_denied["result"]["isError"], Value::Bool(true));
+
+        let delegate_exec_denied = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "delegate_local_agent", "arguments": { "mode": "execute", "goal": "x" } }
+            }),
+            audit_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(delegate_exec_denied["result"]["isError"], Value::Bool(true));
+
+        // 3. Core surface blocks downstream namespace__tool in tools/call
+        let core_ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Core,
+            source: "WebMCP",
+            session_id: None,
+            principal: None,
+        };
+        let downstream_denied = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "github__list_issues", "arguments": {} }
+            }),
+            core_ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(downstream_denied["result"]["isError"], Value::Bool(true));
+
+        // 4. server/discover enforces ClientScopePolicy
+        let policy = crate::state::ClientScopePolicy {
+            allowed_workspaces: vec![],
+            force_read_only: true,
+            tool_allowlist: vec!["batch_inspect".to_string(), "write_file_jailed".to_string()],
+            tool_denylist: vec![],
+        };
+        let principal = AuthPrincipal::OAuthClient {
+            client_id: "cid_discover".to_string(),
+            policy,
+        };
+        let scoped_ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Chat,
+            tool_surface: McpToolSurface::Implement,
+            source: "WebMCP",
+            session_id: None,
+            principal: Some(&principal),
+        };
+        let scoped_discover = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 7, "method": "server/discover", "params": {}}),
+            scoped_ctx,
+        )
+        .await
+        .unwrap();
+        let scoped_names: Vec<String> = scoped_discover["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert_eq!(scoped_names, vec!["batch_inspect".to_string()]);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

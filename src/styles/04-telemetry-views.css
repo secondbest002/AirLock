@@ -1141,6 +1141,12 @@
   gap: 8px;
 }
 
+.memory-tier-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .memory-empty {
   padding: 8px 10px;
   font-size: 12px;

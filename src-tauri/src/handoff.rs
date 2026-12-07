@@ -670,6 +670,30 @@ fn build_touched_files_status(
     (list, last_group)
 }
 
+fn pending_skill_draft_cue(ws_id: &str) -> Option<String> {
+    let store = crate::memory_store::MemoryStore::open_default().ok()?;
+    let drafts = store.list_skill_drafts(Some(ws_id), Some("draft")).ok()?;
+    if drafts.is_empty() {
+        return None;
+    }
+    let preview: Vec<String> = drafts
+        .iter()
+        .take(3)
+        .map(|d| format!("`{}`", d.slug))
+        .collect();
+    let extra = if drafts.len() > 3 {
+        format!(" (+{} more)", drafts.len() - 3)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "> **Pending Skill Drafts ({}):** {}{} — review and approve in Obsidian Studio -> Memory Ledger.",
+        drafts.len(),
+        preview.join(", "),
+        extra
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_handoff_md(
     ws: &ResolvedWorkspace,
@@ -911,6 +935,11 @@ fn render_handoff_md(
             }
             sections.push(ev_sec.trim_end().to_string());
         }
+    }
+
+    // BP-23 Pillar 1: Single-line cue when pending skill drafts exist for this workspace.
+    if let Some(draft_cue) = pending_skill_draft_cue(&ws.id) {
+        sections.push(draft_cue);
     }
 
     // Live Git Working Tree

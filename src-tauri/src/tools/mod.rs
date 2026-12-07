@@ -1181,7 +1181,7 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "Parameter 'op' wajib diisi untuk memory_ops (search | record | reinforce | deprecate | reflect | ledger_status | query_traces)."
+            "Parameter 'op' wajib diisi untuk memory_ops (search | record | reinforce | deprecate | reflect | ledger_status | query_traces | profile_get | profile_set)."
                 .to_string()
         })?;
 
@@ -1452,8 +1452,124 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
                 serde_json::to_string_pretty(&payload)
                     .map_err(|e| format!("Gagal serialisasi hasil memory_ops query_traces: {e}"))
             }
+            "profile_get" => {
+                let max_chars = args_cloned
+                    .get("max_chars")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.clamp(64, 1200) as usize)
+                    .unwrap_or(350);
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let compact = store.render_compact_profile(&ws_id, max_chars)?;
+                let entries: Vec<crate::memory_store::MemoryRecord> = store
+                    .list_memories(Some(&ws_id), false)?
+                    .into_iter()
+                    .filter(|m| m.tier == "profile" && m.trust_level != "quarantined")
+                    .collect();
+                let payload = serde_json::json!({
+                    "op": "profile_get",
+                    "workspace": ws_alias,
+                    "compact": compact,
+                    "count": entries.len(),
+                    "entries": entries,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops profile_get: {e}"))
+            }
+            "profile_set" => {
+                let key = args_cloned
+                    .get("key")
+                    .or_else(|| args_cloned.get("trigger_pattern"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Parameter 'key' (atau 'trigger_pattern') wajib diisi untuk memory_ops op='profile_set'."
+                            .to_string()
+                    })?
+                    .to_string();
+                let value_raw = args_cloned
+                    .get("value")
+                    .or_else(|| args_cloned.get("lesson"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Parameter 'value' (atau 'lesson') wajib diisi untuk memory_ops op='profile_set'."
+                            .to_string()
+                    })?;
+                let value: String = value_raw
+                    .replace('\r', " ")
+                    .replace('\n', " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(80)
+                    .collect();
+                let scope = args_cloned
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "project".to_string());
+                let target_ws_id = match scope.as_str() {
+                    "global" => None,
+                    "project" | "workspace" => Some(ws_id.clone()),
+                    other => {
+                        return Err(format!(
+                            "Parameter 'scope' tidak valid: '{other}'. Gunakan: global | project"
+                        ));
+                    }
+                };
+                let provenance = args_cloned
+                    .get("provenance")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "agent_inferred".to_string());
+                let trust_level = match provenance.as_str() {
+                    "user_rule" => "trusted".to_string(),
+                    "agent_inferred" => "candidate".to_string(),
+                    other => {
+                        return Err(format!(
+                            "Parameter 'provenance' tidak valid untuk profile_set: '{other}'. Gunakan: user_rule | agent_inferred"
+                        ));
+                    }
+                };
+
+                let store = crate::memory_store::MemoryStore::open_default()?;
+                let saved = store.upsert_memory(crate::memory_store::MemoryRecord {
+                    id: String::new(),
+                    workspace_id: target_ws_id,
+                    tier: "profile".to_string(),
+                    trigger_pattern: key,
+                    steps: String::new(),
+                    outcome: String::new(),
+                    lesson: value,
+                    covered_paths: Vec::new(),
+                    code_hash: None,
+                    strength: 1.0,
+                    reuse_count: 0,
+                    provenance,
+                    trust_level,
+                    valid_from: String::new(),
+                    valid_until: None,
+                    supersedes_id: None,
+                    last_used_at: String::new(),
+                    created_at: String::new(),
+                })?;
+                let payload = serde_json::json!({
+                    "op": "profile_set",
+                    "workspace": ws_alias,
+                    "scope": scope,
+                    "memory": saved,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops profile_set: {e}"))
+            }
             other => Err(format!(
-                "Operasi memory_ops tidak dikenal: '{other}'. Gunakan: search | record | reinforce | deprecate | reflect | ledger_status | query_traces"
+                "Operasi memory_ops tidak dikenal: '{other}'. Gunakan: search | record | reinforce | deprecate | reflect | ledger_status | query_traces | profile_get | profile_set"
             )),
         }
     })

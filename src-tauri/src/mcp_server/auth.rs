@@ -1,4 +1,4 @@
-pub use crate::config::{McpToolProfile, WebMcpExecutionMode};
+pub use crate::config::{McpToolProfile, McpToolSurface, WebMcpExecutionMode};
 use crate::security::{hash_oauth_token, secure_token_eq};
 use crate::state::AppState;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -14,6 +14,7 @@ pub struct TokenQuery {
     pub(crate) workspace: Option<String>,
     pub(crate) profile: Option<String>,
     pub(crate) mode: Option<String>,
+    pub(crate) surface: Option<String>,
 }
 
 pub(super) fn extract_tool_profile(
@@ -50,6 +51,24 @@ pub(super) fn extract_execution_mode(
         return h_mode;
     }
     WebMcpExecutionMode::parse(default_mode).unwrap_or(WebMcpExecutionMode::Chat)
+}
+
+pub(super) fn extract_tool_surface(
+    headers: &HeaderMap,
+    query: &TokenQuery,
+    default_surface: &str,
+) -> McpToolSurface {
+    if let Some(q_surf) = query.surface.as_deref().and_then(McpToolSurface::parse) {
+        return q_surf;
+    }
+    if let Some(h_surf) = headers
+        .get("x-airlock-surface")
+        .and_then(|v| v.to_str().ok())
+        .and_then(McpToolSurface::parse)
+    {
+        return h_surf;
+    }
+    McpToolSurface::parse(default_surface).unwrap_or(McpToolSurface::Implement)
 }
 
 pub(super) fn extract_pinned_workspace(headers: &HeaderMap, query: &TokenQuery) -> Option<String> {
@@ -213,6 +232,10 @@ fn build_safe_resource_query(query: &TokenQuery) -> Option<String> {
         ser.append_pair("mode", m);
         count += 1;
     }
+    if let Some(s) = query.surface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ser.append_pair("surface", s);
+        count += 1;
+    }
     if count > 0 {
         Some(ser.finish())
     } else {
@@ -235,4 +258,65 @@ pub(super) fn unauthorized_response(base: &str, query: Option<&TokenQuery>) -> R
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_tool_surface_priority_and_default() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-airlock-surface", HeaderValue::from_static("core"));
+
+        let q_override = TokenQuery {
+            token: None,
+            workspace: None,
+            profile: None,
+            mode: None,
+            surface: Some("audit".to_string()),
+        };
+        assert_eq!(
+            extract_tool_surface(&headers, &q_override, "implement"),
+            McpToolSurface::Audit
+        );
+
+        let q_empty = TokenQuery {
+            token: None,
+            workspace: None,
+            profile: None,
+            mode: None,
+            surface: None,
+        };
+        assert_eq!(
+            extract_tool_surface(&headers, &q_empty, "implement"),
+            McpToolSurface::Core
+        );
+
+        let empty_headers = HeaderMap::new();
+        assert_eq!(
+            extract_tool_surface(&empty_headers, &q_empty, "audit"),
+            McpToolSurface::Audit
+        );
+        assert_eq!(
+            extract_tool_surface(&empty_headers, &q_empty, "unknown"),
+            McpToolSurface::Implement
+        );
+    }
+
+    #[test]
+    fn test_build_safe_resource_query_includes_surface_and_strips_token() {
+        let q = TokenQuery {
+            token: Some("secret-token".to_string()),
+            workspace: Some("@app".to_string()),
+            profile: Some("compact".to_string()),
+            mode: Some("task".to_string()),
+            surface: Some("audit".to_string()),
+        };
+        let qs = build_safe_resource_query(&q).expect("expected query string");
+        assert!(qs.contains("surface=audit"), "qs={qs}");
+        assert!(qs.contains("profile=compact"), "qs={qs}");
+        assert!(qs.contains("mode=task"), "qs={qs}");
+        assert!(!qs.contains("secret-token"), "qs={qs}");
+    }
 }

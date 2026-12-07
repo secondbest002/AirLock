@@ -1464,6 +1464,13 @@ pub async fn scan_plugin_or_skills(
             }
             return Ok(reports);
         }
+        if t.eq_ignore_ascii_case("skill_drafts") {
+            let ddir = AppState::skill_drafts_dir();
+            if ddir.is_dir() {
+                reports.push(scan_directory("skill_drafts", &ddir)?);
+            }
+            return Ok(reports);
+        }
 
         let matched_plugin = {
             let cfg = state.config.read().await;
@@ -1532,6 +1539,13 @@ pub async fn scan_plugin_or_skills(
             if let Ok(report) = scan_directory("global_skills", &gdir) {
                 reports.push(report);
             }
+        }
+    }
+
+    let drafts_dir = AppState::skill_drafts_dir();
+    if drafts_dir.is_dir() {
+        if let Ok(report) = scan_directory("skill_drafts", &drafts_dir) {
+            reports.push(report);
         }
     }
 

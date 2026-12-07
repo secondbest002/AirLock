@@ -1,7 +1,8 @@
 use super::auth::{
     authenticate_request, check_auth, compute_base_url, extract_execution_mode,
-    extract_pinned_workspace, extract_tool_profile, sanitize_preview, unauthorized_response,
-    AuthPrincipal, McpToolProfile, TokenQuery, WebMcpExecutionMode,
+    extract_pinned_workspace, extract_tool_profile, extract_tool_surface, sanitize_preview,
+    unauthorized_response, AuthPrincipal, McpToolProfile, McpToolSurface, TokenQuery,
+    WebMcpExecutionMode,
 };
 use super::rpc::{handle_single_rpc_with_request_context, RpcRequestContext};
 use super::total_tools_count;
@@ -55,6 +56,7 @@ async fn execute_rpc_batch_hybrid(
     pinned_ws: Option<String>,
     tool_profile: McpToolProfile,
     execution_mode: WebMcpExecutionMode,
+    tool_surface: McpToolSurface,
     source: &'static str,
     session_id: Option<String>,
     principal: Option<AuthPrincipal>,
@@ -74,6 +76,7 @@ async fn execute_rpc_batch_hybrid(
                     pinned_ws: pinned_ws.as_deref(),
                     tool_profile,
                     execution_mode,
+                    tool_surface,
                     source,
                     session_id: session_id.as_deref(),
                     principal: principal.as_ref(),
@@ -93,6 +96,7 @@ async fn execute_rpc_batch_hybrid(
                             pinned_ws: pin_owned.as_deref(),
                             tool_profile,
                             execution_mode,
+                            tool_surface,
                             source,
                             session_id: sid_owned.as_deref(),
                             principal: principal_owned.as_ref(),
@@ -114,6 +118,7 @@ async fn execute_rpc_batch_hybrid(
                 pinned_ws: pinned_ws.as_deref(),
                 tool_profile,
                 execution_mode,
+                tool_surface,
                 source,
                 session_id: session_id.as_deref(),
                 principal: principal.as_ref(),
@@ -369,16 +374,18 @@ async fn process_mcp_post(
     };
 
     let pinned_ws = extract_pinned_workspace(&headers, &query);
-    let (default_profile, default_mode, sse_keepalive_enabled) = {
+    let (default_profile, default_mode, default_surface, sse_keepalive_enabled) = {
         let cfg = state.config.read().await;
         (
             cfg.webmcp_default_profile.clone(),
             cfg.webmcp_execution_mode.clone(),
+            cfg.webmcp_tool_surface.clone(),
             cfg.webmcp_sse_keepalive,
         )
     };
     let tool_profile = extract_tool_profile(&headers, &query, &default_profile);
     let execution_mode = extract_execution_mode(&headers, &query, &default_mode);
+    let tool_surface = extract_tool_surface(&headers, &query, &default_surface);
     let effective_sse_keepalive = sse_keepalive_enabled || execution_mode.is_autonomous_like();
 
     let mcp_method_hdr = headers
@@ -399,6 +406,9 @@ async fn process_mcp_post(
     }
     if execution_mode != WebMcpExecutionMode::Chat {
         note_parts.push(format!("mode: {}", execution_mode.as_str()));
+    }
+    if tool_surface != McpToolSurface::Implement {
+        note_parts.push(format!("surface: {}", tool_surface.as_str()));
     }
     if let Some(ref m) = mcp_method_hdr {
         note_parts.push(format!("Mcp-Method: {m}"));
@@ -439,6 +449,7 @@ async fn process_mcp_post(
                 pin_bg,
                 tool_profile,
                 execution_mode,
+                tool_surface,
                 "WebMCP",
                 sid_bg,
                 principal_bg,
@@ -523,6 +534,7 @@ async fn process_mcp_post(
             pinned_ws.clone(),
             tool_profile,
             execution_mode,
+            tool_surface,
             "WebMCP",
             session_id.clone(),
             Some(principal),

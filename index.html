@@ -834,6 +834,14 @@
                       </select>
                     </div>
                     <div class="kv-item">
+                      <label for="webmcp-surface-select" class="kv-label">WebMCP Tool Surface</label>
+                      <select id="webmcp-surface-select" class="mono-select">
+                        <option value="implement" selected>Implement — All</option>
+                        <option value="audit">Audit — Read-Only</option>
+                        <option value="core">Core — No Downstream</option>
+                      </select>
+                    </div>
+                    <div class="kv-item">
                       <label for="webmcp-promote-input" class="kv-label">Auto-Promote Sync Window (10-24s)</label>
                       <input id="webmcp-promote-input" type="number" min="10" max="24" value="18" class="mono-input" />
                     </div>

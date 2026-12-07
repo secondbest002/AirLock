@@ -69,6 +69,12 @@ pub fn resources_list() -> Value {
             "mimeType": "text/plain"
         },
         {
+            "uri": "airlock://profile",
+            "name": "Owner & Project Profile",
+            "description": "Compact owner and active workspace preference profile (<= 350 chars).",
+            "mimeType": "text/plain"
+        },
+        {
             "uri": "airlock://verification/ledger",
             "name": "Verification Ledger Status",
             "description": "JSON verification ledger status and entries for the active workspace.",
@@ -378,7 +384,7 @@ pub async fn read_resource_with_context(
                 let mut count = 0usize;
                 for mem in memories
                     .into_iter()
-                    .filter(|m| m.trust_level != "quarantined")
+                    .filter(|m| m.trust_level != "quarantined" && m.tier != "profile")
                     .take(crate::memory_store::DEFAULT_RECALL_MAX_ITEMS)
                 {
                     let tag = if mem.provenance == "verified_run" || mem.trust_level == "trusted" {
@@ -427,6 +433,40 @@ pub async fn read_resource_with_context(
             })
             .await
             .map_err(|e| format!("Gagal membaca resource memori: {e}"))?;
+            Ok(json!({
+                "contents": [{
+                    "uri": trimmed,
+                    "mimeType": "text/plain",
+                    "text": text
+                }]
+            }))
+        }
+        "airlock://profile" => {
+            let ws = resolve_workspace(state, None, pinned_ws).await?;
+            let ws_id = ws.id.clone();
+            let ws_alias = ws.alias.clone();
+            let db_path = state
+                .data_dir
+                .as_ref()
+                .map(|d| d.join("memory.db"))
+                .unwrap_or_else(crate::memory_store::MemoryStore::default_db_path);
+            let text = tokio::task::spawn_blocking(move || -> String {
+                if !db_path.is_file() {
+                    return format!("Belum ada profil owner atau project aktif untuk @{ws_alias}.");
+                }
+                let Ok(store) = crate::memory_store::MemoryStore::open(&db_path) else {
+                    return format!("Belum ada profil owner atau project aktif untuk @{ws_alias}.");
+                };
+                match store.render_compact_profile(
+                    &ws_id,
+                    crate::memory_store::HARD_PROFILE_MAX_CHARS,
+                ) {
+                    Ok(Some(compact)) => compact,
+                    _ => format!("Belum ada profil owner atau project aktif untuk @{ws_alias}."),
+                }
+            })
+            .await
+            .map_err(|e| format!("Gagal membaca resource profil: {e}"))?;
             Ok(json!({
                 "contents": [{
                     "uri": trimmed,

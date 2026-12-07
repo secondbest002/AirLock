@@ -301,6 +301,7 @@ pub async fn update_webmcp_settings(
     state: State<'_, Arc<AppState>>,
     webmcp_default_profile: Option<String>,
     webmcp_execution_mode: Option<String>,
+    webmcp_tool_surface: Option<String>,
     webmcp_auto_promote_secs: Option<u64>,
     webmcp_poll_wait_secs: Option<u64>,
     webmcp_rpc_timeout_secs: Option<u64>,
@@ -328,6 +329,14 @@ pub async fn update_webmcp_settings(
                 )
             })?;
             cfg.webmcp_execution_mode = parsed.as_str().to_string();
+        }
+        if let Some(surface) = webmcp_tool_surface {
+            let parsed = crate::config::McpToolSurface::parse(&surface).ok_or_else(|| {
+                format!(
+                    "WebMCP tool surface tidak valid: '{surface}'. Pilih 'implement', 'audit', atau 'core'."
+                )
+            })?;
+            cfg.webmcp_tool_surface = parsed.as_str().to_string();
         }
         if let Some(val) = webmcp_auto_promote_secs {
             cfg.webmcp_auto_promote_secs = val.clamp(10, 24);

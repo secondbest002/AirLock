@@ -26,6 +26,7 @@ const MAX_TOTAL_HINT_CHARS: usize = 340;
 struct WorkspaceHarnessState {
     anchor_emitted: bool,
     instructions_injected: bool,
+    profile_injected: bool,
     checkpoint_nudge_emitted: bool,
     calls_since_checkpoint: u32,
     bytes_since_checkpoint: usize,
@@ -357,8 +358,8 @@ impl WebMcpHarnessManager {
             .unwrap_or("_global");
         let is_failure = out.is_error || extract_nonzero_exit_code(&out.text).is_some();
 
-        // Check outside the write lock whether we need a one-shot checkpoint anchor or workspace rules snippet.
-        let (need_anchor, need_instructions) = if let Some(w) = ws {
+        // Check outside the write lock whether we need a one-shot checkpoint anchor, workspace rules, or compact profile.
+        let (need_anchor, need_instructions, need_profile) = if let Some(w) = ws {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             let ws_snap = guard.sessions.get(sid).and_then(|s| s.workspaces.get(ws_key));
             let need_anc =
@@ -372,9 +373,13 @@ impl WebMcpHarnessManager {
                 && !explicit_instr
                 && !w.id.is_empty()
                 && ws_snap.map(|x| !x.instructions_injected).unwrap_or(true);
-            (need_anc, need_ins)
+            let need_prof = tool_name == "batch_inspect"
+                && !is_failure
+                && !w.id.is_empty()
+                && ws_snap.map(|x| !x.profile_injected).unwrap_or(true);
+            (need_anc, need_ins, need_prof)
         } else {
-            (false, false)
+            (false, false, false)
         };
         let checkpoint_anchor = if need_anchor {
             ws.and_then(|w| crate::checkpoints::peek_checkpoint_next_step(state, &w.id))
@@ -397,6 +402,25 @@ impl WebMcpHarnessManager {
                     };
                     format!("=== WORKSPACE RULES (@{}) ===\n{}", w.alias, clipped)
                 })
+            })
+        } else {
+            None
+        };
+        let profile_banner = if need_profile {
+            ws.and_then(|w| {
+                let db_path = state
+                    .data_dir
+                    .as_ref()
+                    .map(|d| d.join("memory.db"))
+                    .unwrap_or_else(crate::memory_store::MemoryStore::default_db_path);
+                if !db_path.is_file() {
+                    return None;
+                }
+                let store = crate::memory_store::MemoryStore::open(&db_path).ok()?;
+                let compact = store
+                    .render_compact_profile(&w.id, crate::memory_store::HARD_PROFILE_MAX_CHARS)
+                    .ok()??;
+                Some(format!("=== OWNER & PROJECT PROFILE ===\n{}", compact))
             })
         } else {
             None
@@ -458,7 +482,7 @@ impl WebMcpHarnessManager {
                         .get("include_instructions")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    if explicit_instr {
+                    let rules = if explicit_instr {
                         ws_state.instructions_injected = true;
                         None
                     } else if !ws_state.instructions_injected {
@@ -466,6 +490,18 @@ impl WebMcpHarnessManager {
                         workspace_rules_banner
                     } else {
                         None
+                    };
+                    let profile = if !ws_state.profile_injected {
+                        ws_state.profile_injected = true;
+                        profile_banner
+                    } else {
+                        None
+                    };
+                    match (rules, profile) {
+                        (Some(r), Some(p)) => Some(format!("{r}\n\n{p}")),
+                        (Some(r), None) => Some(r),
+                        (None, Some(p)) => Some(p),
+                        (None, None) => None,
                     }
                 } else {
                     None
@@ -1364,6 +1400,91 @@ mod tests {
             eff_out.text.contains("[HARNESS_ESCALATE:"),
             "got:\n{}",
             eff_out.text
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_webmcp_harness_injects_profile_oneshot_per_session_workspace() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_harness_profile_oneshot_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let state = AppState::new_persistent(
+            temp_dir.clone(),
+            temp_dir.join("auth.json"),
+            temp_dir.join("config.json"),
+        );
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .unwrap();
+
+        let store = crate::memory_store::MemoryStore::open(temp_dir.join("memory.db")).unwrap();
+        store
+            .upsert_memory(crate::memory_store::MemoryRecord {
+                id: "prof-ws-1".to_string(),
+                workspace_id: Some(ws.id.clone()),
+                tier: "profile".to_string(),
+                trigger_pattern: "pref:language".to_string(),
+                steps: String::new(),
+                outcome: String::new(),
+                lesson: "Always reply concisely in Indonesian".to_string(),
+                covered_paths: Vec::new(),
+                code_hash: None,
+                strength: 1.0,
+                reuse_count: 0,
+                provenance: "user_rule".to_string(),
+                trust_level: "trusted".to_string(),
+                valid_from: String::new(),
+                valid_until: None,
+                supersedes_id: None,
+                last_used_at: String::new(),
+                created_at: String::new(),
+            })
+            .unwrap();
+
+        let mgr = WebMcpHarnessManager::default();
+
+        let mut out1 = ToolOutput {
+            text: "inspect ok".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call(
+            &state,
+            Some("sess-prof-1"),
+            Some(&ws),
+            "batch_inspect",
+            &json!({}),
+            &mut out1,
+        )
+        .await;
+        assert!(
+            out1.text.contains("=== OWNER & PROJECT PROFILE ==="),
+            "First batch_inspect must inject profile banner, got:\n{}",
+            out1.text
+        );
+        assert!(out1.text.contains("[PROJECT_PROFILE] pref:language"));
+
+        let mut out2 = ToolOutput {
+            text: "inspect ok 2".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call(
+            &state,
+            Some("sess-prof-1"),
+            Some(&ws),
+            "batch_inspect",
+            &json!({}),
+            &mut out2,
+        )
+        .await;
+        assert!(
+            !out2.text.contains("=== OWNER & PROJECT PROFILE ==="),
+            "Second batch_inspect must NOT re-inject profile banner, got:\n{}",
+            out2.text
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);

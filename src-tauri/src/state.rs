@@ -353,6 +353,7 @@ pub struct DashboardSnapshot {
     pub active_lsp_servers: Vec<crate::lsp_bridge::LspServerSummary>,
     pub webmcp_default_profile: String,
     pub webmcp_execution_mode: String,
+    pub webmcp_tool_surface: String,
     pub webmcp_rpc_timeout_secs: u64,
     pub webmcp_auto_promote_secs: u64,
     pub webmcp_poll_wait_secs: u64,
@@ -926,6 +927,10 @@ impl AppState {
         self.data_dir.as_ref().map(|d| d.join("skills"))
     }
 
+    pub fn skill_drafts_dir() -> PathBuf {
+        crate::snapshots::default_data_dir().join("skill-drafts")
+    }
+
     pub fn mcp_tool_cache_path(&self) -> Option<PathBuf> {
         self.data_dir.as_ref().map(|d| d.join("mcp_tool_cache.json"))
     }
@@ -1281,6 +1286,7 @@ impl AppState {
             command_allowlist,
             webmcp_default_profile,
             webmcp_execution_mode,
+            webmcp_tool_surface,
             webmcp_rpc_timeout_secs,
             webmcp_auto_promote_secs,
             webmcp_poll_wait_secs,
@@ -1317,6 +1323,10 @@ impl AppState {
                 cfg.command_allowlist.clone(),
                 cfg.normalized_webmcp_default_profile().to_string(),
                 cfg.normalized_webmcp_execution_mode().to_string(),
+                crate::config::McpToolSurface::parse(&cfg.webmcp_tool_surface)
+                    .unwrap_or(crate::config::McpToolSurface::Implement)
+                    .as_str()
+                    .to_string(),
                 cfg.effective_webmcp_rpc_timeout_secs(),
                 cfg.effective_webmcp_auto_promote_secs(),
                 cfg.effective_webmcp_poll_wait_secs(),
@@ -1553,6 +1563,7 @@ impl AppState {
             active_lsp_servers,
             webmcp_default_profile,
             webmcp_execution_mode,
+            webmcp_tool_surface,
             webmcp_rpc_timeout_secs,
             webmcp_auto_promote_secs,
             webmcp_poll_wait_secs,

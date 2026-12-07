@@ -1,6 +1,7 @@
 export type GuardrailMode = "read_only" | "safe_edit" | "autonomous";
 export type CommandExecutionPolicy = "guarded" | "allowlist" | "hitl";
 export type WebMcpExecutionMode = "chat" | "task" | "efficiency" | "accuracy" | "hardcore";
+export type McpToolSurface = "implement" | "audit" | "core";
 export type AgentProvider = "antigravity" | "gemini" | "openai_compat" | "anthropic";
 export type AgyEffort = "" | "low" | "medium" | "high" | "xhigh" | "max";
 export type GeminiThinkingMode = "auto" | "off" | "low" | "medium" | "high";
@@ -473,6 +474,7 @@ export interface DashboardSnapshot {
   active_lsp_servers?: LspServerSummary[];
   webmcp_default_profile: "compact" | "full";
   webmcp_execution_mode: WebMcpExecutionMode;
+  webmcp_tool_surface?: McpToolSurface;
   webmcp_rpc_timeout_secs: number;
   webmcp_auto_promote_secs: number;
   webmcp_poll_wait_secs: number;
@@ -723,7 +725,7 @@ export interface EvidenceSummary {
   waived_checks: Array<[string, string]>;
 }
 
-export type MemoryTier = "recipe" | "playbook";
+export type MemoryTier = "recipe" | "playbook" | "profile";
 
 export type MemoryProvenance = "user_rule" | "verified_run" | "agent_inferred";
 

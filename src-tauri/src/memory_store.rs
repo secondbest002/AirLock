@@ -15,6 +15,8 @@ use std::sync::{Mutex, MutexGuard};
 pub const DEFAULT_RECALL_MAX_ITEMS: usize = 5;
 /// Hard ceiling on rendered recall output length to protect prompt token budgets.
 pub const HARD_RECALL_MAX_CHARS: usize = 600;
+/// Hard ceiling on rendered compact owner/project profile length (Blueprint 23 Pillar 3).
+pub const HARD_PROFILE_MAX_CHARS: usize = 350;
 /// Default strength boost when a memory is reinforced by a passing verification.
 pub const REINFORCE_DEFAULT_DELTA: f64 = 0.5;
 /// Default strength penalty when a memory is associated with a revert or verification failure.
@@ -145,6 +147,23 @@ pub struct DecayReport {
 pub struct PruneReport {
     pub pruned_by_age: usize,
     pub pruned_by_count: usize,
+}
+
+/// Staged auto-skill draft metadata stored in `skill_drafts` (Blueprint 23 Pillar 1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillDraftRecord {
+    pub id: String,
+    pub workspace_id: String,
+    pub slug: String,
+    pub title: String,
+    pub source_memory_ids: Vec<String>,
+    pub verification_ids: Vec<String>,
+    pub content_hash: String,
+    pub scan_severity: String,
+    pub scan_report_json: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 /// Thread-safe local SQLite store for Blueprint 18 Pillar B (memories, episodes, traces, ledger mirror).
@@ -561,6 +580,7 @@ impl MemoryStore {
                  WHERE memories_fts MATCH ?1
                    AND m.valid_until IS NULL
                    AND m.trust_level != 'quarantined'
+                   AND m.tier != 'profile'
                    AND (m.workspace_id = ?2 OR m.workspace_id IS NULL OR m.tier = 'playbook')
                  LIMIT 50",
             )
@@ -1156,6 +1176,303 @@ impl MemoryStore {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to decode verification mirror row: {}", e))
     }
+
+    // -------------------------------------------------------------------------
+    // Owner & Project Profile Rendering (Blueprint 23 Pillar 3)
+    // -------------------------------------------------------------------------
+
+    /// Renders a compact owner/project preference profile capped strictly at `<= 350` chars.
+    ///
+    /// Prioritizes `trusted` memories (`[USER_PROFILE]` global, then `[PROJECT_PROFILE]` scoped),
+    /// followed by `candidate` memories (`[INFERRED_PREF]`) if budget remains. Excludes
+    /// `quarantined` and superseded (`valid_until IS NOT NULL`) entries.
+    pub fn render_compact_profile(
+        &self,
+        workspace_id: &str,
+        max_chars: usize,
+    ) -> Result<Option<String>, String> {
+        let budget = if max_chars == 0 {
+            HARD_PROFILE_MAX_CHARS
+        } else {
+            max_chars.min(HARD_PROFILE_MAX_CHARS)
+        };
+        if budget == 0 {
+            return Ok(None);
+        }
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, tier, trigger_pattern, steps, outcome, lesson,
+                        covered_paths_json, code_hash, strength, reuse_count, provenance,
+                        trust_level, valid_from, valid_until, supersedes_id, last_used_at,
+                        created_at
+                 FROM memories
+                 WHERE tier = 'profile'
+                   AND valid_until IS NULL
+                   AND trust_level != 'quarantined'
+                   AND (workspace_id IS NULL OR workspace_id = ?1)
+                 ORDER BY
+                   CASE WHEN trust_level = 'trusted' THEN 0 ELSE 1 END ASC,
+                   CASE WHEN workspace_id IS NULL THEN 0 ELSE 1 END ASC,
+                   strength DESC,
+                   last_used_at DESC,
+                   id ASC",
+            )
+            .map_err(|e| format!("Failed to prepare compact profile query: {}", e))?;
+
+        let rows = stmt
+            .query_map(params![workspace_id], row_to_memory)
+            .map_err(|e| format!("Failed to execute compact profile query: {}", e))?;
+
+        let mut rendered = String::new();
+        for row in rows {
+            let mem = row.map_err(|e| format!("Failed to decode profile memory row: {}", e))?;
+            let tag = if mem.trust_level == "trusted" {
+                if mem.workspace_id.is_none() {
+                    "[USER_PROFILE]"
+                } else {
+                    "[PROJECT_PROFILE]"
+                }
+            } else {
+                "[INFERRED_PREF]"
+            };
+            let trigger = compact_whitespace(&mem.trigger_pattern);
+            let lesson = compact_whitespace(&mem.lesson);
+            let raw_line = if trigger.is_empty() {
+                format!("{tag} {lesson}")
+            } else {
+                format!("{tag} {trigger}: {lesson}")
+            };
+
+            let sep_len = if rendered.is_empty() { 0 } else { 1 };
+            let used = rendered.chars().count();
+            if used + sep_len >= budget {
+                break;
+            }
+            let remaining = budget - used - sep_len;
+            let line = if raw_line.chars().count() <= remaining {
+                raw_line
+            } else if rendered.is_empty() || remaining >= 32 {
+                if remaining >= 3 {
+                    let prefix: String = raw_line.chars().take(remaining - 3).collect();
+                    format!("{prefix}...")
+                } else {
+                    raw_line.chars().take(remaining).collect()
+                }
+            } else {
+                break;
+            };
+
+            if sep_len > 0 {
+                rendered.push('\n');
+            }
+            rendered.push_str(&line);
+        }
+
+        if rendered.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(rendered))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Staged Skill Drafts CRUD (Blueprint 23 Pillar 1)
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a staged skill draft keyed by `(workspace_id, slug)`.
+    pub fn upsert_skill_draft(
+        &self,
+        mut draft: SkillDraftRecord,
+    ) -> Result<SkillDraftRecord, String> {
+        draft.workspace_id = draft.workspace_id.trim().to_string();
+        draft.slug = draft.slug.trim().to_string();
+        draft.title = draft.title.trim().to_string();
+        if draft.workspace_id.is_empty() {
+            return Err("workspace_id is required for skill draft".to_string());
+        }
+        if draft.slug.is_empty() {
+            return Err("slug is required for skill draft".to_string());
+        }
+        if draft.scan_severity.trim().is_empty() {
+            draft.scan_severity = "clean".to_string();
+        }
+        draft.status = if draft.status.trim().is_empty() {
+            "draft".to_string()
+        } else {
+            normalize_skill_draft_status(&draft.status)?.to_string()
+        };
+
+        let now = format_utc(Utc::now());
+        let source_memory_ids_json = serde_json::to_string(&draft.source_memory_ids)
+            .map_err(|e| format!("Failed to serialize source_memory_ids: {}", e))?;
+        let verification_ids_json = serde_json::to_string(&draft.verification_ids)
+            .map_err(|e| format!("Failed to serialize verification_ids: {}", e))?;
+
+        let conn = self.lock_conn()?;
+        let existing: Option<(String, String)> = conn
+            .query_row(
+                "SELECT id, created_at FROM skill_drafts WHERE workspace_id = ?1 AND slug = ?2",
+                params![draft.workspace_id, draft.slug],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to look up existing skill draft: {}", e))?;
+
+        if let Some((existing_id, existing_created_at)) = existing {
+            draft.id = existing_id;
+            draft.created_at = existing_created_at;
+            draft.updated_at = now;
+            conn.execute(
+                "UPDATE skill_drafts
+                 SET title = ?2,
+                     source_memory_ids_json = ?3,
+                     verification_ids_json = ?4,
+                     content_hash = ?5,
+                     scan_severity = ?6,
+                     scan_report_json = ?7,
+                     status = ?8,
+                     updated_at = ?9
+                 WHERE id = ?1",
+                params![
+                    draft.id,
+                    draft.title,
+                    source_memory_ids_json,
+                    verification_ids_json,
+                    draft.content_hash,
+                    draft.scan_severity,
+                    draft.scan_report_json,
+                    draft.status,
+                    draft.updated_at,
+                ],
+            )
+            .map_err(|e| format!("Failed to update skill draft '{}': {}", draft.slug, e))?;
+        } else {
+            if draft.id.trim().is_empty() {
+                draft.id = generate_id("sdr");
+            }
+            if draft.created_at.trim().is_empty() {
+                draft.created_at = now.clone();
+            }
+            draft.updated_at = now;
+            conn.execute(
+                "INSERT INTO skill_drafts (
+                     id, workspace_id, slug, title, source_memory_ids_json, verification_ids_json,
+                     content_hash, scan_severity, scan_report_json, status, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    draft.id,
+                    draft.workspace_id,
+                    draft.slug,
+                    draft.title,
+                    source_memory_ids_json,
+                    verification_ids_json,
+                    draft.content_hash,
+                    draft.scan_severity,
+                    draft.scan_report_json,
+                    draft.status,
+                    draft.created_at,
+                    draft.updated_at,
+                ],
+            )
+            .map_err(|e| format!("Failed to insert skill draft '{}': {}", draft.slug, e))?;
+        }
+
+        Ok(draft)
+    }
+
+    /// Lists staged skill drafts optionally filtered by `workspace_id` and `status`.
+    pub fn list_skill_drafts(
+        &self,
+        workspace_id: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Vec<SkillDraftRecord>, String> {
+        let ws_filter = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+        let status_filter = status.map(str::trim).filter(|s| !s.is_empty());
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, slug, title, source_memory_ids_json, verification_ids_json,
+                        content_hash, scan_severity, scan_report_json, status, created_at, updated_at
+                 FROM skill_drafts
+                 WHERE (?1 IS NULL OR workspace_id = ?1)
+                   AND (?2 IS NULL OR status = ?2)
+                 ORDER BY updated_at DESC, id ASC",
+            )
+            .map_err(|e| format!("Failed to prepare skill_drafts list query: {}", e))?;
+
+        let rows = stmt
+            .query_map(params![ws_filter, status_filter], row_to_skill_draft)
+            .map_err(|e| format!("Failed to query skill_drafts: {}", e))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed to decode skill_drafts row: {}", e))
+    }
+
+    /// Transitions a staged skill draft's status (`draft` | `approved` | `rejected` | `superseded`).
+    pub fn update_skill_draft_status(
+        &self,
+        id: &str,
+        status: &str,
+    ) -> Result<SkillDraftRecord, String> {
+        let normalized_status = normalize_skill_draft_status(status)?;
+        let now = format_utc(Utc::now());
+        let conn = self.lock_conn()?;
+        let updated = conn
+            .execute(
+                "UPDATE skill_drafts SET status = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, normalized_status, now],
+            )
+            .map_err(|e| format!("Failed to update skill draft '{}' status: {}", id, e))?;
+        if updated == 0 {
+            return Err(format!("Skill draft '{}' not found", id));
+        }
+
+        conn.query_row(
+            "SELECT id, workspace_id, slug, title, source_memory_ids_json, verification_ids_json,
+                    content_hash, scan_severity, scan_report_json, status, created_at, updated_at
+             FROM skill_drafts
+             WHERE id = ?1",
+            params![id],
+            row_to_skill_draft,
+        )
+        .map_err(|e| format!("Failed to reload updated skill draft '{}': {}", id, e))
+    }
+}
+
+fn normalize_skill_draft_status(status: &str) -> Result<&'static str, String> {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "draft" => Ok("draft"),
+        "approved" => Ok("approved"),
+        "rejected" => Ok("rejected"),
+        "superseded" => Ok("superseded"),
+        "quarantined" => Ok("quarantined"),
+        other => Err(format!(
+            "Invalid skill draft status '{}'; expected one of: draft, approved, rejected, superseded, quarantined",
+            other
+        )),
+    }
+}
+
+fn row_to_skill_draft(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillDraftRecord> {
+    let source_ids_json: String = row.get(4)?;
+    let verification_ids_json: String = row.get(5)?;
+    Ok(SkillDraftRecord {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        slug: row.get(2)?,
+        title: row.get(3)?,
+        source_memory_ids: serde_json::from_str(&source_ids_json).unwrap_or_default(),
+        verification_ids: serde_json::from_str(&verification_ids_json).unwrap_or_default(),
+        content_hash: row.get(6)?,
+        scan_severity: row.get(7)?,
+        scan_report_json: row.get(8)?,
+        status: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
 }
 
 // =============================================================================
@@ -1390,6 +1707,24 @@ CREATE TABLE IF NOT EXISTS verification_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_verification_entries_ws_status
     ON verification_entries(workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS skill_drafts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source_memory_ids_json TEXT NOT NULL,
+    verification_ids_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    scan_severity TEXT NOT NULL,
+    scan_report_json TEXT,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_drafts_ws_status
+    ON skill_drafts(workspace_id, status);
 "#;
 
 fn prune_trace_spans_in_tx(
@@ -2028,5 +2363,157 @@ mod tests {
             parsed[0].covered_paths,
             vec!["src-tauri/src/memory_store.rs".to_string()]
         );
+    }
+
+    #[test]
+    fn test_profile_tier_isolation_and_compact_profile_350_char_cap() {
+        let store = MemoryStore::open_in_memory().expect("open_in_memory");
+
+        let recipe = sample_memory(
+            "mem-recipe-rust",
+            Some("ws-1"),
+            "recipe",
+            "rust cargo check",
+            "verified_run",
+            "trusted",
+            "Run cargo test --lib before committing rust changes",
+        );
+        store.upsert_memory(recipe).expect("upsert recipe");
+
+        let user_prof = sample_memory(
+            "mem-prof-user",
+            None,
+            "profile",
+            "pref:language",
+            "user_rule",
+            "trusted",
+            "Respond in Indonesian for rust and architecture discussions",
+        );
+        store.upsert_memory(user_prof).expect("upsert user profile");
+
+        let proj_prof = sample_memory(
+            "mem-prof-proj",
+            Some("ws-1"),
+            "profile",
+            "pref:architecture_bias",
+            "user_rule",
+            "trusted",
+            "Keep rust backend lean with zero extra runtime dependencies",
+        );
+        store.upsert_memory(proj_prof).expect("upsert project profile");
+
+        let candidate_prof = sample_memory(
+            "mem-prof-cand",
+            Some("ws-1"),
+            "profile",
+            "pref:commit_style",
+            "agent_inferred",
+            "candidate",
+            "Prefer conventional commits for rust workspace changes",
+        );
+        store
+            .upsert_memory(candidate_prof)
+            .expect("upsert candidate profile");
+
+        let quarantined_prof = sample_memory(
+            "mem-prof-quar",
+            Some("ws-1"),
+            "profile",
+            "pref:secret_bad",
+            "agent_inferred",
+            "quarantined",
+            "Never show quarantined rust preference",
+        );
+        store
+            .upsert_memory(quarantined_prof)
+            .expect("upsert quarantined profile");
+
+        // 1. FTS5 recall_memories_at MUST exclude tier = 'profile'
+        let recall = store
+            .recall_memories_at("ws-1", "rust", 5, 600, Utc::now())
+            .expect("recall_memories_at");
+        assert_eq!(recall.items.len(), 1);
+        assert_eq!(recall.items[0].memory.id, "mem-recipe-rust");
+        assert!(recall.items.iter().all(|i| i.memory.tier != "profile"));
+
+        // 2. render_compact_profile MUST prioritize trusted ([USER_PROFILE]/[PROJECT_PROFILE])
+        // over candidate ([INFERRED_PREF]), exclude quarantined, and enforce <= 350 chars.
+        let compact = store
+            .render_compact_profile("ws-1", 999)
+            .expect("render_compact_profile")
+            .expect("should return Some");
+        assert!(
+            compact.chars().count() <= 350,
+            "compact profile exceeded 350 chars: {}",
+            compact.chars().count()
+        );
+        assert!(compact.contains("[USER_PROFILE]"));
+        assert!(compact.contains("[PROJECT_PROFILE]"));
+        assert!(!compact.contains("quarantined"));
+
+        // Ensure trusted entries appear before candidate entries when both fit,
+        // and tight budget keeps trusted over candidate.
+        let tight = store
+            .render_compact_profile("ws-1", 160)
+            .expect("render tight")
+            .expect("should return Some");
+        assert!(tight.chars().count() <= 160);
+        assert!(tight.contains("[USER_PROFILE]") || tight.contains("[PROJECT_PROFILE]"));
+        assert!(!tight.contains("[INFERRED_PREF]"));
+    }
+
+    #[test]
+    fn test_skill_drafts_crud() {
+        let store = MemoryStore::open_in_memory().expect("open_in_memory");
+
+        let draft = SkillDraftRecord {
+            id: String::new(),
+            workspace_id: "ws-1".to_string(),
+            slug: "lean-rust-tdd".to_string(),
+            title: "Lean Rust TDD".to_string(),
+            source_memory_ids: vec!["mem-1".to_string()],
+            verification_ids: vec!["ver-1".to_string()],
+            content_hash: "sha256:abc123".to_string(),
+            scan_severity: "clean".to_string(),
+            scan_report_json: Some("{\"findings\":[]}".to_string()),
+            status: "draft".to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let saved = store.upsert_skill_draft(draft).expect("upsert_skill_draft");
+        assert!(!saved.id.is_empty());
+        assert_eq!(saved.status, "draft");
+
+        let listed = store
+            .list_skill_drafts(Some("ws-1"), Some("draft"))
+            .expect("list_skill_drafts");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].slug, "lean-rust-tdd");
+
+        // Upsert same (workspace_id, slug) updates in place
+        let mut updated_input = saved.clone();
+        updated_input.id = String::new();
+        updated_input.title = "Lean Rust TDD v2".to_string();
+        updated_input.content_hash = "sha256:def456".to_string();
+        let updated_draft = store
+            .upsert_skill_draft(updated_input)
+            .expect("upsert existing slug");
+        assert_eq!(updated_draft.id, saved.id);
+        assert_eq!(updated_draft.title, "Lean Rust TDD v2");
+
+        let approved = store
+            .update_skill_draft_status(&saved.id, "approved")
+            .expect("update_skill_draft_status");
+        assert_eq!(approved.status, "approved");
+
+        let approved_list = store
+            .list_skill_drafts(Some("ws-1"), Some("approved"))
+            .expect("list approved");
+        assert_eq!(approved_list.len(), 1);
+        assert_eq!(approved_list[0].id, saved.id);
+
+        assert!(store
+            .update_skill_draft_status(&saved.id, "invalid_status")
+            .is_err());
     }
 }

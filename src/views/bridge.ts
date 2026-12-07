@@ -20,6 +20,7 @@ import type {
   DashboardSnapshot,
   DiagnosticReport,
   HttpTrafficEntry,
+  McpToolSurface,
   OAuthClientSummary,
 } from "../types";
 import {
@@ -539,10 +540,17 @@ export function renderBridgeView(
     ? rawExecMode
     : "chat";
   const modeTag = execMode.toUpperCase();
+  const rawSurface = snap.webmcp_tool_surface ?? "implement";
+  const toolSurface: McpToolSurface = (["implement", "audit", "core"] as const).includes(
+    rawSurface
+  )
+    ? rawSurface
+    : "implement";
+  const surfaceTag = toolSurface.toUpperCase();
   const compactCount = 10 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
   webmcpBadge.textContent = isCompact
-    ? `COMPACT · ${modeTag} (${compactCount} TOOLS)`
-    : `FULL · ${modeTag}`;
+    ? `COMPACT · ${modeTag} · ${surfaceTag} (${compactCount} TOOLS)`
+    : `FULL · ${modeTag} · ${surfaceTag}`;
   webmcpBadge.className = `badge ${isCompact ? "badge-ok" : "badge-muted"}`;
 
   const webmcpProfileSel = $("webmcp-profile-select") as HTMLSelectElement;
@@ -552,6 +560,10 @@ export function renderBridgeView(
   const webmcpModeSel = $("webmcp-mode-select") as HTMLSelectElement;
   if (document.activeElement !== webmcpModeSel) {
     webmcpModeSel.value = execMode;
+  }
+  const webmcpSurfaceSel = $("webmcp-surface-select") as HTMLSelectElement;
+  if (document.activeElement !== webmcpSurfaceSel) {
+    webmcpSurfaceSel.value = toolSurface;
   }
   const promoteInput = $("webmcp-promote-input") as HTMLInputElement;
   if (document.activeElement !== promoteInput) {
@@ -909,6 +921,19 @@ export function initBridgeView(
     );
   });
 
+  $("webmcp-surface-select").addEventListener("change", async (e) => {
+    const surface = (e.target as HTMLSelectElement).value as McpToolSurface;
+    const surfaceMessages: Record<McpToolSurface, string> = {
+      implement: "WebMCP Tool Surface: Implement (all profile tools + enabled downstream).",
+      audit: "WebMCP Tool Surface: Audit (read-only built-ins & read-only downstream).",
+      core: "WebMCP Tool Surface: Core (built-ins only, zero downstream tools).",
+    };
+    await saveWebmcpSettings(
+      { webmcpToolSurface: surface },
+      surfaceMessages[surface] ?? `WebMCP Tool Surface: ${surface}.`
+    );
+  });
+
   $("btn-copy-antigravity-handoff").addEventListener("click", async () => {
     try {
       const prompt = await invoke<string>("get_antigravity_handoff_prompt", {});
@@ -989,6 +1014,7 @@ export function initBridgeView(
   $("btn-save-webmcp").addEventListener("click", async () => {
     const profile = ($("webmcp-profile-select") as HTMLSelectElement).value;
     const mode = ($("webmcp-mode-select") as HTMLSelectElement).value;
+    const surface = ($("webmcp-surface-select") as HTMLSelectElement).value;
     const autoPromoteSecs = Number(($("webmcp-promote-input") as HTMLInputElement).value) || 18;
     const pollWaitSecs = Number(($("webmcp-poll-input") as HTMLInputElement).value) || 22;
     const rpcTimeoutSecs = Number(($("webmcp-rpc-timeout-input") as HTMLInputElement).value) || 32;
@@ -997,6 +1023,7 @@ export function initBridgeView(
       {
         webmcpDefaultProfile: profile,
         webmcpExecutionMode: mode,
+        webmcpToolSurface: surface,
         webmcpAutoPromoteSecs: autoPromoteSecs,
         webmcpPollWaitSecs: pollWaitSecs,
         webmcpRpcTimeoutSecs: rpcTimeoutSecs,

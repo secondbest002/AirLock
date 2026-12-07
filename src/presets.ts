@@ -77,6 +77,8 @@ export function generateClientPreset(
     const chatCompactUrl = `${remoteBase}/mcp?profile=compact&mode=chat`;
     const oauthFullUrl = `${remoteBase}/mcp?profile=full`;
     const pathTokenCompactUrl = `${remoteBase}/mcp/${snap.auth_token}?profile=compact`;
+    const taskAuditUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=audit`;
+    const taskCoreUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=core`;
     return {
       title: "Gemini Web — Custom MCP Connector (Dual-Mode)",
       filename: "Gemini Web Connected Apps (Tailscale Funnel)",
@@ -98,6 +100,12 @@ export function generateClientPreset(
         ``,
         `# 5. Alternatif Bearer Token di Path URL (Non-OAuth, Compact):`,
         pathTokenCompactUrl,
+        ``,
+        `# 6. Dedicated Task Mode — Audit Surface (Read-Only Built-ins & Read-Only Downstream):`,
+        taskAuditUrl,
+        ``,
+        `# 7. Dedicated Task Mode — Core Surface (Built-ins Only, Zero Downstream Context Bloat):`,
+        taskCoreUrl,
         ``,
         `# Bearer Header (opsional):`,
         `Authorization: Bearer ${snap.auth_token}`,

@@ -92,6 +92,34 @@ impl McpToolProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum McpToolSurface {
+    #[default]
+    Implement,
+    Audit,
+    Core,
+}
+
+impl McpToolSurface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Implement => "implement",
+            Self::Audit => "audit",
+            Self::Core => "core",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "implement" => Some(Self::Implement),
+            "audit" => Some(Self::Audit),
+            "core" => Some(Self::Core),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WebMcpExecutionMode {
     #[default]
     Chat,
@@ -134,6 +162,10 @@ fn default_webmcp_default_profile() -> String {
 
 fn default_webmcp_execution_mode() -> String {
     "chat".to_string()
+}
+
+fn default_webmcp_tool_surface() -> String {
+    "implement".to_string()
 }
 
 fn default_webmcp_rpc_timeout_secs() -> u64 {
@@ -319,6 +351,8 @@ pub struct AppConfig {
     pub webmcp_default_profile: String,
     #[serde(default = "default_webmcp_execution_mode")]
     pub webmcp_execution_mode: String,
+    #[serde(default = "default_webmcp_tool_surface")]
+    pub webmcp_tool_surface: String,
     #[serde(default = "default_webmcp_rpc_timeout_secs")]
     pub webmcp_rpc_timeout_secs: u64,
     #[serde(default = "default_webmcp_auto_promote_secs")]
@@ -395,6 +429,7 @@ impl Default for AppConfig {
             lsp_servers: HashMap::new(),
             webmcp_default_profile: default_webmcp_default_profile(),
             webmcp_execution_mode: default_webmcp_execution_mode(),
+            webmcp_tool_surface: default_webmcp_tool_surface(),
             webmcp_rpc_timeout_secs: default_webmcp_rpc_timeout_secs(),
             webmcp_auto_promote_secs: default_webmcp_auto_promote_secs(),
             webmcp_poll_wait_secs: default_webmcp_poll_wait_secs(),
