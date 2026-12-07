@@ -1,47 +1,40 @@
 ---
 name: research-notebook-qa
-description: Grounded Q&A and evidence synthesis over local PDF/DOCX research notebooks using AirLock Notebook MCP tools with mandatory [Filename, hal. N] citations and anti-hallucination claims.yml / GAP tracking.
+description: PaperQA2-style grounded Q&A and evidence synthesis over local research notebooks using NotebookAir compound tools with provenance [CiteKey, hal. N] citations and GAP tracking.
 license: MIT
 metadata:
   plugin: airlock-notebook
   category: research
   language: id-en
-  version: 1.0.0
+  version: 2.0.0
 ---
 
-# Research Notebook Q&A Protocol
+# Research Notebook Q&A Protocol (NotebookAir v0.2.0)
 
-Use this skill whenever answering questions, synthesizing literature, extracting findings, or comparing arguments across indexed local documents via the `notebook__*` MCP tools.
+Use this skill whenever answering research questions, synthesizing findings, or comparing arguments across indexed local literature via `notebook__*` MCP tools.
 
-## 1. Mandatory Retrieval Sequence (No Speculative Answering)
+## 1. PaperQA2 Retrieval-Compose-Synthesize Sequence
 
-Always ground every factual claim in retrieved notebook pages before drafting an answer:
+Always ground every factual claim in verified full-page passages before drafting an answer:
 
-1. **Search first**: Call `notebook__notebook_search(query=..., limit=8)` (hybrid FTS5 + semantic RRF when available) to locate candidate documents and pages.
-2. **Inspect structure**: For long PDFs, theses, or monographs, call `notebook__notebook_outline(doc_id=...)` to verify chapter/section boundaries and locate relevant page ranges.
-3. **Read primary pages in full**: Call `notebook__notebook_read_pages(doc_id=..., start_page=..., end_page=...)` on every cited page before quoting, paraphrasing, or extracting numbers. Never cite from a search snippet alone.
-4. **Escalate visual pages**: If a retrieved page contains garbled text, equations, charts, or multi-column tables, switch to the `pdf-visual-inspector` skill (`notebook__notebook_render_page` + `delegate_local_agent`).
+1. **Preview search first**: Call `notebook__notebook_search(query=..., scope="local", preview=True, limit=8)` (or `scope="both"` to pair local corpus with OpenAlex/CrossRef/arXiv) to inspect candidate hits cleanly.
+2. **Filter by IMRaD section when helpful**: Re-query with `section="bab_3_method"` or `section="bab_4_results"` to avoid literature-review bleed or bibliography noise.
+3. **Inspect structure**: Call `notebook__notebook_read(doc_id=..., view="outline")` to verify chapters, tables, and figures.
+4. **Read primary pages in full**: Call `notebook__notebook_read(doc_id=..., view="pages", start_page=..., end_page=...)` on every cited page before quoting or citing statistics.
+5. **Escalate visual or scanned pages**: If text is low-confidence or table/chart-heavy, follow `pdf-visual-inspector` using `notebook__notebook_read(doc_id=..., view="render_page", page_num=..., dpi=150, chunk_id=...)`.
 
-## 2. Mandatory Citation Format
+## 2. Mandatory Provenance Citation Format
 
-Every factual statement, statistic, definition, or paraphrase MUST carry an inline page-level citation in the exact format:
+Every claim MUST carry a citekey-and-page citation:
 
-`[Filename, hal. N]` or `[Filename, hal. N-M]`
+`[CiteKey, hal. N]` or `[Filename, hal. N]`
 
-- Use the exact document filename (without raw drive letters or container paths) and the 1-based PDF/document page number returned by `notebook__notebook_read_pages`.
-- For multi-source synthesis, attach a citation to each distinct claim rather than pooling citations at the end of a paragraph.
-- Consult `references/citation-rules.md` for edge cases (page numbering offsets, Roman frontmatter, multi-author works, and direct vs. indirect quotes).
+- Prefer canonical `bibtex_key` / `citekey` alongside the 1-based page number verified from `notebook_read(view="pages")`.
+- Check `retraction_status`: if a document is flagged `retracted`, warn the user immediately and exclude it from positive evidence.
+- Consult `references/citation-rules.md` and `references/claims-schema.md` via `read_skill_resource`.
 
-## 3. Anti-Hallucination & `claims.yml` / GAP Protocol
+## 3. Anti-Hallucination & Asynchronous Long Tasks
 
-Never fill missing evidence from parametric memory:
-
-- **Explicit `GAP` marking**: If the indexed notebook does not contain evidence for a sub-question, state `[GAP: tidak ditemukan di sumber terindeks]` and specify which document, chapter, or page range was searched.
-- **Structured `claims.yml` ledger**: For multi-document literature reviews, methodology comparisons, or formal research memos, record verified claims in a structured ledger following `references/claims-schema.md` (capturing `claim_id`, `statement`, `status` (`verified | partial | contradicted | gap`), `citations`, and `verbatim_quote`).
-- **Conflict transparency**: When two sources disagree (e.g., different sample sizes, definitions, or empirical effects), report both positions side-by-side with their respective `[Filename, hal. N]` citations instead of silently averaging or picking one.
-
-## 4. Bundled References
-
-Load via `read_skill_resource("research-notebook-qa", path)` when needed:
-- `references/citation-rules.md` — Exact `[Filename, hal. N]` formatting, quote rules, and Roman/Arabic page alignment.
-- `references/claims-schema.md` — YAML schema and example for anti-hallucination `claims.yml` ledgers and GAP tracking.
+- If `notebook_sync` returns `{ status: "working", job_id, poll_after_s }`, poll via `notebook__notebook_job(action="status", job_id=...)`.
+- Mark unsupported questions explicitly as `[GAP: tidak ditemukan di sumber terindeks]` and name the searched docs/sections.
+- Record verified evidence in the ledger with `notebook__notebook_ledger(action="record", ...)` when building multi-claim answers.

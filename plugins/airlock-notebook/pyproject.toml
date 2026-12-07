@@ -1,26 +1,80 @@
 [project]
 name = "airlock-notebook"
-version = "0.1.0"
-description = "Local research notebook MCP server for Airlock"
+version = "0.2.0"
+description = "NotebookAir academic & thesis research MCP engine for Airlock"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "pymupdf>=1.24.0",
+    "pdfplumber>=0.11.0",
     "python-docx>=1.1.0",
     "pillow>=10.0.0",
+    "sqlite-vec>=0.1.6",
+    "bibtexparser>=2.0.0b7",
     "pytest>=8.0.0",
 ]
 
 [project.optional-dependencies]
+lite-ocr = [
+    "rapidocr-onnxruntime>=1.4.0",
+]
+lite-semantic = [
+    "fastembed>=0.4.0",
+    "flashrank>=0.2.8",
+]
+zotero = [
+    "bibtexparser>=2.0.0b7",
+]
+heavy-layout = [
+    "docling>=2.0.0",
+]
+heavy-semantic = [
+    "sentence-transformers>=3.0.0",
+]
+heavy-math = [
+    "marker-pdf>=1.0.0",
+]
+heavy-cpu = [
+    "torch>=2.4.0",
+]
+heavy-cuda = [
+    "torch>=2.4.0",
+]
+ocr = [
+    "rapidocr-onnxruntime>=1.4.0",
+    "pytesseract>=0.3.10",
+]
 semantic = [
     "sqlite-vec>=0.1.6",
     "sentence-transformers>=3.0.0",
 ]
-ocr = [
-    "pytesseract>=0.3.10",
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "heavy-cpu", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cu124", extra = "heavy-cuda", marker = "sys_platform == 'win32'" },
 ]
-zotero = [
-    "bibtexparser>=2.0.0b7",
+
+[tool.uv]
+conflicts = [
+    [
+        { extra = "heavy-cpu" },
+        { extra = "heavy-cuda" },
+    ],
+    [
+        { extra = "heavy-layout" },
+        { extra = "heavy-math" },
+    ],
 ]
 
 [tool.pytest.ini_options]

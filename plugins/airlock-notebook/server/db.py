@@ -1,13 +1,67 @@
-"""SQLite WAL + FTS5 database layer for AirLock Notebook."""
+"""SQLite WAL + FTS5 + Chunk Provenance database layer for AirLock Notebook (NotebookAir)."""
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Sequence
 
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+_SECTION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:abstrak|abstract|intisari)\b", re.IGNORECASE), "abstract"),
+    (
+        re.compile(
+            r"\b(?:daftar\s+pustaka|referensi|references|bibliography|works\s+cited)\b",
+            re.IGNORECASE,
+        ),
+        "references",
+    ),
+    (re.compile(r"\b(?:lampiran|appendix|appendices)\b", re.IGNORECASE), "appendix"),
+    (
+        re.compile(
+            r"(?:\bbab\s*(?:v|5)\b|\b(?:kesimpulan|simpulan|penutup|conclusions?)\b)",
+            re.IGNORECASE,
+        ),
+        "bab_5_conclusion",
+    ),
+    (
+        re.compile(
+            r"(?:\bbab\s*(?:iv|4)\b|\b(?:hasil(?:\s+dan\s+pembahasan)?|pembahasan|results(?:\s+and\s+discussion)?|findings|discussion|evaluation)\b)",
+            re.IGNORECASE,
+        ),
+        "bab_4_results",
+    ),
+    (
+        re.compile(
+            r"(?:\bbab\s*(?:iii|3)\b|\b(?:metodologi|metode\s+penelitian|methodology|materials\s+and\s+methods|methods|research\s+design)\b)",
+            re.IGNORECASE,
+        ),
+        "bab_3_method",
+    ),
+    (
+        re.compile(
+            r"(?:\bbab\s*(?:ii|2)\b|\b(?:tinjauan\s+pustaka|kajian\s+(?:pustaka|teori)|landasan\s+teori|literature\s+review|related\s+work|theoretical\s+framework|background)\b)",
+            re.IGNORECASE,
+        ),
+        "bab_2_literature_review",
+    ),
+    (
+        re.compile(
+            r"(?:\bbab\s*(?:i|1)\b|\b(?:pendahuluan|introduction|latar\s+belakang)\b)",
+            re.IGNORECASE,
+        ),
+        "bab_1_introduction",
+    ),
+)
+
+_DOCUMENT_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("parser_tier", "TEXT NOT NULL DEFAULT 'lite'"),
+    ("retraction_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+    ("retraction_note", "TEXT NOT NULL DEFAULT ''"),
+)
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -40,6 +94,9 @@ CREATE TABLE IF NOT EXISTS documents (
     status TEXT NOT NULL DEFAULT 'indexed',
     zotero_item_key TEXT DEFAULT '',
     zotero_citation TEXT DEFAULT '',
+    parser_tier TEXT NOT NULL DEFAULT 'lite',
+    retraction_status TEXT NOT NULL DEFAULT 'unknown',
+    retraction_note TEXT NOT NULL DEFAULT '',
     indexed_at TEXT NOT NULL
 );
 
@@ -71,6 +128,21 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_page ON chunks(doc_id, page_num);
+
+CREATE TABLE IF NOT EXISTS chunk_provenance (
+    chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+    doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    bibtex_key TEXT NOT NULL DEFAULT '',
+    section_path TEXT NOT NULL DEFAULT '',
+    page_no INTEGER NOT NULL DEFAULT 1,
+    bbox_json TEXT NOT NULL DEFAULT '[]',
+    char_start INTEGER NOT NULL DEFAULT 0,
+    char_end INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunk_prov_doc_page ON chunk_provenance(doc_id, page_no);
+CREATE INDEX IF NOT EXISTS idx_chunk_prov_section ON chunk_provenance(section_path);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     text,
@@ -119,6 +191,29 @@ CREATE TABLE IF NOT EXISTS figures (
 );
 
 CREATE INDEX IF NOT EXISTS idx_figures_doc ON figures(doc_id, page_num);
+
+CREATE TABLE IF NOT EXISTS doc_references (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page_no INTEGER NOT NULL DEFAULT 1,
+    raw_entry TEXT NOT NULL,
+    doi TEXT NOT NULL DEFAULT '',
+    year INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_doc_references_doc ON doc_references(doc_id);
+
+CREATE TABLE IF NOT EXISTS notebook_jobs (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress REAL NOT NULL DEFAULT 0.0,
+    message TEXT NOT NULL DEFAULT '',
+    result_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -137,7 +232,22 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(documents)").fetchall()}
+    for col_name, col_def in _DOCUMENT_EXTRA_COLUMNS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE documents ADD COLUMN {col_name} {col_def}")
     conn.commit()
+
+
+def normalize_section_heading(heading: str | None) -> str:
+    """Normalize bilingual EN/ID headings into canonical IMRaD / skripsi taxonomy."""
+    cleaned = (heading or "").strip()
+    if not cleaned:
+        return "body"
+    for pattern, canonical in _SECTION_RULES:
+        if pattern.search(cleaned):
+            return canonical
+    return "body"
 
 
 def extract_query_tokens(query: str) -> list[str]:
@@ -161,6 +271,52 @@ def sanitize_fts5_query(query: str, *, use_or: bool = False) -> str:
     return joiner.join(escaped)
 
 
+def rerank_hits(query: str, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lightweight offline-safe reranker with optional FlashRank ONNX hook."""
+    if len(hits) <= 1:
+        return hits
+
+    if os.environ.get("AIRLOCK_NOTEBOOK_USE_FLASHRANK") == "1":
+        try:
+            from flashrank import Ranker, RerankRequest  # type: ignore[import-not-found]
+
+            ranker = Ranker(model_name="ms-marco-MultiBERT-L-12")
+            passages = [{"id": idx, "text": str(h.get("text") or "")} for idx, h in enumerate(hits)]
+            reranked = ranker.rerank(RerankRequest(query=query, passages=passages))
+            ordered: list[dict[str, Any]] = []
+            for item in reranked:
+                idx = int(item["id"])
+                rec = dict(hits[idx])
+                rec["score"] = round(float(item.get("score", rec.get("score", 0.0))), 6)
+                ordered.append(rec)
+            if ordered:
+                return ordered
+        except Exception:
+            pass
+
+    q_lower = " ".join(query.lower().split())
+    q_tokens = [tok.lower() for tok in extract_query_tokens(query)]
+    if not q_tokens:
+        return hits
+
+    rescored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, hit in enumerate(hits):
+        text_lower = str(hit.get("text") or "").lower()
+        heading_lower = str(hit.get("heading") or "").lower()
+        combined = f"{heading_lower} {text_lower}"
+        matched = sum(1 for tok in q_tokens if tok in combined)
+        coverage = matched / len(q_tokens)
+        phrase_bonus = 0.35 if q_lower and q_lower in combined else 0.0
+        base = float(hit.get("score") or 0.0)
+        final_score = base + 0.25 * coverage + phrase_bonus
+        rec = dict(hit)
+        rec["score"] = round(final_score, 6)
+        rescored.append((final_score, -idx, rec))
+
+    rescored.sort(key=lambda item: (-item[0], -item[1]))
+    return [item[2] for item in rescored]
+
+
 def search_fts(
     conn: sqlite3.Connection,
     query: str,
@@ -168,8 +324,9 @@ def search_fts(
     limit: int = 8,
     doc_id: int | None = None,
     ext: str | None = None,
+    section: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run weighted BM25 FTS5 search with automatic AND -> OR fallback."""
+    """Run weighted BM25 FTS5 search with automatic AND -> OR fallback and provenance join."""
     if limit <= 0:
         return []
     tokens = extract_query_tokens(query)
@@ -186,6 +343,9 @@ def search_fts(
             norm_ext = ext if ext.startswith(".") else f".{ext}"
             where_clauses.append("LOWER(d.ext) = LOWER(?)")
             params.append(norm_ext)
+        if section:
+            where_clauses.append("LOWER(COALESCE(cp.section_path, '')) = LOWER(?)")
+            params.append(normalize_section_heading(section) if " " in section else section.strip().lower())
         params.append(int(limit))
 
         sql = f"""
@@ -199,10 +359,19 @@ def search_fts(
                 d.rel_path AS rel_path,
                 d.title AS title,
                 d.ext AS ext,
+                d.citekey AS citekey,
+                d.parser_tier AS parser_tier,
+                d.retraction_status AS retraction_status,
+                COALESCE(cp.bibtex_key, d.citekey, '') AS bibtex_key,
+                COALESCE(cp.section_path, '') AS section_path,
+                COALESCE(cp.bbox_json, '[]') AS bbox_json,
+                COALESCE(cp.char_start, 0) AS char_start,
+                COALESCE(cp.char_end, 0) AS char_end,
                 bm25(chunks_fts, 1.0, 2.0, 1.5) AS bm25_score
             FROM chunks_fts
             JOIN chunks c ON c.id = chunks_fts.rowid
             JOIN documents d ON d.id = c.doc_id
+            LEFT JOIN chunk_provenance cp ON cp.chunk_id = c.id
             WHERE {' AND '.join(where_clauses)}
             ORDER BY bm25_score ASC, c.id ASC
             LIMIT ?
@@ -228,14 +397,22 @@ def search_fts(
                 "rel_path": row["rel_path"],
                 "title": row["title"] or row["filename"],
                 "ext": row["ext"],
+                "citekey": row["citekey"] or row["bibtex_key"] or "",
+                "bibtex_key": row["bibtex_key"] or row["citekey"] or "",
                 "page_num": int(row["page_num"]),
                 "heading": row["heading"] or "",
+                "section_path": row["section_path"] or normalize_section_heading(row["heading"]),
+                "bbox_json": row["bbox_json"] or "[]",
+                "char_start": int(row["char_start"] or 0),
+                "char_end": int(row["char_end"] or 0),
+                "parser_tier": row["parser_tier"] or "lite",
+                "retraction_status": row["retraction_status"] or "unknown",
                 "text": row["text"],
                 "score": round(float(-row["bm25_score"]), 6),
                 "match_type": match_mode,
             }
         )
-    return results
+    return rerank_hits(query, results)
 
 
 def _has_semantic_vectors(conn: sqlite3.Connection) -> bool:
@@ -262,6 +439,7 @@ def try_hybrid_search(
     query_vec: Sequence[float] | None = None,
     doc_id: int | None = None,
     ext: str | None = None,
+    section: str | None = None,
 ) -> list[dict[str, Any]]:
     """Optional hook to `enrichment.semantic.hybrid_rrf_search` with safe FTS5 fallback."""
     if limit <= 0 or not extract_query_tokens(query):
@@ -283,12 +461,13 @@ def try_hybrid_search(
     if hybrid_fn is not None and (query_vec is not None or _has_semantic_vectors(conn)):
         try:
             fts_expr = sanitize_fts5_query(query, use_or=False)
+            fetch_k = max(limit * 3, limit) if (doc_id is not None or ext or section) else limit
             raw_hits = hybrid_fn(
                 conn,
                 query,
                 query_vec,
                 fts_expr,
-                limit=max(limit * 3, limit) if (doc_id is not None or ext) else limit,
+                limit=fetch_k,
             )
             if not raw_hits and len(extract_query_tokens(query)) > 1:
                 fts_or = sanitize_fts5_query(query, use_or=True)
@@ -297,7 +476,7 @@ def try_hybrid_search(
                     query,
                     query_vec,
                     fts_or,
-                    limit=max(limit * 3, limit) if (doc_id is not None or ext) else limit,
+                    limit=fetch_k,
                 )
 
             if raw_hits:
@@ -305,9 +484,24 @@ def try_hybrid_search(
                 placeholders = ",".join("?" for _ in chunk_ids)
                 meta_rows = conn.execute(
                     f"""
-                    SELECT c.id AS chunk_id, c.heading, d.filename, d.rel_path, d.title, d.ext
+                    SELECT
+                        c.id AS chunk_id,
+                        c.heading,
+                        d.filename,
+                        d.rel_path,
+                        d.title,
+                        d.ext,
+                        d.citekey,
+                        d.parser_tier,
+                        d.retraction_status,
+                        COALESCE(cp.bibtex_key, d.citekey, '') AS bibtex_key,
+                        COALESCE(cp.section_path, '') AS section_path,
+                        COALESCE(cp.bbox_json, '[]') AS bbox_json,
+                        COALESCE(cp.char_start, 0) AS char_start,
+                        COALESCE(cp.char_end, 0) AS char_end
                     FROM chunks c
                     JOIN documents d ON d.id = c.doc_id
+                    LEFT JOIN chunk_provenance cp ON cp.chunk_id = c.id
                     WHERE c.id IN ({placeholders})
                     """,
                     chunk_ids,
@@ -315,6 +509,11 @@ def try_hybrid_search(
                 meta_map = {int(r["chunk_id"]): dict(r) for r in meta_rows}
 
                 norm_ext = (ext if ext.startswith(".") else f".{ext}").lower() if ext else None
+                norm_section = (
+                    normalize_section_heading(section)
+                    if section and " " in section
+                    else (section.strip().lower() if section else None)
+                )
                 enriched: list[dict[str, Any]] = []
                 for item in raw_hits:
                     cid = int(item["chunk_id"])
@@ -322,6 +521,9 @@ def try_hybrid_search(
                     if doc_id is not None and item.get("doc_id") != int(doc_id):
                         continue
                     if norm_ext and str(meta.get("ext", "")).lower() != norm_ext:
+                        continue
+                    sec_val = str(meta.get("section_path") or normalize_section_heading(meta.get("heading"))).lower()
+                    if norm_section and sec_val != norm_section:
                         continue
                     enriched.append(
                         {
@@ -331,8 +533,16 @@ def try_hybrid_search(
                             "rel_path": meta.get("rel_path", ""),
                             "title": meta.get("title") or meta.get("filename", ""),
                             "ext": meta.get("ext", ""),
+                            "citekey": meta.get("citekey") or meta.get("bibtex_key") or "",
+                            "bibtex_key": meta.get("bibtex_key") or meta.get("citekey") or "",
                             "page_num": int(item.get("page_num") or 1),
                             "heading": meta.get("heading", ""),
+                            "section_path": meta.get("section_path") or sec_val,
+                            "bbox_json": meta.get("bbox_json") or "[]",
+                            "char_start": int(meta.get("char_start") or 0),
+                            "char_end": int(meta.get("char_end") or 0),
+                            "parser_tier": meta.get("parser_tier") or "lite",
+                            "retraction_status": meta.get("retraction_status") or "unknown",
                             "text": item.get("text", ""),
                             "score": round(float(item.get("rrf_score", 0.0)), 6),
                             "match_type": "hybrid_rrf",
@@ -341,8 +551,8 @@ def try_hybrid_search(
                     if len(enriched) >= limit:
                         break
                 if enriched:
-                    return enriched
+                    return rerank_hits(query, enriched)
         except Exception:
             pass
 
-    return search_fts(conn, query, limit=limit, doc_id=doc_id, ext=ext)
+    return search_fts(conn, query, limit=limit, doc_id=doc_id, ext=ext, section=section)

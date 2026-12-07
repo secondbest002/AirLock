@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NotebookAir Reference Workspace</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="nb-shell">
+      <header class="nb-header">
+        <div class="nb-brand">
+          <div class="nb-title-row">
+            <h1 id="pack-title" class="nb-title">NotebookAir</h1>
+            <span id="pack-version" class="nb-badge nb-badge-muted">v0.2.0</span>
+          </div>
+          <p class="nb-subtitle">Provenance-first academic corpus and claim evidence ledger</p>
+        </div>
+
+        <div class="nb-controls">
+          <label class="nb-field">
+            <span class="nb-field-label">Workspace</span>
+            <select id="ws-select" class="nb-select" aria-label="Select workspace"></select>
+          </label>
+          <button type="button" id="btn-copy-webmcp" class="nb-btn nb-btn-secondary">
+            Copy WebMCP URL
+          </button>
+          <button type="button" id="btn-refresh" class="nb-btn nb-btn-secondary">
+            Refresh
+          </button>
+        </div>
+      </header>
+
+      <div id="global-status" class="nb-status-bar" role="status" aria-live="polite">
+        Waiting for AirLock host handshake...
+      </div>
+
+      <nav
+        class="nb-tablist"
+        role="tablist"
+        focusgroup="tablist nomemory"
+        aria-label="NotebookAir sections"
+      >
+        <button
+          type="button"
+          id="tab-corpus"
+          class="nb-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-corpus"
+          focusgroupstart
+        >
+          Corpus
+        </button>
+        <button
+          type="button"
+          id="tab-evidence"
+          class="nb-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-evidence"
+        >
+          Evidence &amp; Matrix
+        </button>
+      </nav>
+
+      <main class="nb-main">
+        <section
+          id="panel-corpus"
+          class="nb-tabpanel"
+          role="tabpanel"
+          aria-labelledby="tab-corpus"
+        >
+          <div class="nb-panel-inner">
+            <div class="nb-toolbar">
+              <div class="nb-toolbar-left">
+                <button type="button" id="btn-sync-corpus" class="nb-btn nb-btn-primary">
+                  Sync Local Corpus
+                </button>
+                <span id="corpus-status" class="nb-muted-text" role="status" aria-live="polite">
+                  No documents loaded yet.
+                </span>
+              </div>
+            </div>
+
+            <div class="nb-table-wrap">
+              <table class="nb-table" aria-label="Indexed corpus documents">
+                <thead>
+                  <tr>
+                    <th scope="col">Document</th>
+                    <th scope="col">Citekey</th>
+                    <th scope="col" class="nb-num">Pages</th>
+                    <th scope="col">Tier</th>
+                    <th scope="col">Retraction</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="corpus-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section
+          id="panel-evidence"
+          class="nb-tabpanel"
+          role="tabpanel"
+          aria-labelledby="tab-evidence"
+          hidden="until-found"
+        >
+          <div class="nb-panel-inner">
+            <div class="nb-kpi-grid" aria-label="Research state summary">
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Indexed Docs</span>
+                <strong id="kpi-docs" class="nb-kpi-value nb-num">0</strong>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Verified Claims</span>
+                <strong id="kpi-verified" class="nb-kpi-value nb-num">0</strong>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Unverified / Flagged</span>
+                <strong id="kpi-unverified" class="nb-kpi-value nb-num">0</strong>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Matrix Fill</span>
+                <strong id="kpi-matrix" class="nb-kpi-value nb-num">0%</strong>
+              </article>
+            </div>
+
+            <div class="nb-split-grid">
+              <section class="nb-card" aria-labelledby="ledger-heading">
+                <div class="nb-card-header">
+                  <h2 id="ledger-heading" class="nb-card-title">Claim Evidence Ledger</h2>
+                </div>
+                <div class="nb-table-wrap">
+                  <table class="nb-table" aria-label="Claim evidence ledger entries">
+                    <thead>
+                      <tr>
+                        <th scope="col">ID</th>
+                        <th scope="col">Claim</th>
+                        <th scope="col">Citekey</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Preview</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ledger-body"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <aside class="nb-side-stack">
+                <section class="nb-card" aria-labelledby="matrix-heading">
+                  <div class="nb-card-header">
+                    <h2 id="matrix-heading" class="nb-card-title">Literature Matrix Gaps</h2>
+                  </div>
+                  <div id="matrix-gap-summary" class="nb-gap-box">
+                    <p class="nb-muted-text">No literature matrix built yet.</p>
+                  </div>
+                </section>
+
+                <section
+                  id="crop-preview-box"
+                  class="nb-card"
+                  aria-labelledby="preview-heading"
+                >
+                  <div class="nb-card-header">
+                    <h2 id="preview-heading" class="nb-card-title">Page Evidence Preview</h2>
+                  </div>
+                  <p id="crop-preview-meta" class="nb-muted-text">
+                    Select "Preview Page" or "Preview Crop" to inspect exact source page imagery.
+                  </p>
+                  <div class="nb-preview-frame">
+                    <img
+                      id="crop-preview-img"
+                      class="nb-preview-img"
+                      alt="Rendered PDF page evidence preview"
+                      hidden
+                    />
+                  </div>
+                </section>
+              </aside>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

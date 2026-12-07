@@ -1,9 +1,10 @@
-"""Incremental 2-phase document indexer for AirLock Notebook."""
+"""Incremental 2-phase provenance-aware indexer for AirLock Notebook (NotebookAir)."""
 
 from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -16,7 +17,7 @@ from typing import Any
 import docx
 import fitz  # PyMuPDF
 
-from db import connect_db, get_db_path
+from db import connect_db, get_db_path, normalize_section_heading
 from workspace_resolver import resolve_jailed_path
 
 SUPPORTED_EXTS = frozenset({".pdf", ".docx", ".md", ".txt", ".csv"})
@@ -31,7 +32,16 @@ CAPTION_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+ACADEMIC_HEADING_RE = re.compile(
+    r"^\s*(?:BAB\s+[IVX1-5]+\b.*|Abstrak|Abstract|Pendahuluan|Introduction|"
+    r"Tinjauan\s+Pustaka|Literature\s+Review|Metodologi|Metode\s+Penelitian|Methodology|Methods|"
+    r"Hasil\s+dan\s+Pembahasan|Results(?:\s+and\s+Discussion)?|Kesimpulan|Simpulan|Conclusion|"
+    r"Daftar\s+Pustaka|References|Bibliography|Lampiran|Appendix)\s*$",
+    re.IGNORECASE,
+)
+REF_SPLIT_RE = re.compile(r"^\s*(?:Daftar\s+Pustaka|Referensi|References|Bibliography)\s*$", re.IGNORECASE)
 YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b", re.IGNORECASE)
 
 _BG_LOCK = threading.Lock()
 _BG_THREADS: dict[str, threading.Thread] = {}
@@ -62,10 +72,7 @@ def _should_skip_entry(name: str, is_dir: bool) -> bool:
 
 
 def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
-    """Walk workspace_root, skipping excluded dirs, ~$* lock files, and 0-byte files.
-
-    Returns list of (Path, stat_result) sorted ascending by size_bytes.
-    """
+    """Walk workspace_root, skipping excluded dirs, ~$* lock files, and 0-byte files."""
     root = Path(workspace_root).resolve()
     found: list[tuple[Path, os.stat_result]] = []
 
@@ -96,14 +103,20 @@ def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
     return found
 
 
-def _chunk_text(text: str, max_chars: int = CHUNK_MAX_CHARS, overlap: int = CHUNK_OVERLAP_CHARS) -> list[str]:
+def _chunk_text_with_spans(
+    text: str,
+    max_chars: int = CHUNK_MAX_CHARS,
+    overlap: int = CHUNK_OVERLAP_CHARS,
+) -> list[tuple[str, int, int]]:
+    """Split text into overlapping chunks and preserve [char_start, char_end] offsets."""
+    stripped_leading = len(text) - len(text.lstrip())
     clean = text.strip()
     if not clean:
         return []
     if len(clean) <= max_chars:
-        return [clean]
+        return [(clean, stripped_leading, stripped_leading + len(clean))]
 
-    chunks: list[str] = []
+    chunks: list[tuple[str, int, int]] = []
     start = 0
     n = len(clean)
     while start < n:
@@ -114,13 +127,22 @@ def _chunk_text(text: str, max_chars: int = CHUNK_MAX_CHARS, overlap: int = CHUN
                 split_at = clean.rfind(" ", start + max_chars // 2, end)
             if split_at > start:
                 end = split_at
-        piece = clean[start:end].strip()
+        raw_slice = clean[start:end]
+        left_trim = len(raw_slice) - len(raw_slice.lstrip())
+        piece = raw_slice.strip()
         if piece:
-            chunks.append(piece)
+            abs_start = stripped_leading + start + left_trim
+            chunks.append((piece, abs_start, abs_start + len(piece)))
         if end >= n:
             break
         start = max(end - overlap, start + 1)
     return chunks
+
+
+def _chunk_text(
+    text: str, max_chars: int = CHUNK_MAX_CHARS, overlap: int = CHUNK_OVERLAP_CHARS
+) -> list[str]:
+    return [piece for piece, _, _ in _chunk_text_with_spans(text, max_chars=max_chars, overlap=overlap)]
 
 
 def _extract_captions(text: str, page_num: int) -> list[tuple[int, str, str, str]]:
@@ -130,17 +152,163 @@ def _extract_captions(text: str, page_num: int) -> list[tuple[int, str, str, str
         label = match.group(1).strip()
         caption = match.group(0).strip()
         lower_label = label.lower()
-        kind = "table" if (lower_label.startswith("table") or lower_label.startswith("tabel") or lower_label.startswith("tbl")) else "figure"
+        kind = (
+            "table"
+            if (lower_label.startswith("table") or lower_label.startswith("tabel") or lower_label.startswith("tbl"))
+            else "figure"
+        )
         results.append((page_num, kind, label, caption[:400]))
     return results
 
 
-def _parse_pdf(path: Path) -> dict[str, Any]:
+def _sort_blocks_reading_order(
+    raw_blocks: list[tuple[float, float, float, float, str]],
+    page_width: float,
+    page_height: float,
+) -> list[tuple[list[float], str]]:
+    """Sort PDF blocks in deterministic reading order with 2-column splitting heuristic."""
+    pw = max(1.0, float(page_width))
+    ph = max(1.0, float(page_height))
+
+    norm_blocks: list[tuple[float, float, float, float, str]] = []
+    for x0, y0, x1, y1, txt in raw_blocks:
+        clean = txt.strip()
+        if not clean:
+            continue
+        nx0 = max(0.0, min(1.0, x0 / pw))
+        ny0 = max(0.0, min(1.0, y0 / ph))
+        nx1 = max(nx0, min(1.0, x1 / pw))
+        ny1 = max(ny0, min(1.0, y1 / ph))
+        norm_blocks.append((nx0, ny0, nx1, ny1, clean))
+
+    if not norm_blocks:
+        return []
+
+    left_col = [b for b in norm_blocks if b[2] <= 0.54 and (b[2] - b[0]) < 0.52]
+    right_col = [b for b in norm_blocks if b[0] >= 0.46 and (b[2] - b[0]) < 0.52]
+
+    is_two_column = len(left_col) >= 2 and len(right_col) >= 2
+    if not is_two_column:
+        ordered = sorted(norm_blocks, key=lambda b: (round(b[1], 3), round(b[0], 3)))
+    else:
+        col_top = min(b[1] for b in (left_col + right_col))
+        col_bottom = max(b[3] for b in (left_col + right_col))
+        top_span = []
+        left = []
+        right = []
+        bottom_span = []
+        for b in norm_blocks:
+            nx0, ny0, nx1, ny1, _ = b
+            width = nx1 - nx0
+            if width >= 0.52:
+                if ny1 <= col_top + 0.05:
+                    top_span.append(b)
+                elif ny0 >= col_bottom - 0.05:
+                    bottom_span.append(b)
+                else:
+                    top_span.append(b)
+            elif nx1 <= 0.54:
+                left.append(b)
+            elif nx0 >= 0.46:
+                right.append(b)
+            else:
+                top_span.append(b)
+        top_span.sort(key=lambda b: (b[1], b[0]))
+        left.sort(key=lambda b: (b[1], b[0]))
+        right.sort(key=lambda b: (b[1], b[0]))
+        bottom_span.sort(key=lambda b: (b[1], b[0]))
+        ordered = top_span + left + right + bottom_span
+
+    return [([round(b[0], 4), round(b[1], 4), round(b[2], 4), round(b[3], 4)], b[4]) for b in ordered]
+
+
+def _try_ocr_page_fallback(page: Any) -> tuple[str, str]:
+    """Attempt optional local OCR without triggering network downloads."""
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+
+        pix = page.get_pixmap(dpi=180, alpha=False)
+        engine = RapidOCR()
+        result, _ = engine(pix.tobytes("png"))
+        if result:
+            lines = [str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip()]
+            if lines:
+                return ("\n".join(lines), "rapidocr")
+    except Exception:
+        pass
+
+    try:
+        from enrichment.ocr import run_tier1_ocr_page  # type: ignore
+
+        ocr_res = run_tier1_ocr_page(page, language="ind+eng", dpi=200, raise_on_missing=False)
+        if ocr_res.ok and ocr_res.text.strip():
+            return (ocr_res.text, "tesseract")
+    except Exception:
+        pass
+
+    return ("", "needed")
+
+
+def _build_page_text_and_spans(
+    sorted_blocks: list[tuple[list[float], str]],
+) -> tuple[str, list[dict[str, Any]]]:
+    parts: list[str] = []
+    spans: list[dict[str, Any]] = []
+    cursor = 0
+    for idx, (bbox, blk_text) in enumerate(sorted_blocks):
+        if idx > 0:
+            parts.append("\n\n")
+            cursor += 2
+        start = cursor
+        parts.append(blk_text)
+        cursor += len(blk_text)
+        spans.append({"char_start": start, "char_end": cursor, "bbox": bbox})
+    return ("".join(parts), spans)
+
+
+def _union_bbox_for_span(
+    block_spans: list[dict[str, Any]],
+    char_start: int,
+    char_end: int,
+) -> list[float]:
+    matched = [
+        b["bbox"]
+        for b in block_spans
+        if b["char_end"] > char_start and b["char_start"] < char_end
+    ]
+    if not matched:
+        return [0.0, 0.0, 1.0, 1.0] if block_spans else []
+    x0 = min(b[0] for b in matched)
+    y0 = min(b[1] for b in matched)
+    x1 = max(b[2] for b in matched)
+    y1 = max(b[3] for b in matched)
+    return [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)]
+
+
+def _parse_pdf(
+    path: Path,
+    *,
+    ocr_fallback: bool = False,
+    parser_tier: str = "lite",
+) -> dict[str, Any]:
     pages: list[dict[str, Any]] = []
     outlines: list[tuple[int, str, int]] = []
     figures: list[tuple[int, str, str, str]] = []
     title = ""
     author = ""
+    effective_tier = "lite"
+
+    if parser_tier == "docling":
+        try:
+            from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]
+
+            converter = DocumentConverter()
+            conv_res = converter.convert(str(path))
+            md_text = conv_res.document.export_to_markdown()
+            if md_text and md_text.strip():
+                effective_tier = "docling"
+        except Exception:
+            effective_tier = "lite"
 
     with fitz.open(str(path)) as doc:
         meta = doc.metadata or {}
@@ -153,17 +321,45 @@ def _parse_pdf(path: Path) -> dict[str, Any]:
                 outlines.append((int(level), clean_title, max(1, int(toc_page))))
 
         for idx, page in enumerate(doc, start=1):
-            text = page.get_text("text") or ""
+            raw_blocks_raw = page.get_text("blocks") or []
+            text_blocks = [
+                (float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4]))
+                for b in raw_blocks_raw
+                if len(b) >= 7 and int(b[6]) == 0 and str(b[4]).strip()
+            ]
+            sorted_blocks = _sort_blocks_reading_order(
+                text_blocks,
+                page.rect.width,
+                page.rect.height,
+            )
+            if sorted_blocks:
+                text, block_spans = _build_page_text_and_spans(sorted_blocks)
+            else:
+                text = page.get_text("text") or ""
+                block_spans = [{"char_start": 0, "char_end": len(text), "bbox": [0.0, 0.0, 1.0, 1.0]}] if text.strip() else []
+
             stripped = text.strip()
             char_count = len(stripped)
             low_text = 1 if char_count < LOW_TEXT_CHAR_THRESHOLD else 0
+            ocr_status = "needed" if low_text else "none"
+
+            if low_text and ocr_fallback:
+                ocr_txt, ocr_mode = _try_ocr_page_fallback(page)
+                if ocr_txt.strip():
+                    text = ocr_txt
+                    char_count = len(text.strip())
+                    low_text = 1 if char_count < LOW_TEXT_CHAR_THRESHOLD else 0
+                    ocr_status = ocr_mode
+                    block_spans = [{"char_start": 0, "char_end": len(text), "bbox": [0.0, 0.0, 1.0, 1.0]}]
+
             pages.append(
                 {
                     "page_num": idx,
                     "text": text,
                     "char_count": char_count,
                     "low_text": low_text,
-                    "ocr_status": "needed" if low_text else "none",
+                    "ocr_status": ocr_status,
+                    "block_spans": block_spans,
                 }
             )
             figures.extend(_extract_captions(text, idx))
@@ -174,10 +370,14 @@ def _parse_pdf(path: Path) -> dict[str, Any]:
         "pages": pages,
         "outlines": outlines,
         "figures": figures,
+        "parser_tier": effective_tier,
     }
 
 
-def _paginate_blocks(blocks: list[tuple[str, str]], page_chars: int = LOGICAL_PAGE_CHARS) -> tuple[list[dict[str, Any]], list[tuple[int, str, int]]]:
+def _paginate_blocks(
+    blocks: list[tuple[str, str]],
+    page_chars: int = LOGICAL_PAGE_CHARS,
+) -> tuple[list[dict[str, Any]], list[tuple[int, str, int]]]:
     """Group (heading, text_block) items into logical pages and record outline page numbers."""
     pages: list[dict[str, Any]] = []
     outlines: list[tuple[int, str, int]] = []
@@ -197,6 +397,7 @@ def _paginate_blocks(blocks: list[tuple[str, str]], page_chars: int = LOGICAL_PA
                         "char_count": len(joined.strip()),
                         "low_text": 0,
                         "ocr_status": "none",
+                        "block_spans": [],
                     }
                 )
                 page_num += 1
@@ -217,6 +418,7 @@ def _paginate_blocks(blocks: list[tuple[str, str]], page_chars: int = LOGICAL_PA
                         "char_count": len(joined.strip()),
                         "low_text": 0,
                         "ocr_status": "none",
+                        "block_spans": [],
                     }
                 )
                 page_num += 1
@@ -232,6 +434,7 @@ def _paginate_blocks(blocks: list[tuple[str, str]], page_chars: int = LOGICAL_PA
                 "char_count": len(joined.strip()),
                 "low_text": 0,
                 "ocr_status": "none",
+                "block_spans": [],
             }
         )
 
@@ -239,11 +442,11 @@ def _paginate_blocks(blocks: list[tuple[str, str]], page_chars: int = LOGICAL_PA
 
 
 def _parse_docx(path: Path) -> dict[str, Any]:
-    doc = docx.Document(str(path))
+    d = docx.Document(str(path))
     blocks: list[tuple[str, str]] = []
     figures: list[tuple[int, str, str, str]] = []
 
-    for para in doc.paragraphs:
+    for para in d.paragraphs:
         text = (para.text or "").strip()
         if not text:
             continue
@@ -254,7 +457,7 @@ def _parse_docx(path: Path) -> dict[str, Any]:
         else:
             blocks.append(("P", text))
 
-    for table in doc.tables:
+    for table in d.tables:
         rows_txt: list[str] = []
         for row in table.rows:
             cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
@@ -266,14 +469,15 @@ def _parse_docx(path: Path) -> dict[str, Any]:
     for pg in pages:
         figures.extend(_extract_captions(pg["text"], pg["page_num"]))
 
-    core_title = str(doc.core_properties.title or "").strip() if doc.core_properties else ""
-    core_author = str(doc.core_properties.author or "").strip() if doc.core_properties else ""
+    core_title = str(d.core_properties.title or "").strip() if d.core_properties else ""
+    core_author = str(d.core_properties.author or "").strip() if d.core_properties else ""
     return {
         "title": core_title or path.stem,
         "author": core_author,
         "pages": pages,
         "outlines": outlines,
         "figures": figures,
+        "parser_tier": "lite",
     }
 
 
@@ -300,6 +504,7 @@ def _parse_text_or_md(path: Path) -> dict[str, Any]:
         "pages": pages,
         "outlines": outlines,
         "figures": figures,
+        "parser_tier": "lite",
     }
 
 
@@ -349,6 +554,7 @@ def _parse_csv(path: Path) -> dict[str, Any]:
         "outlines": outlines,
         "figures": [],
         "zotero_records": zotero_records,
+        "parser_tier": "lite",
     }
 
 
@@ -386,10 +592,15 @@ def _apply_zotero_csv_enrichment(conn: sqlite3.Connection, zotero_records: list[
     return updated
 
 
-def _parse_document(path: Path) -> dict[str, Any]:
+def _parse_document(
+    path: Path,
+    *,
+    ocr_fallback: bool = False,
+    parser_tier: str = "lite",
+) -> dict[str, Any]:
     ext = path.suffix.lower()
     if ext == ".pdf":
-        return _parse_pdf(path)
+        return _parse_pdf(path, ocr_fallback=ocr_fallback, parser_tier=parser_tier)
     if ext == ".docx":
         return _parse_docx(path)
     if ext in (".md", ".txt"):
@@ -397,6 +608,41 @@ def _parse_document(path: Path) -> dict[str, Any]:
     if ext == ".csv":
         return _parse_csv(path)
     raise ValueError(f"Unsupported extension: {ext}")
+
+
+def _derive_bibtex_key(existing: str, author: str, stem: str) -> str:
+    if existing and existing.strip():
+        return existing.strip()
+    base = re.sub(r"[^A-Za-z0-9_]+", "_", (stem or author or "doc")).strip("_")
+    return (base[:48] or "doc").lower()
+
+
+def _split_body_and_references(
+    page_text: str,
+    *,
+    already_in_refs: bool,
+) -> tuple[str, list[str], bool]:
+    """Separate body text from bibliography lines under Daftar Pustaka / References headings."""
+    lines = page_text.splitlines()
+    body_lines: list[str] = []
+    ref_lines: list[str] = []
+    in_refs = already_in_refs
+
+    for raw in lines:
+        stripped = raw.strip()
+        heading_candidate = stripped.lstrip("#").strip() if stripped.startswith("#") else stripped
+        if REF_SPLIT_RE.match(heading_candidate):
+            in_refs = True
+            continue
+        if in_refs and re.match(r"^(?:Lampiran|Appendix)\b", heading_candidate, re.IGNORECASE):
+            in_refs = False
+        if in_refs:
+            if stripped:
+                ref_lines.append(stripped)
+        else:
+            body_lines.append(raw)
+
+    return ("\n".join(body_lines), ref_lines, in_refs)
 
 
 def _index_single_file(
@@ -407,21 +653,21 @@ def _index_single_file(
     *,
     force: bool = False,
     defer_zotero_records: list[dict[str, Any]] | None = None,
+    ocr_fallback: bool = False,
+    parser_tier: str = "lite",
 ) -> tuple[str, int]:
     """Index or skip a single file in 1 transaction. Returns (action, zotero_enriched_count)."""
     abs_str = str(fpath.resolve())
     rel_str = fpath.resolve().relative_to(workspace_root.resolve()).as_posix()
     existing = conn.execute(
-        "SELECT id, size_bytes, mtime_ns, sha256 FROM documents WHERE file_path = ?",
+        "SELECT id, size_bytes, mtime_ns, sha256, citekey FROM documents WHERE file_path = ?",
         (abs_str,),
     ).fetchone()
 
-    # Phase 1: fast (size_bytes, mtime_ns) check
     if not force and existing is not None:
         if int(existing["size_bytes"]) == st.st_size and int(existing["mtime_ns"]) == st.st_mtime_ns:
             return ("skipped", 0)
 
-    # Phase 2: streaming SHA-256 check
     sha256 = _streaming_sha256(fpath)
     if not force and existing is not None and str(existing["sha256"]) == sha256:
         with conn:
@@ -431,16 +677,19 @@ def _index_single_file(
             )
         return ("skipped", 0)
 
-    parsed = _parse_document(fpath)
+    parsed = _parse_document(fpath, ocr_fallback=ocr_fallback, parser_tier=parser_tier)
     pages: list[dict[str, Any]] = parsed["pages"]
     outlines: list[tuple[int, str, int]] = parsed["outlines"]
     figures: list[tuple[int, str, str, str]] = parsed["figures"]
+    effective_tier = str(parsed.get("parser_tier") or "lite")
     word_count = sum(len(pg["text"].split()) for pg in pages)
 
-    # Build page -> nearest heading map
     heading_by_page: dict[int, str] = {}
     for _, htitle, hpage in outlines:
         heading_by_page.setdefault(hpage, htitle)
+
+    existing_citekey = str(existing["citekey"] or "") if existing is not None else ""
+    bibtex_key = _derive_bibtex_key(existing_citekey, parsed["author"], fpath.stem)
 
     with conn:
         if existing is not None:
@@ -449,12 +698,14 @@ def _index_single_file(
             conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
             conn.execute("DELETE FROM outlines WHERE doc_id = ?", (doc_id,))
             conn.execute("DELETE FROM figures WHERE doc_id = ?", (doc_id,))
+            conn.execute("DELETE FROM doc_references WHERE doc_id = ?", (doc_id,))
             conn.execute(
                 """
                 UPDATE documents
                 SET rel_path = ?, filename = ?, ext = ?, title = ?, author = ?,
+                    citekey = CASE WHEN citekey != '' THEN citekey ELSE ? END,
                     size_bytes = ?, mtime_ns = ?, sha256 = ?, page_count = ?, word_count = ?,
-                    status = 'indexed', indexed_at = ?
+                    parser_tier = ?, status = 'indexed', indexed_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -463,11 +714,13 @@ def _index_single_file(
                     fpath.suffix.lower(),
                     parsed["title"],
                     parsed["author"],
+                    bibtex_key,
                     st.st_size,
                     st.st_mtime_ns,
                     sha256,
                     len(pages),
                     word_count,
+                    effective_tier,
                     _utc_now(),
                     doc_id,
                 ),
@@ -476,9 +729,9 @@ def _index_single_file(
             cur = conn.execute(
                 """
                 INSERT INTO documents (
-                    file_path, rel_path, filename, ext, title, author,
-                    size_bytes, mtime_ns, sha256, page_count, word_count, status, indexed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexed', ?)
+                    file_path, rel_path, filename, ext, title, author, citekey,
+                    size_bytes, mtime_ns, sha256, page_count, word_count, parser_tier, status, indexed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexed', ?)
                 """,
                 (
                     abs_str,
@@ -487,32 +740,95 @@ def _index_single_file(
                     fpath.suffix.lower(),
                     parsed["title"],
                     parsed["author"],
+                    bibtex_key,
                     st.st_size,
                     st.st_mtime_ns,
                     sha256,
                     len(pages),
                     word_count,
+                    effective_tier,
                     _utc_now(),
                 ),
             )
+            assert cur.lastrowid is not None
             doc_id = int(cur.lastrowid)
 
+        active_heading = ""
+        in_references = False
+
         for pg in pages:
+            pg_num = int(pg["page_num"])
             conn.execute(
                 """
                 INSERT INTO pages (doc_id, page_num, text, char_count, low_text, ocr_status)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (doc_id, pg["page_num"], pg["text"], pg["char_count"], pg["low_text"], pg["ocr_status"]),
+                (doc_id, pg_num, pg["text"], pg["char_count"], pg["low_text"], pg["ocr_status"]),
             )
-            page_heading = heading_by_page.get(pg["page_num"], "")
-            for c_idx, chunk_txt in enumerate(_chunk_text(pg["text"])):
+
+            if pg_num in heading_by_page:
+                active_heading = heading_by_page[pg_num]
+            else:
+                for line in pg["text"].splitlines()[:12]:
+                    cand = line.strip().lstrip("#").strip()
+                    if ACADEMIC_HEADING_RE.match(cand):
+                        active_heading = cand
+                        break
+
+            section_path = normalize_section_heading(active_heading)
+            body_text, ref_entries, in_references = _split_body_and_references(
+                pg["text"],
+                already_in_refs=in_references or section_path == "references",
+            )
+
+            for ref_line in ref_entries:
+                doi_m = DOI_RE.search(ref_line)
+                yr_m = YEAR_RE.search(ref_line)
                 conn.execute(
+                    "INSERT INTO doc_references (doc_id, page_no, raw_entry, doi, year) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        doc_id,
+                        pg_num,
+                        ref_line[:800],
+                        doi_m.group(1).rstrip(".,;)]}") if doi_m else "",
+                        int(yr_m.group(1)) if yr_m else None,
+                    ),
+                )
+
+            block_spans = pg.get("block_spans") or []
+            chunk_section = "references" if (in_references and not body_text.strip()) else section_path
+            for c_idx, (chunk_txt, char_start, char_end) in enumerate(_chunk_text_with_spans(body_text)):
+                breadcrumb = f"[{bibtex_key} | {chunk_section} | hal. {pg_num}]"
+                stored_text = f"{breadcrumb}\n{chunk_txt}"
+                bbox = _union_bbox_for_span(block_spans, char_start, char_end)
+                cur_chunk = conn.execute(
                     """
                     INSERT INTO chunks (doc_id, page_num, chunk_index, heading, filename, text, char_count)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (doc_id, pg["page_num"], c_idx, page_heading, fpath.name, chunk_txt, len(chunk_txt)),
+                    (doc_id, pg_num, c_idx, active_heading, fpath.name, stored_text, len(stored_text)),
+                )
+                assert cur_chunk.lastrowid is not None
+                chunk_id = int(cur_chunk.lastrowid)
+                chunk_hash = hashlib.sha256(chunk_txt.encode("utf-8")).hexdigest()[:16]
+                conn.execute(
+                    """
+                    INSERT INTO chunk_provenance (
+                        chunk_id, doc_id, bibtex_key, section_path, page_no,
+                        bbox_json, char_start, char_end, sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        chunk_id,
+                        doc_id,
+                        bibtex_key,
+                        chunk_section,
+                        pg_num,
+                        json.dumps(bbox),
+                        char_start,
+                        char_end,
+                        chunk_hash,
+                    ),
                 )
 
         for seq, (level, htitle, hpage) in enumerate(outlines):
@@ -548,6 +864,70 @@ def _prune_deleted(conn: sqlite3.Connection, live_paths: set[str]) -> int:
     return len(to_delete)
 
 
+def extract_pdf_annotations(pdf_path: Path) -> list[dict[str, Any]]:
+    """Extract highlights, notes, and underlines from a PDF with normalized bbox coordinates."""
+    path = Path(pdf_path).resolve()
+    if not path.is_file() or path.suffix.lower() != ".pdf":
+        return []
+    out: list[dict[str, Any]] = []
+    with fitz.open(str(path)) as doc:
+        for page_idx, page in enumerate(doc, start=1):
+            pw = max(1.0, float(page.rect.width))
+            ph = max(1.0, float(page.rect.height))
+            annots = page.annots()
+            if not annots:
+                continue
+            for annot in annots:
+                rect = annot.rect
+                bbox_norm = [
+                    round(max(0.0, min(1.0, rect.x0 / pw)), 4),
+                    round(max(0.0, min(1.0, rect.y0 / ph)), 4),
+                    round(max(0.0, min(1.0, rect.x1 / pw)), 4),
+                    round(max(0.0, min(1.0, rect.y1 / ph)), 4),
+                ]
+                info = annot.info or {}
+                highlighted = ""
+                try:
+                    highlighted = page.get_text("text", clip=rect).strip()
+                except Exception:
+                    highlighted = ""
+                kind_tuple = annot.type or (0, "unknown")
+                kind_name = str(kind_tuple[1] if len(kind_tuple) > 1 else kind_tuple[0])
+                content = str(info.get("content") or "").strip()
+                if not content and not highlighted:
+                    continue
+                out.append(
+                    {
+                        "page_num": page_idx,
+                        "kind": kind_name,
+                        "author": str(info.get("title") or "").strip(),
+                        "content": content,
+                        "highlighted_text": highlighted,
+                        "bbox_norm": bbox_norm,
+                    }
+                )
+    return out
+
+
+def list_indexed_documents(workspace_root: Path) -> list[dict[str, Any]]:
+    """Return indexed documents with parser tier and retraction metadata."""
+    root = Path(workspace_root).resolve()
+    conn = connect_db(get_db_path(root))
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, filename, rel_path, title, author, year, doi, citekey,
+                   page_count, word_count, parser_tier, retraction_status,
+                   retraction_note, indexed_at
+            FROM documents
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
 def get_sync_status(workspace_root: Path) -> dict[str, Any]:
     root = Path(workspace_root).resolve()
     db_path = get_db_path(root)
@@ -556,9 +936,14 @@ def get_sync_status(workspace_root: Path) -> dict[str, Any]:
         doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         page_count = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
         chunk_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        prov_count = conn.execute("SELECT COUNT(*) FROM chunk_provenance").fetchone()[0]
+        ref_count = conn.execute("SELECT COUNT(*) FROM doc_references").fetchone()[0]
         outline_count = conn.execute("SELECT COUNT(*) FROM outlines").fetchone()[0]
         figure_count = conn.execute("SELECT COUNT(*) FROM figures").fetchone()[0]
         low_text_pages = conn.execute("SELECT COUNT(*) FROM pages WHERE low_text = 1").fetchone()[0]
+        retracted_docs = conn.execute(
+            "SELECT COUNT(*) FROM documents WHERE retraction_status = 'retracted'"
+        ).fetchone()[0]
         meta_row = conn.execute("SELECT value FROM sync_meta WHERE key = 'last_sync_at'").fetchone()
         last_sync_at = meta_row[0] if meta_row else None
     finally:
@@ -576,9 +961,12 @@ def get_sync_status(workspace_root: Path) -> dict[str, Any]:
         "total_documents": int(doc_count),
         "total_pages": int(page_count),
         "total_chunks": int(chunk_count),
+        "total_provenance": int(prov_count),
+        "total_doc_references": int(ref_count),
         "total_outlines": int(outline_count),
         "total_figures": int(figure_count),
         "low_text_pages": int(low_text_pages),
+        "retracted_documents": int(retracted_docs),
         "last_sync_at": last_sync_at,
         "background_running": bg_running,
         "last_background_result": last_bg,
@@ -591,12 +979,24 @@ def sync_workspace(
     mode: str = "incremental",
     max_seconds: float = 20.0,
     file_path: str | None = None,
+    ocr_fallback: bool = False,
+    parser_tier: str = "lite",
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Run workspace indexing in incremental, background, status, or reindex_file mode."""
+    """Run workspace indexing in incremental, local_pdf, background, status, list_docs, or reindex_file mode."""
     root = Path(workspace_root).resolve()
 
     if mode == "status":
         return get_sync_status(root)
+
+    if mode == "list_docs":
+        docs = list_indexed_documents(root)
+        return {
+            "mode": "list_docs",
+            "workspace_root": str(root),
+            "count": len(docs),
+            "documents": docs,
+        }
 
     if mode == "reindex_file":
         if not file_path:
@@ -611,7 +1011,15 @@ def sync_workspace(
             raise ValueError(f"Cannot index zero-byte file: {target.name}")
         conn = connect_db(get_db_path(root))
         try:
-            action, zotero_enriched = _index_single_file(conn, root, target, st, force=True)
+            action, zotero_enriched = _index_single_file(
+                conn,
+                root,
+                target,
+                st,
+                force=True,
+                ocr_fallback=ocr_fallback,
+                parser_tier=parser_tier,
+            )
             with conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO sync_meta (key, value, updated_at) VALUES ('last_sync_at', ?, ?)",
@@ -639,7 +1047,13 @@ def sync_workspace(
                 }
 
             def _worker() -> None:
-                res = sync_workspace(root, mode="incremental", max_seconds=max_seconds)
+                res = sync_workspace(
+                    root,
+                    mode="incremental",
+                    max_seconds=max_seconds,
+                    ocr_fallback=ocr_fallback,
+                    parser_tier=parser_tier,
+                )
                 with _BG_LOCK:
                     _BG_STATUS[key] = res
 
@@ -653,7 +1067,7 @@ def sync_workspace(
             "workspace_root": key,
         }
 
-    if mode != "incremental":
+    if mode not in ("incremental", "local_pdf"):
         raise ValueError(f"Unsupported sync mode: {mode}")
 
     t0 = time.monotonic()
@@ -671,6 +1085,9 @@ def sync_workspace(
         deleted = _prune_deleted(conn, live_paths)
         deferred_zotero: list[dict[str, Any]] = []
         for idx, (fpath, st) in enumerate(files):
+            if cancel_event is not None and cancel_event.is_set():
+                remaining = len(files) - idx
+                break
             if idx > 0 and max_seconds > 0 and (time.monotonic() - t0) >= max_seconds:
                 remaining = len(files) - idx
                 break
@@ -682,6 +1099,8 @@ def sync_workspace(
                     st,
                     force=False,
                     defer_zotero_records=deferred_zotero,
+                    ocr_fallback=ocr_fallback,
+                    parser_tier=parser_tier,
                 )
                 if action == "indexed":
                     indexed += 1
@@ -705,7 +1124,7 @@ def sync_workspace(
 
     elapsed = round(time.monotonic() - t0, 4)
     return {
-        "mode": "incremental",
+        "mode": mode,
         "status": "partial" if remaining > 0 else "completed",
         "indexed": indexed,
         "skipped": skipped,
