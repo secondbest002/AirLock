@@ -2372,58 +2372,57 @@ mod tests {
         let recipe = sample_memory(
             "mem-recipe-rust",
             Some("ws-1"),
-            "recipe",
             "rust cargo check",
+            "Run cargo test --lib before committing rust changes",
             "verified_run",
             "trusted",
-            "Run cargo test --lib before committing rust changes",
         );
         store.upsert_memory(recipe).expect("upsert recipe");
 
-        let user_prof = sample_memory(
+        let mut user_prof = sample_memory(
             "mem-prof-user",
             None,
-            "profile",
             "pref:language",
+            "Respond in Indonesian for rust and architecture discussions",
             "user_rule",
             "trusted",
-            "Respond in Indonesian for rust and architecture discussions",
         );
+        user_prof.tier = "profile".to_string();
         store.upsert_memory(user_prof).expect("upsert user profile");
 
-        let proj_prof = sample_memory(
+        let mut proj_prof = sample_memory(
             "mem-prof-proj",
             Some("ws-1"),
-            "profile",
             "pref:architecture_bias",
+            "Keep rust backend lean with zero extra runtime dependencies",
             "user_rule",
             "trusted",
-            "Keep rust backend lean with zero extra runtime dependencies",
         );
+        proj_prof.tier = "profile".to_string();
         store.upsert_memory(proj_prof).expect("upsert project profile");
 
-        let candidate_prof = sample_memory(
+        let mut candidate_prof = sample_memory(
             "mem-prof-cand",
             Some("ws-1"),
-            "profile",
             "pref:commit_style",
+            "Prefer conventional commits for rust workspace changes",
             "agent_inferred",
             "candidate",
-            "Prefer conventional commits for rust workspace changes",
         );
+        candidate_prof.tier = "profile".to_string();
         store
             .upsert_memory(candidate_prof)
             .expect("upsert candidate profile");
 
-        let quarantined_prof = sample_memory(
+        let mut quarantined_prof = sample_memory(
             "mem-prof-quar",
             Some("ws-1"),
-            "profile",
             "pref:secret_bad",
+            "Never show quarantined rust preference",
             "agent_inferred",
             "quarantined",
-            "Never show quarantined rust preference",
         );
+        quarantined_prof.tier = "profile".to_string();
         store
             .upsert_memory(quarantined_prof)
             .expect("upsert quarantined profile");
