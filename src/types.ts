@@ -1,7 +1,8 @@
 export type GuardrailMode = "read_only" | "safe_edit" | "autonomous";
 export type CommandExecutionPolicy = "guarded" | "allowlist" | "hitl";
 export type WebMcpExecutionMode = "chat" | "task" | "efficiency" | "accuracy" | "hardcore";
-export type AgentProvider = "gemini" | "openai_compat" | "anthropic";
+export type AgentProvider = "antigravity" | "gemini" | "openai_compat" | "anthropic";
+export type AgyEffort = "" | "low" | "medium" | "high" | "xhigh" | "max";
 export type GeminiThinkingMode = "auto" | "off" | "low" | "medium" | "high";
 export type ExecutionMode = "direct" | "plan_first";
 export type ArtifactKind = "implementation_plan" | "task_list" | "walkthrough" | "review_note";
@@ -483,6 +484,109 @@ export interface DashboardSnapshot {
   webmcp_auto_verify_on_edit: boolean;
   webmcp_auto_handoff_dir: boolean;
   webmcp_allow_image_content: boolean;
+  agy_binary_path?: string;
+  agy_model?: string;
+  agy_effort?: AgyEffort;
+  agy_sandbox?: boolean;
+  agy_installed?: boolean;
+  automations_active_count?: number;
+}
+
+export interface AgyStatusSummary {
+  installed: boolean;
+  binary_path: string | null;
+  version: string | null;
+  usage_text: string | null;
+  airlock_mcp_registered: boolean;
+  error: string | null;
+}
+
+export type AutomationTriggerKind = "cron" | "interval" | "manual" | "webhook";
+export type AutomationActionKind =
+  | "shell"
+  | "mcp_tool"
+  | "agent_agy"
+  | "preflight_then_agent"
+  | "agent_local";
+
+export interface AutomationSummary {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  workspace_alias: string;
+  trigger_kind: AutomationTriggerKind;
+  interval_mins: number;
+  cron_expr: string;
+  webhook_secret: string;
+  action_kind: AutomationActionKind;
+  shell_command: string;
+  preflight_trigger: "on_nonzero" | "on_output" | "always";
+  mcp_tool_name: string;
+  mcp_tool_args_json: string;
+  prompt: string;
+  model_override: string;
+  effort_override: string;
+  guardrail_override: GuardrailMode | null;
+  use_worktree: boolean;
+  agy_sandbox: boolean;
+  timeout_secs: number;
+  overlap_policy: "skip_if_running" | "allow_parallel";
+  catch_up_policy: "skip_missed" | "run_once_on_wake";
+  notify_webhook_url: string;
+  save_artifact: boolean;
+  paused_reason: string | null;
+  next_run_epoch: number | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  is_running: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationInput {
+  id?: string | null;
+  name: string;
+  description: string;
+  enabled: boolean;
+  workspace_alias: string;
+  trigger_kind: AutomationTriggerKind;
+  interval_mins: number;
+  cron_expr: string;
+  webhook_secret: string;
+  action_kind: AutomationActionKind;
+  shell_command: string;
+  preflight_trigger: "on_nonzero" | "on_output" | "always";
+  mcp_tool_name: string;
+  mcp_tool_args_json: string;
+  prompt: string;
+  model_override: string;
+  effort_override: string;
+  guardrail_override: GuardrailMode | null;
+  use_worktree: boolean;
+  agy_sandbox: boolean;
+  timeout_secs: number;
+  overlap_policy: "skip_if_running" | "allow_parallel";
+  catch_up_policy: "skip_missed" | "run_once_on_wake";
+  notify_webhook_url: string;
+  save_artifact: boolean;
+}
+
+export interface AutomationRunRecord {
+  id: string;
+  automation_id: string;
+  automation_name: string;
+  trigger_source: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number;
+  exit_code: number | null;
+  summary: string;
+  output_text: string;
+  worktree_branch: string | null;
+  artifact_id: string | null;
+  error_text: string | null;
 }
 
 export interface ToolStepTrace {

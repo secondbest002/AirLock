@@ -232,6 +232,9 @@ async fn main() {
     println!(" Tailscale Hint : tailscale funnel --bg {port}");
     println!("============================================================");
 
+    // Spawn background task automation scheduler
+    tauri_mcp_hub::automations::spawn_automation_scheduler(state.clone());
+
     // Background GC loop (expired MCP tasks, stale OAuth, idle LSP & downstream MCPs)
     let state_gc = state.clone();
     tokio::spawn(async move {
@@ -258,6 +261,8 @@ async fn main() {
     // Wait for Ctrl+C / SIGTERM
     let _ = tokio::signal::ctrl_c().await;
     println!("\n[airlock-headless] Shutting down...");
+    state.automations.cancel_all_runs().await;
+    state.agy_acp.shutdown_all().await;
     mcp_server::stop_server(&state).await;
 }
 

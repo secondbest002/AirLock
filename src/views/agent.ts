@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { $, setToast, switchTab } from "../dom";
 import { renderMarkdownInto } from "../markdown";
 import type {
+  AgyStatusSummary,
   AgentAttachment,
   AgentChunkV2Payload,
   AgentProvider,
@@ -104,6 +105,9 @@ function setAgentDrawerOpen(open: boolean, persist = true): void {
 }
 
 const DEFAULT_MODELS: Record<AgentProvider, Array<{ id: string; label: string }>> = {
+  antigravity: [
+    { id: "", label: "CLI Default Model (recommended)" },
+  ],
   gemini: [
     { id: "gemini-2.5-flash", label: "gemini-2.5-flash (Cepat & Hemat)" },
     { id: "gemini-2.5-pro", label: "gemini-2.5-pro (Reasoning Kompleks)" },
@@ -314,7 +318,7 @@ export function renderRunsStrip(runs: AgentRunSummary[]): void {
 
 function getSelectedProvider(): AgentProvider {
   const val = ($("agent-provider") as HTMLSelectElement).value;
-  if (val === "openai_compat" || val === "anthropic") return val;
+  if (val === "antigravity" || val === "openai_compat" || val === "anthropic") return val;
   return "gemini";
 }
 
@@ -326,9 +330,56 @@ function getSelectedModelId(): string {
 
 function hasSavedKeyForProvider(snap: DashboardSnapshot | null, prov: AgentProvider): boolean {
   if (!snap) return false;
+  if (prov === "antigravity") return Boolean(snap.agy_installed);
   if (prov === "openai_compat") return snap.has_openai_api_key;
   if (prov === "anthropic") return snap.has_anthropic_api_key;
   return snap.has_gemini_api_key;
+}
+
+let agyStatusProbeInFlight = false;
+let agyStatusLastProbed = false;
+
+async function refreshAgyStatusPanel(includeUsage: boolean): Promise<void> {
+  if (agyStatusProbeInFlight) return;
+  agyStatusProbeInFlight = true;
+  const badge = document.getElementById("agy-status-badge");
+  const mcpBadge = document.getElementById("agy-mcp-badge");
+  const detail = document.getElementById("agy-status-detail");
+  const usageOut = document.getElementById("agy-usage-output");
+  try {
+    const status = await invoke<AgyStatusSummary>("get_agy_status", { includeUsage });
+    agyStatusLastProbed = true;
+    if (badge) {
+      badge.textContent = status.installed
+        ? `agy ${status.version ?? "ready"}`
+        : "agy not found";
+      badge.className = `badge ${status.installed ? "badge-ok" : "badge-warn"}`;
+    }
+    if (mcpBadge) {
+      mcpBadge.textContent = status.airlock_mcp_registered
+        ? "MCP: airlock registered"
+        : "MCP: not registered";
+    }
+    if (detail) {
+      detail.textContent = status.binary_path
+        ? `Path: ${status.binary_path}${status.error ? ` · ${status.error}` : ""}`
+        : status.error ?? "Binary agy tidak ditemukan di PATH.";
+    }
+    if (includeUsage && usageOut) {
+      usageOut.hidden = false;
+      usageOut.textContent = status.usage_text || status.error || "(tidak ada output usage)";
+    }
+  } catch (err) {
+    if (badge) {
+      badge.textContent = "probe error";
+      badge.className = "badge badge-warn";
+    }
+    if (detail) {
+      detail.textContent = String(err);
+    }
+  } finally {
+    agyStatusProbeInFlight = false;
+  }
 }
 
 function populateModelSelect(prov: AgentProvider, preferredModel?: string): void {
@@ -364,8 +415,32 @@ function populateModelSelect(prov: AgentProvider, preferredModel?: string): void
 }
 
 function syncProviderFieldsUi(prov: AgentProvider, snap: DashboardSnapshot | null): void {
+  const antigravityBox = document.getElementById("antigravity-fields");
+  if (antigravityBox) antigravityBox.hidden = prov !== "antigravity";
+  const keyGroup = document.getElementById("agent-api-key-group");
+  if (keyGroup) keyGroup.hidden = prov === "antigravity";
   $("openai-compat-fields").hidden = prov !== "openai_compat";
   $("gemini-thinking-group").hidden = prov !== "gemini";
+
+  if (prov === "antigravity") {
+    if (snap) {
+      const effortEl = document.getElementById("agy-effort") as HTMLSelectElement | null;
+      if (effortEl && document.activeElement !== effortEl) {
+        effortEl.value = snap.agy_effort ?? "";
+      }
+      const binEl = document.getElementById("agy-binary-path") as HTMLInputElement | null;
+      if (binEl && document.activeElement !== binEl) {
+        binEl.value = snap.agy_binary_path ?? "";
+      }
+      const sbxEl = document.getElementById("toggle-agy-sandbox") as HTMLInputElement | null;
+      if (sbxEl && document.activeElement !== sbxEl) {
+        sbxEl.checked = snap.agy_sandbox ?? true;
+      }
+    }
+    if (!agyStatusLastProbed) {
+      void refreshAgyStatusPanel(false);
+    }
+  }
 
   const keyInput = $("agent-api-key") as HTMLInputElement;
   const hasKey = hasSavedKeyForProvider(snap, prov);
@@ -387,9 +462,21 @@ function syncProviderFieldsUi(prov: AgentProvider, snap: DashboardSnapshot | nul
 
 function syncProviderPill(snap: DashboardSnapshot | null): void {
   const prov = getSelectedProvider();
-  const model = getSelectedModelId() || (snap ? snap.gemini_model : "gemini-2.5-flash");
+  const model =
+    getSelectedModelId() ||
+    (prov === "antigravity"
+      ? "CLI Default"
+      : snap
+        ? snap.gemini_model
+        : "gemini-2.5-flash");
   const prefix =
-    prov === "openai_compat" ? "OpenAI-Compat" : prov === "anthropic" ? "Claude" : "Gemini";
+    prov === "antigravity"
+      ? "Antigravity"
+      : prov === "openai_compat"
+        ? "OpenAI-Compat"
+        : prov === "anthropic"
+          ? "Claude"
+          : "Gemini";
   const labelEl = document.getElementById("provider-pill-label");
   if (labelEl) {
     labelEl.textContent = `${prefix} · ${model}`;
@@ -886,11 +973,13 @@ export function renderAgentView(snap: DashboardSnapshot): void {
   const modelSel = $("agent-model") as HTMLSelectElement;
   const activeProv = getSelectedProvider();
   const targetModel =
-    activeProv === "openai_compat"
-      ? snap.openai_model
-      : activeProv === "anthropic"
-        ? snap.anthropic_model
-        : snap.gemini_model;
+    activeProv === "antigravity"
+      ? (snap.agy_model ?? "")
+      : activeProv === "openai_compat"
+        ? snap.openai_model
+        : activeProv === "anthropic"
+          ? snap.anthropic_model
+          : snap.gemini_model;
 
   if (lastRenderedProvider !== activeProv) {
     lastRenderedProvider = activeProv;
@@ -1050,11 +1139,13 @@ export async function initAgentView(
     const prov = getSelectedProvider();
     lastRenderedProvider = prov;
     const savedModel = lastSnap
-      ? prov === "openai_compat"
-        ? lastSnap.openai_model
-        : prov === "anthropic"
-          ? lastSnap.anthropic_model
-          : lastSnap.gemini_model
+      ? prov === "antigravity"
+        ? (lastSnap.agy_model ?? "")
+        : prov === "openai_compat"
+          ? lastSnap.openai_model
+          : prov === "anthropic"
+            ? lastSnap.anthropic_model
+            : lastSnap.gemini_model
       : undefined;
     populateModelSelect(prov, savedModel);
     syncProviderFieldsUi(prov, lastSnap);
@@ -1093,6 +1184,12 @@ export async function initAgentView(
     const maxSteps = Number.isFinite(parsedSteps) ? Math.min(30, Math.max(4, parsedSteps)) : 16;
     const parsedBudget = Number.parseInt(($("agent-turn-timeout-input") as HTMLInputElement).value, 10);
     const turnBudget = Number.isFinite(parsedBudget) ? Math.min(600, Math.max(30, parsedBudget)) : 180;
+    const agyBinaryPath =
+      (document.getElementById("agy-binary-path") as HTMLInputElement | null)?.value.trim() ?? null;
+    const agyEffort =
+      (document.getElementById("agy-effort") as HTMLSelectElement | null)?.value ?? null;
+    const agySandbox =
+      (document.getElementById("toggle-agy-sandbox") as HTMLInputElement | null)?.checked ?? null;
 
     const snap = await invoke<DashboardSnapshot>("configure_agent_provider", {
       provider: prov,
@@ -1104,6 +1201,9 @@ export async function initAgentView(
       agentMaxSteps: maxSteps,
       agentTurnTimeoutSecs: turnBudget,
       streamIdleTimeoutSecs: null,
+      agyBinaryPath,
+      agyEffort,
+      agySandbox,
     });
     if (overrideApiKey === undefined && apiKey.length > 0) {
       keyEl.value = "";
@@ -1111,6 +1211,30 @@ export async function initAgentView(
     onSnapshot(snap);
     return snap;
   };
+
+  document.getElementById("btn-check-agy-usage")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-check-agy-usage") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      await refreshAgyStatusPanel(true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-register-agy-mcp")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-register-agy-mcp") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const msg = await invoke<string>("register_airlock_mcp_in_agy");
+      setToast(msg);
+      await refreshAgyStatusPanel(false);
+    } catch (err) {
+      setToast(`Gagal mendaftarkan Airlock MCP ke agy: ${String(err)}`, "warn");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   $("btn-save-agent").addEventListener("click", async () => {
     try {

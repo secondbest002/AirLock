@@ -72,6 +72,10 @@ pub async fn clear_agent_history(
         .agent_manager
         .clear_history(clean_sid.as_deref())
         .await;
+    state
+        .agy_acp
+        .reset_session(clean_sid.as_deref())
+        .await;
     if clean_sid.is_none() || clean_sid.as_deref() == Some("default") {
         state.gemini_config.write().await.history.clear();
         state.openai_history.write().await.clear();
@@ -170,6 +174,7 @@ pub async fn fetch_gemini_models(
     agent_fetch_models(&state.http_client, api_key).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn configure_agent_provider(
     state: State<'_, Arc<AppState>>,
@@ -182,9 +187,15 @@ pub async fn configure_agent_provider(
     agent_max_steps: Option<usize>,
     agent_turn_timeout_secs: Option<u64>,
     stream_idle_timeout_secs: Option<u64>,
+    agy_binary_path: Option<String>,
+    agy_effort: Option<String>,
+    agy_sandbox: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
     let prov = provider.trim().to_string();
-    if !matches!(prov.as_str(), "gemini" | "openai_compat" | "anthropic") {
+    if !matches!(
+        prov.as_str(),
+        "antigravity" | "gemini" | "openai_compat" | "anthropic"
+    ) {
         return Err(format!("Provider agent tidak dikenal: {prov}"));
     }
 
@@ -217,9 +228,24 @@ pub async fn configure_agent_provider(
                 app_cfg.openai_base_url = trimmed_bu.to_string();
             }
         }
+        if let Some(ref agy_bin) = agy_binary_path {
+            app_cfg.agy_binary_path = agy_bin.trim().to_string();
+        }
+        if let Some(ref eff) = agy_effort {
+            let norm = eff.trim().to_ascii_lowercase();
+            if !matches!(norm.as_str(), "" | "low" | "medium" | "high" | "xhigh" | "max") {
+                return Err(format!("Effort Antigravity tidak valid: {norm}"));
+            }
+            app_cfg.agy_effort = norm;
+        }
+        if let Some(sbx) = agy_sandbox {
+            app_cfg.agy_sandbox = sbx;
+        }
         if let Some(ref m) = model {
             let m_trim = m.trim();
-            if !m_trim.is_empty() {
+            if prov == "antigravity" {
+                app_cfg.agy_model = m_trim.to_string();
+            } else if !m_trim.is_empty() {
                 match prov.as_str() {
                     "openai_compat" => app_cfg.openai_model = m_trim.to_string(),
                     "anthropic" => app_cfg.anthropic_model = m_trim.to_string(),
@@ -236,7 +262,7 @@ pub async fn configure_agent_provider(
         }
     }
 
-    if !key_trim.is_empty() {
+    if !key_trim.is_empty() && prov != "antigravity" {
         let mut secs = state.provider_secrets.write().await;
         match prov.as_str() {
             "openai_compat" => {
@@ -280,6 +306,10 @@ pub async fn fetch_provider_models(
 ) -> Result<Vec<GeminiModelInfo>, String> {
     let trimmed_key = api_key.trim().to_string();
     match provider.trim() {
+        "antigravity" => {
+            let custom_bin = state.config.read().await.agy_binary_path.clone();
+            crate::agy_bridge::fetch_agy_models(Some(&custom_bin)).await
+        }
         "anthropic" => Ok(providers::anthropic_known_models()),
         "openai_compat" => {
             let eff_base = base_url
@@ -533,4 +563,25 @@ pub async fn list_agent_worktrees(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<crate::worktree::WorktreeHandle>, String> {
     Ok(state.agent_manager.list_worktrees().await)
+}
+
+#[tauri::command]
+pub async fn get_agy_status(
+    state: State<'_, Arc<AppState>>,
+    include_usage: Option<bool>,
+) -> Result<crate::agy_bridge::AgyStatusSummary, String> {
+    let custom_bin = state.config.read().await.agy_binary_path.clone();
+    Ok(crate::agy_bridge::probe_agy_status(
+        Some(&custom_bin),
+        include_usage.unwrap_or(false),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn register_airlock_mcp_in_agy(
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let custom_bin = state.config.read().await.agy_binary_path.clone();
+    crate::agy_bridge::register_airlock_mcp_in_agy(&state, Some(&custom_bin)).await
 }

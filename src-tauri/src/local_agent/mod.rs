@@ -515,6 +515,93 @@ pub async fn run_agent_turn(
     run_agent_turn_with_options(state, prompt, attachments, None, None, None).await
 }
 
+pub(crate) async fn run_local_api_agent_turn(
+    state: Arc<AppState>,
+    prompt: String,
+    session_id: String,
+    workspace_alias: String,
+    model_override: Option<String>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<ProviderTurnOutcome, String> {
+    let target_ws = resolve_workspace(&state, Some(&workspace_alias), None).await?;
+    let provider = {
+        let cfg_prov = state.config.read().await.agent_provider.clone();
+        if cfg_prov.trim() != "antigravity" {
+            cfg_prov
+        } else {
+            let secs = state.provider_secrets.read().await;
+            if secs.has_key_for("gemini") {
+                "gemini".to_string()
+            } else if secs.has_key_for("anthropic") {
+                "anthropic".to_string()
+            } else {
+                "openai_compat".to_string()
+            }
+        }
+    };
+    let app_handle = state.app_handle.read().await.clone();
+    let run_ctx = RunContext {
+        run_id: format!("auto_{}", &AppState::generate_token()[..8]),
+        parent_run_id: None,
+        session_id,
+        workspace_id: target_ws.id.clone(),
+        workspace_alias: target_ws.alias.clone(),
+        workspace_clean_path: target_ws.clean_path.clone(),
+        execution_mode: "delegated_execute".to_string(),
+        depth: 0,
+        turn_group_id: format!("auto-{}", &AppState::generate_token()[..8]),
+        subagent_counter: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        acp_event_tx: None,
+        model_override,
+    };
+    let system_prompt = build_agent_system_prompt(&state, &target_ws.canon_root, &run_ctx).await;
+    let tools = providers::all_mcp_tools(&state).await;
+    match provider.trim() {
+        "openai_compat" => {
+            providers::run_openai_compat_turn(
+                state,
+                prompt,
+                Vec::new(),
+                system_prompt,
+                tools,
+                app_handle,
+                cancel_rx,
+                false,
+                run_ctx,
+            )
+            .await
+        }
+        "anthropic" => {
+            providers::run_anthropic_turn(
+                state,
+                prompt,
+                Vec::new(),
+                system_prompt,
+                tools,
+                app_handle,
+                cancel_rx,
+                false,
+                run_ctx,
+            )
+            .await
+        }
+        _ => {
+            run_gemini_turn(
+                state,
+                prompt,
+                Vec::new(),
+                system_prompt,
+                tools,
+                app_handle,
+                cancel_rx,
+                false,
+                run_ctx,
+            )
+            .await
+        }
+    }
+}
+
 pub async fn run_agent_turn_with_options(
     state: Arc<AppState>,
     prompt: String,
@@ -638,6 +725,13 @@ pub fn run_subagent_turn<'a>(
             let cfg = state.config.read().await;
             let gem_model = state.gemini_config.read().await.model.clone();
             let active_model = match cfg.agent_provider.trim() {
+                "antigravity" => {
+                    if cfg.agy_model.trim().is_empty() {
+                        "default".to_string()
+                    } else {
+                        cfg.agy_model.clone()
+                    }
+                }
                 "openai_compat" => cfg.openai_model.clone(),
                 "anthropic" => cfg.anthropic_model.clone(),
                 _ => gem_model,
@@ -781,6 +875,13 @@ async fn execute_agent_turn_or_resume(
         let cfg = state.config.read().await;
         let gem_model = state.gemini_config.read().await.model.clone();
         let active_model = match cfg.agent_provider.trim() {
+            "antigravity" => {
+                if cfg.agy_model.trim().is_empty() {
+                    "default".to_string()
+                } else {
+                    cfg.agy_model.clone()
+                }
+            }
             "openai_compat" => cfg.openai_model.clone(),
             "anthropic" => cfg.anthropic_model.clone(),
             _ => gem_model,
@@ -928,6 +1029,18 @@ async fn run_agent_turn_inner(
 ) -> Result<ProviderTurnOutcome, String> {
     let app_handle = state.app_handle.read().await.clone();
     let provider = state.config.read().await.agent_provider.clone();
+    if provider.trim() == "antigravity" {
+        return crate::agy_bridge::run_agy_acp_turn(
+            state,
+            prompt,
+            attachments,
+            app_handle,
+            cancel_rx,
+            root_path,
+            run_ctx,
+        )
+        .await;
+    }
     let system_prompt = build_agent_system_prompt(&state, root_path, &run_ctx).await;
     let all_tools = providers::all_mcp_tools(&state).await;
     let tools = if run_ctx.depth > 0 || run_ctx.execution_mode == "delegated_read_only" {
@@ -1545,12 +1658,17 @@ async fn run_gemini_turn(
 mod tests;
 
 pub async fn has_delegation_provider_ready(state: &AppState) -> bool {
-    let (provider, openai_base_url) = {
+    let (provider, openai_base_url, agy_bin) = {
         let cfg = state.config.read().await;
-        (cfg.agent_provider.clone(), cfg.openai_base_url.clone())
+        (
+            cfg.agent_provider.clone(),
+            cfg.openai_base_url.clone(),
+            cfg.agy_binary_path.clone(),
+        )
     };
     let secs = state.provider_secrets.read().await;
     match provider.trim() {
+        "antigravity" => crate::agy_bridge::resolve_agy_binary(Some(&agy_bin)).is_some(),
         "openai_compat" => {
             secs.has_key_for("openai_compat") || providers::is_local_url(&openai_base_url)
         }
@@ -1560,19 +1678,32 @@ pub async fn has_delegation_provider_ready(state: &AppState) -> bool {
 }
 
 async fn validate_active_delegation_provider(state: &AppState) -> Result<(String, String), String> {
-    let (provider, openai_base_url, openai_model, anthropic_model) = {
+    let (provider, openai_base_url, openai_model, anthropic_model, agy_bin, agy_model) = {
         let cfg = state.config.read().await;
         (
             cfg.agent_provider.clone(),
             cfg.openai_base_url.clone(),
             cfg.openai_model.clone(),
             cfg.anthropic_model.clone(),
+            cfg.agy_binary_path.clone(),
+            cfg.agy_model.clone(),
         )
     };
     let gem_model = state.gemini_config.read().await.model.clone();
     let secs = state.provider_secrets.read().await;
 
     match provider.trim() {
+        "antigravity" => {
+            if crate::agy_bridge::resolve_agy_binary(Some(&agy_bin)).is_none() {
+                return Err("Binary `agy` tidak ditemukan untuk provider Antigravity.".to_string());
+            }
+            let effective = if agy_model.trim().is_empty() {
+                "default".to_string()
+            } else {
+                agy_model
+            };
+            Ok((provider, effective))
+        }
         "openai_compat" => {
             if !secs.has_key_for("openai_compat") && !providers::is_local_url(&openai_base_url) {
                 return Err("OpenAI-Compatible API key belum dikonfigurasi pada Airlock desktop UI.".to_string());

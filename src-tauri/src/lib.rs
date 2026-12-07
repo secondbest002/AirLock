@@ -1,8 +1,10 @@
 pub mod acp_server;
 pub mod agent_manager;
+pub mod agy_bridge;
 pub mod approval_channel;
 pub mod artifacts;
 pub mod ast_rewrite;
+pub mod automations;
 pub mod chat_store;
 pub mod checkpoints;
 pub mod command_filters;

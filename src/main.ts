@@ -62,7 +62,13 @@ import {
   renderRunsTab,
   toggleArtifactsPanel,
 } from "./views/artifacts";
-import { appendAuditIncremental, initAuditView, renderAuditList } from "./views/audit";
+import { initAuditView, renderAuditList, appendAuditIncremental } from "./views/audit";
+import {
+  handleAutomationUpdatedEvent,
+  initAutomationsView,
+  openNewAutomationModal,
+  renderAutomationsView,
+} from "./views/automations";
 import {
   appendTrafficIncremental,
   appendTunnelLogIncremental,
@@ -169,6 +175,10 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   $("rail-hub-count").textContent = aggCount > 0 ? `${builtinCount}+${aggCount}` : String(builtinCount);
   $("rail-monitor-count").textContent = String((snap.http_traffic ?? []).length);
   $("audit-count-badge").textContent = String(snap.audit_logs.length);
+  const autoCountEl = document.getElementById("rail-automations-count");
+  if (autoCountEl) {
+    autoCountEl.textContent = String(snap.automations_active_count ?? 0);
+  }
 
   renderStatusbarMeta(snap);
   renderWorkspaceView(snap, renderSnapshot);
@@ -176,6 +186,7 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   renderBridgeView(snap, renderSnapshot);
   renderPluginsView(snap, renderSnapshot);
   renderAuditList(snap.audit_logs, getSnap);
+  renderAutomationsView(snap);
 
   const runs = snap.active_runs ?? [];
   renderRunsStrip(runs);
@@ -226,6 +237,21 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Buka View: Local Agent",
       hint: "Ctrl+1",
       run: () => switchTab("agent"),
+    },
+    {
+      id: "tab-automations",
+      label: "Buka View: Task Automations",
+      hint: "Ctrl+6",
+      run: () => switchTab("automations"),
+    },
+    {
+      id: "new-automation",
+      label: "Create New Task Automation",
+      hint: "Automations",
+      run: () => {
+        switchTab("automations");
+        openNewAutomationModal();
+      },
     },
     {
       id: "tab-bridge",
@@ -758,6 +784,7 @@ async function init(): Promise<void> {
   initBridgeView(getSnap, renderSnapshot, refreshDashboard);
   initPluginsView(getSnap, renderSnapshot);
   initAuditView(getSnap, refreshDashboard);
+  initAutomationsView(getSnap, renderSnapshot);
   initArtifactsView({
     getSessionId: getActiveSessionId,
     onRunPrompt: runProgrammaticTurn,
@@ -776,6 +803,7 @@ async function init(): Promise<void> {
       "3": "hub",
       "4": "monitor",
       "5": "audit",
+      "6": "automations",
     };
     if ((e.ctrlKey || e.metaKey) && tabMap[e.key]) {
       e.preventDefault();
@@ -913,6 +941,10 @@ async function init(): Promise<void> {
     await listen<AgentRunSummary[]>("agent-runs-updated", (event) => {
       renderRunsStrip(event.payload);
       renderRunsTab(event.payload);
+    });
+
+    await listen<unknown>("automation-updated", () => {
+      void handleAutomationUpdatedEvent();
     });
 
     await listen<HooksStatusSummary>("hooks-trust-required", (event) => {

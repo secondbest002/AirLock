@@ -150,7 +150,7 @@ pub async fn handle_resolve_approval(
         .into_response()
 }
 
-async fn resolve_webhook_url(state: &AppState) -> Option<String> {
+pub(crate) async fn resolve_webhook_url(state: &AppState) -> Option<String> {
     if let Ok(env_url) = std::env::var("AIRLOCK_APPROVAL_WEBHOOK_URL") {
         let trimmed = env_url.trim().to_string();
         if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
@@ -172,7 +172,7 @@ fn sign_webhook_payload(secret: &str, body: &str) -> String {
     format!("sha256={:x}", hasher.finalize())
 }
 
-fn spawn_webhook_notification(state: &AppState, url: String, payload: Value) {
+pub(crate) fn spawn_webhook_notification(state: &AppState, url: String, payload: Value) {
     let client = state.http_client.clone();
     let secret = std::env::var("AIRLOCK_APPROVAL_WEBHOOK_SECRET")
         .ok()

@@ -364,6 +364,12 @@ pub struct DashboardSnapshot {
     pub webmcp_auto_verify_on_edit: bool,
     pub webmcp_auto_handoff_dir: bool,
     pub webmcp_allow_image_content: bool,
+    pub agy_binary_path: String,
+    pub agy_model: String,
+    pub agy_effort: String,
+    pub agy_sandbox: bool,
+    pub agy_installed: bool,
+    pub automations_active_count: usize,
     pub usage_summary: crate::usage_ledger::UsageLedgerSummary,
 }
 
@@ -400,6 +406,8 @@ pub struct AppState {
     pub webmcp_harness: crate::webmcp_harness::WebMcpHarnessManager,
     pub handoff_manager: crate::handoff::WorkspaceHandoffManager,
     pub acp_bridge: crate::acp_server::AcpBridgeHandle,
+    pub agy_acp: crate::agy_bridge::AgyAcpClientManager,
+    pub automations: crate::automations::AutomationManager,
     pub http_client: reqwest::Client,
     pub server_port: AtomicU16,
     pub server_running: AtomicBool,
@@ -758,6 +766,10 @@ impl AppState {
             Some(dir) => crate::usage_ledger::UsageLedger::new_persistent(dir),
             None => crate::usage_ledger::UsageLedger::new_none(),
         };
+        let automations = match data_dir_opt.clone() {
+            Some(dir) => crate::automations::AutomationManager::new_persistent(dir),
+            None => crate::automations::AutomationManager::new_in_memory(),
+        };
 
         Self {
             workspace_root: RwLock::new(effective_root),
@@ -785,6 +797,8 @@ impl AppState {
             webmcp_harness: crate::webmcp_harness::WebMcpHarnessManager::default(),
             handoff_manager: crate::handoff::WorkspaceHandoffManager::default(),
             acp_bridge: crate::acp_server::AcpBridgeHandle::default(),
+            agy_acp: crate::agy_bridge::AgyAcpClientManager::default(),
+            automations,
             http_client,
             server_port: AtomicU16::new(server_port),
             server_running: AtomicBool::new(false),
@@ -1278,6 +1292,10 @@ impl AppState {
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
             webmcp_allow_image_content,
+            agy_binary_path,
+            agy_model,
+            agy_effort,
+            agy_sandbox,
         ) = {
             let cfg = self.config.read().await;
             (
@@ -1310,8 +1328,14 @@ impl AppState {
                 cfg.webmcp_auto_verify_on_edit,
                 cfg.webmcp_auto_handoff_dir,
                 cfg.webmcp_allow_image_content,
+                cfg.agy_binary_path.clone(),
+                cfg.agy_model.clone(),
+                cfg.agy_effort.clone(),
+                cfg.agy_sandbox,
             )
         };
+        let agy_installed = crate::agy_bridge::resolve_agy_binary(Some(&agy_binary_path)).is_some();
+        let automations_active_count = self.automations.active_enabled_count();
         let state_default_id = self.default_workspace_id.read().await.clone();
         let default_workspace_id = if !state_default_id.is_empty() {
             state_default_id
@@ -1343,6 +1367,7 @@ impl AppState {
             let ho = secs.has_key_for("openai_compat");
             let ha = secs.has_key_for("anthropic");
             let active = match agent_provider.as_str() {
+                "antigravity" => agy_installed,
                 "openai_compat" => ho,
                 "anthropic" => ha,
                 _ => hg,
@@ -1539,6 +1564,12 @@ impl AppState {
             webmcp_auto_verify_on_edit,
             webmcp_auto_handoff_dir,
             webmcp_allow_image_content,
+            agy_binary_path,
+            agy_model,
+            agy_effort,
+            agy_sandbox,
+            agy_installed,
+            automations_active_count,
             usage_summary,
         }
     }

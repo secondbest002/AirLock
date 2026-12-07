@@ -155,6 +155,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(crate::approval_channel::handle_resolve_approval),
         )
         .route(
+            "/api/automations/:id/trigger",
+            post(crate::automations::handle_trigger_webhook),
+        )
+        .route(
             "/.well-known/oauth-protected-resource",
             get(oauth::handle_oauth_protected_resource),
         )

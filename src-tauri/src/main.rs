@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use tauri_mcp_hub::{
-    acp_server, commands, config::AppConfig, jobs, mcp_server, oauth, plugins, process_util,
-    snapshots, state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
+    acp_server, automations, commands, config::AppConfig, jobs, mcp_server, oauth, plugins,
+    process_util, snapshots, state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -86,6 +86,7 @@ fn main() {
                         .await;
                 }
                 state_for_handle.emit_dashboard().await;
+                automations::spawn_automation_scheduler(state_for_handle.clone());
             });
 
             // Auto-Kill Idle watcher
@@ -179,6 +180,8 @@ fn main() {
                         "quit" => {
                             let app_clone = app.clone();
                             tauri::async_runtime::spawn(async move {
+                                st.automations.cancel_all_runs().await;
+                                st.agy_acp.shutdown_all().await;
                                 jobs::stop_all_jobs(&st).await;
                                 st.mcp_hub.shutdown_all().await;
                                 st.lsp_manager.shutdown_all().await;
@@ -316,7 +319,17 @@ fn main() {
             commands::memory::memory_set_trust,
             commands::memory::memory_promote_to_skill,
             commands::memory::memory_deprecate,
-            commands::memory::memory_delete
+            commands::memory::memory_delete,
+            commands::agent::get_agy_status,
+            commands::agent::register_airlock_mcp_in_agy,
+            commands::automations::list_automations,
+            commands::automations::upsert_automation,
+            commands::automations::toggle_automation,
+            commands::automations::clear_automation_pause,
+            commands::automations::delete_automation,
+            commands::automations::run_automation_now,
+            commands::automations::cancel_automation_run,
+            commands::automations::list_automation_runs
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

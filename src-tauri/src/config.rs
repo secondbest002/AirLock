@@ -62,6 +62,10 @@ fn default_stream_idle_timeout_secs() -> u64 {
     35
 }
 
+fn default_agy_sandbox() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpToolProfile {
@@ -338,6 +342,14 @@ pub struct AppConfig {
     #[serde(default)]
     pub webmcp_allow_image_content: bool,
     #[serde(default)]
+    pub agy_binary_path: String,
+    #[serde(default)]
+    pub agy_model: String,
+    #[serde(default)]
+    pub agy_effort: String,
+    #[serde(default = "default_agy_sandbox")]
+    pub agy_sandbox: bool,
+    #[serde(default)]
     pub schema_version: u32,
 }
 
@@ -394,6 +406,10 @@ impl Default for AppConfig {
             webmcp_auto_verify_on_edit: false,
             webmcp_auto_handoff_dir: default_true(),
             webmcp_allow_image_content: false,
+            agy_binary_path: String::new(),
+            agy_model: String::new(),
+            agy_effort: String::new(),
+            agy_sandbox: default_agy_sandbox(),
             schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
         }
     }
