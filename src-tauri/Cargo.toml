@@ -1,6 +1,6 @@
 [package]
 name = "tauri-mcp-hub"
-version = "0.7.0"
+version = "0.7.1"
 default-run = "tauri-mcp-hub"
 description = "Airlock — Token-Efficient Desktop MCP Bridge, Aggregator & Local Coding Agent"
 authors = ["SmartMCP"]
