@@ -116,14 +116,17 @@ fn main() {
                 tunnel::sync_existing_tailscale_funnel(state_for_handle.clone()).await;
                 let cfgs = state_for_handle.resolved_downstream_mcps().await;
                 if !cfgs.is_empty() {
-                    state_for_handle
-                        .mcp_hub
-                        .refresh_all_with_cache(
-                            &state_for_handle.http_client,
-                            &cfgs,
-                            state_for_handle.mcp_tool_cache_path().as_deref(),
-                        )
-                        .await;
+                    let ready_cfgs = state_for_handle.filter_ready_downstream_mcps(&cfgs).await;
+                    if !ready_cfgs.is_empty() {
+                        state_for_handle
+                            .mcp_hub
+                            .refresh_all_with_cache(
+                                &state_for_handle.http_client,
+                                &ready_cfgs,
+                                state_for_handle.mcp_tool_cache_path().as_deref(),
+                            )
+                            .await;
+                    }
                 }
                 state_for_handle.emit_dashboard().await;
                 automations::spawn_automation_scheduler(state_for_handle.clone());
@@ -346,6 +349,7 @@ fn main() {
             commands::plugins::purge_plugin_runtime,
             commands::plugins::uninstall_plugin,
             commands::plugins::invoke_pack_tool,
+            commands::plugins::list_bundled_plugins,
             commands::plugins::scan_plugin_or_skills,
             commands::plugins::run_plugin_doctor,
             commands::plugins::update_plugin_preview,

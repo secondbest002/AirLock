@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { generateClientPreset, MCP_CLIENT_PRESETS } from "../presets";
+import {
+  PRESET_CATEGORY_LABELS,
+  generateClientPreset,
+  MCP_CLIENT_PRESETS,
+} from "../presets";
 import type { DashboardSnapshot } from "../types";
 
 function makeMockSnap(tunnelUrl: string | null): DashboardSnapshot {
@@ -58,5 +62,122 @@ describe("MCP Client Presets — ChatGPT Web & Dots (Jalur 1)", () => {
     const chatgpt = generateClientPreset("chatgpt-dots", snap, true);
     expect(chatgpt.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=notebook");
     expect(chatgpt.content).not.toContain("super_secret_token_should_not_leak");
+  });
+});
+
+describe("MCP Client Presets — Structured Picker Items", () => {
+  it("gives every preset valid category metadata and non-empty items", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+    for (const opt of MCP_CLIENT_PRESETS) {
+      expect(Object.keys(PRESET_CATEGORY_LABELS)).toContain(opt.category);
+      expect(opt.shortLabel.trim().length).toBeGreaterThan(0);
+      expect(["multi-url", "json"]).toContain(opt.kind);
+
+      const generated = generateClientPreset(opt.id, snap, true);
+      expect(generated.id).toBe(opt.id);
+      expect(generated.kind).toBe(opt.kind);
+      expect(generated.supportsTunnel).toBe(opt.supportsTunnel);
+      expect(generated.setupHint.trim().length).toBeGreaterThan(0);
+      expect(generated.items.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("splits gemini-web into 3 primary and 7 advanced clean single-line copy items with masked secrets", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+    const gemini = generateClientPreset("gemini-web", snap, true);
+
+    const primary = gemini.items.filter((item) => !item.advanced);
+    const advanced = gemini.items.filter((item) => Boolean(item.advanced));
+
+    expect(primary).toHaveLength(3);
+    expect(advanced).toHaveLength(7);
+    expect(gemini.tunnelMissing).toBe(false);
+    expect(gemini.warning).toBeUndefined();
+
+    for (const item of gemini.items) {
+      expect(item.copyValue).not.toMatch(/^\s*#/);
+      expect(item.copyValue).not.toContain("\n");
+    }
+
+    const pathToken = gemini.items.find((i) => i.id === "path-token");
+    const bearerHeader = gemini.items.find((i) => i.id === "bearer-header");
+    expect(pathToken?.sensitive).toBe(true);
+    expect(pathToken?.copyValue).toContain("super_secret_token_should_not_leak");
+    expect(pathToken?.displayValue).not.toContain("super_secret_token_should_not_leak");
+    expect(pathToken?.displayValue).toContain("leak");
+
+    expect(bearerHeader?.sensitive).toBe(true);
+    expect(bearerHeader?.copyValue).toBe("Authorization: Bearer super_secret_token_should_not_leak");
+    expect(bearerHeader?.displayValue).not.toContain("super_secret_token_should_not_leak");
+    expect(bearerHeader?.displayValue).toContain("leak");
+
+    const missing = generateClientPreset("gemini-web", makeMockSnap(null), false);
+    expect(missing.tunnelMissing).toBe(true);
+    expect(missing.warning).toContain("Remote Tunnel belum aktif");
+
+    const quick = generateClientPreset(
+      "gemini-web",
+      makeMockSnap("https://abc.trycloudflare.com"),
+      true
+    );
+    expect(quick.tunnelMissing).toBe(false);
+    expect(quick.warning).toContain("Cloudflare Quick Tunnel");
+  });
+
+  it("splits chatgpt-dots into 4 primary and 2 advanced items without token leakage", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+    const chatgpt = generateClientPreset("chatgpt-dots", snap, true);
+
+    const primary = chatgpt.items.filter((item) => !item.advanced);
+    const advanced = chatgpt.items.filter((item) => Boolean(item.advanced));
+
+    expect(primary).toHaveLength(4);
+    expect(advanced).toHaveLength(2);
+    expect(chatgpt.tunnelMissing).toBe(false);
+    expect(chatgpt.warning).toBeUndefined();
+
+    for (const item of chatgpt.items) {
+      expect(item.copyValue).not.toMatch(/^\s*#/);
+      expect(item.copyValue).not.toContain("\n");
+      expect(item.copyValue).not.toContain("super_secret_token_should_not_leak");
+      if (item.displayValue) {
+        expect(item.displayValue).not.toContain("super_secret_token_should_not_leak");
+      }
+    }
+
+    const quick = generateClientPreset(
+      "chatgpt-dots",
+      makeMockSnap("https://random.trycloudflare.com"),
+      true
+    );
+    expect(quick.warning).toContain("PERINGATAN");
+
+    const missing = generateClientPreset("chatgpt-dots", makeMockSnap(null), false);
+    expect(missing.tunnelMissing).toBe(true);
+    expect(missing.warning).toContain("Remote Tunnel belum aktif");
+  });
+
+  it("generates parseable JSON items and accurate supportsTunnel flags for IDE/CLI presets", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+
+    for (const id of ["cursor", "vscode", "claude-desktop", "antigravity", "windsurf", "gemini-cli"]) {
+      const generated = generateClientPreset(id, snap, true);
+      expect(generated.kind).toBe("json");
+      expect(generated.supportsTunnel).toBe(true);
+      expect(generated.items).toHaveLength(1);
+      expect(() => JSON.parse(generated.items[0].copyValue)).not.toThrow();
+      expect(generated.items[0].copyValue).toContain("https://airlock.example.ts.net/mcp");
+
+      const localOnly = generateClientPreset(id, snap, false);
+      expect(localOnly.items[0].copyValue).toContain("http://127.0.0.1:3737/mcp");
+    }
+
+    for (const id of ["acp-zed", "stdio-cli"]) {
+      const generated = generateClientPreset(id, snap, true);
+      expect(generated.kind).toBe("json");
+      expect(generated.supportsTunnel).toBe(false);
+      expect(generated.items).toHaveLength(1);
+      expect(() => JSON.parse(generated.items[0].copyValue)).not.toThrow();
+    }
   });
 });

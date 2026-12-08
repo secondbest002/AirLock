@@ -84,13 +84,58 @@ def _lookup_alias_in_configs(
     return None
 
 
+def _lookup_default_workspace_in_configs(
+    config_paths: Iterable[Path] | None = None,
+) -> Path | None:
+    """Resolve AirLock's default enabled workspace (or first enabled workspace) from config.json."""
+    paths = list(config_paths) if config_paths is not None else _candidate_airlock_configs()
+    for cfg_path in paths:
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        default_ws_id = str(data.get("default_workspace_id") or "").strip()
+        workspaces = data.get("workspaces")
+        if isinstance(workspaces, list):
+            if default_ws_id:
+                for entry in workspaces:
+                    if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+                        continue
+                    if str(entry.get("id") or "").strip() == default_ws_id and entry.get("path"):
+                        candidate = Path(str(entry["path"])).expanduser().resolve()
+                        if candidate.is_dir():
+                            return candidate
+            for entry in workspaces:
+                if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+                    continue
+                if entry.get("path"):
+                    candidate = Path(str(entry["path"])).expanduser().resolve()
+                    if candidate.is_dir():
+                        return candidate
+        elif isinstance(workspaces, dict):
+            for val in workspaces.values():
+                if isinstance(val, dict) and val.get("enabled", True) is False:
+                    continue
+                raw_path = val.get("path") if isinstance(val, dict) else val
+                if raw_path:
+                    candidate = Path(str(raw_path)).expanduser().resolve()
+                    if candidate.is_dir():
+                        return candidate
+    return None
+
+
 def resolve_workspace_root(
     workspace: str | None = None,
     *,
     config_paths: Iterable[Path] | None = None,
     fallback_root: Path | None = None,
 ) -> Path:
-    """Resolve workspace root: explicit arg (@alias or path) -> AIRLOCK_NOTEBOOK_DEFAULT_ROOT -> fallback."""
+    """Resolve workspace root: explicit arg (@alias or path) -> AIRLOCK_NOTEBOOK_DEFAULT_ROOT -> fallback -> AirLock default workspace."""
     if workspace and workspace.strip():
         raw = workspace.strip()
         if raw.startswith("@"):
@@ -113,6 +158,10 @@ def resolve_workspace_root(
 
     if fallback_root is not None:
         return Path(fallback_root).expanduser().resolve()
+
+    default_ws = _lookup_default_workspace_in_configs(config_paths=config_paths)
+    if default_ws is not None:
+        return default_ws
 
     return Path.cwd().resolve()
 

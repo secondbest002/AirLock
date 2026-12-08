@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { $, closeTopLayer, setToast, setupDialogLightDismiss } from "../dom";
 import { renderMarkdownInto } from "../markdown";
 import type {
+  BundledPluginCandidate,
   DashboardSnapshot,
   PluginDiskUsage,
   PluginInstallPreview,
@@ -25,8 +26,31 @@ let armedUninstallId: string | null = null;
 let armedUninstallTimer: number | null = null;
 let armedPurgeId: string | null = null;
 let armedPurgeTimer: number | null = null;
+let cachedBundledPlugins: BundledPluginCandidate[] = [];
 const diskUsageCache = new Map<string, PluginDiskUsage>();
 const diskUsagePending = new Set<string>();
+
+export async function startPluginRuntimeSetup(
+  pluginId: string,
+  pluginName: string,
+  extras: string[] = [],
+  onSnapshot?: (snap: DashboardSnapshot) => void
+): Promise<void> {
+  const res = await invoke<PluginRuntimeSyncResult>("sync_plugin_runtime", {
+    pluginId,
+    extras,
+  });
+  diskUsageCache.delete(pluginId);
+  setToast(
+    `Syncing isolated runtime for '${pluginName}' (${res.job.job_id}). Monitor progress in Live Monitor.`
+  );
+  try {
+    const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
+    onSnapshot?.(snap);
+  } catch {
+    // dashboard-updated event will refresh asynchronously
+  }
+}
 
 export function formatBytesCompact(bytes: number): string {
   const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
@@ -126,9 +150,173 @@ export function openInstallPluginModal(): void {
   ($("plugin-git-url") as HTMLInputElement).value = "";
   ($("plugin-subdir") as HTMLInputElement).value = "";
   ($("plugin-enable-immediately") as HTMLInputElement).checked = true;
+  const autoSyncWrap = document.getElementById("plugin-auto-sync-wrap");
+  if (autoSyncWrap) autoSyncWrap.hidden = true;
+  const autoSyncChk = document.getElementById("plugin-auto-sync-runtime") as HTMLInputElement | null;
+  if (autoSyncChk) autoSyncChk.checked = true;
+  void loadBundledPlugins();
   const dialog = $("install-plugin-dialog") as HTMLDialogElement;
   if (!dialog.open) {
     dialog.showModal();
+  }
+}
+
+async function inspectAndOpenStep2(): Promise<void> {
+  const location =
+    sourceMode === "local"
+      ? ($("plugin-local-path") as HTMLInputElement).value.trim()
+      : ($("plugin-git-url") as HTMLInputElement).value.trim();
+  const subdirVal = ($("plugin-subdir") as HTMLInputElement).value.trim();
+  if (!location) {
+    setToast("Enter the plugin folder path or Git URL first.", "warn");
+    return;
+  }
+  const inspectBtn = $("btn-plg-inspect") as HTMLButtonElement;
+  inspectBtn.disabled = true;
+  inspectBtn.textContent = "Inspecting...";
+  try {
+    const preview = await invoke<PluginInstallPreview>("inspect_plugin_source", {
+      sourceType: sourceMode,
+      location,
+      subdir: subdirVal || null,
+    });
+    activePreview = preview;
+    renderPluginPreviewStep2(preview);
+    setInstallStep(2);
+  } catch (err) {
+    setToast(`Failed to inspect plugin: ${String(err)}`, "warn");
+  } finally {
+    inspectBtn.disabled = false;
+    inspectBtn.textContent = "Inspect Plugin";
+  }
+}
+
+function quickInstallBundledPack(candidate: BundledPluginCandidate): void {
+  const dialog = document.getElementById("install-plugin-dialog") as HTMLDialogElement | null;
+  if (!dialog) return;
+  void releaseActiveStaging();
+  setSourceMode("local");
+  setInstallStep(1);
+  ($("plugin-local-path") as HTMLInputElement).value = candidate.path;
+  ($("plugin-git-url") as HTMLInputElement).value = "";
+  ($("plugin-subdir") as HTMLInputElement).value = "";
+  ($("plugin-enable-immediately") as HTMLInputElement).checked = true;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  void inspectAndOpenStep2();
+}
+
+function renderBundledPacksUi(installedPlugins?: PluginSummary[]): void {
+  if (installedPlugins) {
+    cachedBundledPlugins = cachedBundledPlugins.map((c) => {
+      const installed = installedPlugins.some(
+        (p) =>
+          p.name.toLowerCase() === c.name.toLowerCase() ||
+          (Boolean(c.pack_id) && p.pack_id === c.pack_id)
+      );
+      return { ...c, already_installed: installed };
+    });
+  }
+  const available = cachedBundledPlugins.filter((c) => !c.already_installed);
+
+  const stripEl = document.getElementById("bundled-packs-strip");
+  if (stripEl) {
+    stripEl.replaceChildren();
+    if (available.length === 0) {
+      stripEl.hidden = true;
+    } else {
+      stripEl.hidden = false;
+      const hdr = document.createElement("div");
+      hdr.className = "bundled-packs-hdr";
+      const hdrTitle = document.createElement("span");
+      hdrTitle.className = "bundled-packs-title";
+      hdrTitle.textContent = "Ready-to-Install Packs Detected Locally";
+      hdr.appendChild(hdrTitle);
+
+      const grid = document.createElement("div");
+      grid.className = "bundled-packs-grid";
+      for (const cand of available) {
+        const card = document.createElement("div");
+        card.className = "bundled-pack-card";
+
+        const info = document.createElement("div");
+        info.className = "bundled-pack-info";
+
+        const nameRow = document.createElement("div");
+        nameRow.className = "bundled-pack-name-row";
+        const nameTxt = document.createElement("span");
+        nameTxt.textContent = `${cand.display_name} v${cand.version}`;
+        nameRow.appendChild(nameTxt);
+        if (cand.pack_id) {
+          const packPill = document.createElement("span");
+          packPill.className = "badge badge-info";
+          packPill.textContent = `pack=${cand.pack_id}`;
+          nameRow.appendChild(packPill);
+        }
+
+        const desc = document.createElement("div");
+        desc.className = "bundled-pack-desc cell-truncate";
+        desc.title = cand.description || cand.path;
+        desc.textContent = cand.description || cand.path;
+
+        info.append(nameRow, desc);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-primary btn-xs";
+        btn.textContent = "1-Click Install";
+        btn.setAttribute("aria-label", `1-Click Install ${cand.display_name}`);
+        btn.addEventListener("click", () => {
+          quickInstallBundledPack(cand);
+        });
+
+        card.append(info, btn);
+        grid.appendChild(card);
+      }
+
+      stripEl.append(hdr, grid);
+    }
+  }
+
+  const quickEl = document.getElementById("plugin-quick-picks");
+  if (quickEl) {
+    quickEl.replaceChildren();
+    if (available.length === 0) {
+      quickEl.hidden = true;
+    } else {
+      quickEl.hidden = false;
+      const lbl = document.createElement("div");
+      lbl.className = "bar-label";
+      lbl.textContent = "Quick-Install Local Packs";
+      const row = document.createElement("div");
+      row.className = "plugin-quick-picks-row";
+      for (const cand of available) {
+        const pickBtn = document.createElement("button");
+        pickBtn.type = "button";
+        pickBtn.className = "btn btn-secondary btn-xs";
+        pickBtn.textContent = cand.pack_id
+          ? `${cand.display_name} (pack=${cand.pack_id})`
+          : cand.display_name;
+        pickBtn.addEventListener("click", () => {
+          quickInstallBundledPack(cand);
+        });
+        row.appendChild(pickBtn);
+      }
+      quickEl.append(lbl, row);
+    }
+  }
+}
+
+async function loadBundledPlugins(): Promise<void> {
+  try {
+    const list = await invoke<BundledPluginCandidate[]>("list_bundled_plugins");
+    if (Array.isArray(list)) {
+      cachedBundledPlugins = list;
+      renderBundledPacksUi();
+    }
+  } catch {
+    // ignore if backend command unavailable in unit test or early startup
   }
 }
 
@@ -225,6 +413,16 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
       grp.append(lbl, input);
       secInputs.appendChild(grp);
     }
+  }
+
+  const autoSyncWrap = document.getElementById("plugin-auto-sync-wrap");
+  const autoSyncChk = document.getElementById("plugin-auto-sync-runtime") as HTMLInputElement | null;
+  const hasRuntime = Boolean(preview.manifest.runtime);
+  if (autoSyncWrap) {
+    autoSyncWrap.hidden = !hasRuntime;
+  }
+  if (autoSyncChk) {
+    autoSyncChk.checked = hasRuntime;
   }
 }
 
@@ -434,20 +632,28 @@ function renderPluginsTable(
     const tr = document.createElement("tr");
 
     const tdName = document.createElement("td");
+    tdName.dataset.label = "Plugin";
     const title = document.createElement("div");
-    title.className = "client-name";
+    title.className = "client-name cell-truncate";
+    title.title = `${plg.name} v${plg.version}`;
     title.textContent = `${plg.name} v${plg.version}`;
     const desc = document.createElement("div");
-    desc.className = "client-sub";
+    desc.className = "client-sub cell-truncate";
+    desc.title = plg.description || plg.id;
     desc.textContent = plg.description || plg.id;
     tdName.append(title, desc);
 
     const tdSrc = document.createElement("td");
+    tdSrc.dataset.label = "Source";
     tdSrc.className = "mono-cell";
-    tdSrc.title = plg.source;
-    tdSrc.textContent = plg.source;
+    const srcSpan = document.createElement("span");
+    srcSpan.className = "cell-truncate";
+    srcSpan.title = plg.source;
+    srcSpan.textContent = plg.source;
+    tdSrc.appendChild(srcSpan);
 
     const tdAssets = document.createElement("td");
+    tdAssets.dataset.label = "Assets / Runtime";
     tdAssets.className = "mono-cell";
     const assetsText = document.createElement("div");
     assetsText.textContent = `${plg.mcp_servers_count} MCP · ${plg.skills_count} Skill`;
@@ -503,6 +709,7 @@ function renderPluginsTable(
     }
 
     const tdSecrets = document.createElement("td");
+    tdSecrets.dataset.label = "Secrets";
     const secBadge = document.createElement("span");
     if (plg.missing_secrets.length > 0) {
       secBadge.className = "badge badge-warn";
@@ -518,14 +725,44 @@ function renderPluginsTable(
     tdSecrets.appendChild(secBadge);
 
     const tdStatus = document.createElement("td");
+    tdStatus.dataset.label = "Status";
     const stDot = document.createElement("span");
     stDot.className = `status-dot ${plg.enabled ? "status-online" : "status-offline"}`;
     stDot.textContent = plg.enabled ? "ENABLED" : "DISABLED";
     tdStatus.appendChild(stDot);
 
     const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Action";
     const actWrap = document.createElement("div");
-    actWrap.className = "btn-row";
+    actWrap.className = "hub-actions-wrap";
+
+    if (
+      plg.runtime_kind &&
+      (plg.runtime_status === "not_provisioned" || plg.runtime_status === "error")
+    ) {
+      const setupBtn = document.createElement("button");
+      setupBtn.type = "button";
+      setupBtn.className = "btn btn-primary btn-xs";
+      setupBtn.textContent = plg.runtime_status === "error" ? "Retry Setup" : "Setup Runtime";
+      setupBtn.setAttribute("aria-label", `Setup runtime for plugin ${plg.name}`);
+      setupBtn.addEventListener("click", async () => {
+        setupBtn.disabled = true;
+        setupBtn.textContent = "Starting...";
+        try {
+          await startPluginRuntimeSetup(
+            plg.id,
+            plg.name,
+            plg.enabled_extras ?? [],
+            onSnapshot
+          );
+        } catch (err) {
+          setToast(`Failed to sync plugin runtime: ${String(err)}`, "warn");
+          setupBtn.disabled = false;
+          setupBtn.textContent = plg.runtime_status === "error" ? "Retry Setup" : "Setup Runtime";
+        }
+      });
+      actWrap.appendChild(setupBtn);
+    }
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
@@ -681,6 +918,7 @@ function renderPluginsTable(
         });
         diskUsageCache.delete(plg.id);
         onSnapshot(next);
+        void loadBundledPlugins();
         setToast(`Plugin '${plg.name}' cleanly removed.`);
       } catch (err) {
         setToast(`Plugin uninstall failed: ${String(err)}`, "warn");
@@ -798,6 +1036,7 @@ export function renderPluginsView(
   if (skillsCount) skillsCount.textContent = String((snap.skills ?? []).length);
 
   renderPluginsTable(snap.plugins ?? [], onSnapshot);
+  renderBundledPacksUi(snap.plugins ?? []);
   renderSkillsTable(snap.skills ?? [], onSnapshot);
 
   const extDirsEl = document.getElementById("skills-external-dirs") as HTMLTextAreaElement | null;
@@ -870,40 +1109,17 @@ export function initPluginsView(
     await closeTopLayer(installDialog);
   });
 
-  $("btn-plg-inspect").addEventListener("click", async () => {
-    const location =
-      sourceMode === "local"
-        ? ($("plugin-local-path") as HTMLInputElement).value.trim()
-        : ($("plugin-git-url") as HTMLInputElement).value.trim();
-    const subdirVal = ($("plugin-subdir") as HTMLInputElement).value.trim();
-    if (!location) {
-      setToast("Enter the plugin folder path or Git URL first.", "warn");
-      return;
-    }
-    const inspectBtn = $("btn-plg-inspect") as HTMLButtonElement;
-    inspectBtn.disabled = true;
-    inspectBtn.textContent = "Inspecting...";
-    try {
-      const preview = await invoke<PluginInstallPreview>("inspect_plugin_source", {
-        sourceType: sourceMode,
-        location,
-        subdir: subdirVal || null,
-      });
-      activePreview = preview;
-      renderPluginPreviewStep2(preview);
-      setInstallStep(2);
-    } catch (err) {
-      setToast(`Failed to inspect plugin: ${String(err)}`, "warn");
-    } finally {
-      inspectBtn.disabled = false;
-      inspectBtn.textContent = "Inspect Plugin";
-    }
+  $("btn-plg-inspect").addEventListener("click", () => {
+    void inspectAndOpenStep2();
   });
 
   $("btn-plg-confirm").addEventListener("click", async () => {
     if (!activePreview) return;
-    const stagingId = activePreview.staging_id;
+    const previewSnapshot = activePreview;
+    const stagingId = previewSnapshot.staging_id;
     const enableImmediately = ($("plugin-enable-immediately") as HTMLInputElement).checked;
+    const autoSyncChk = document.getElementById("plugin-auto-sync-runtime") as HTMLInputElement | null;
+    const autoSyncRuntime = autoSyncChk ? autoSyncChk.checked : true;
     const secrets: Record<string, string> = {};
     document
       .querySelectorAll<HTMLInputElement>("#plugin-prev-secrets-inputs .plugin-secret-input")
@@ -922,11 +1138,17 @@ export function initPluginsView(
         stagingId,
         enableImmediately,
         secrets,
+        autoSyncRuntime,
       });
       activePreview = null;
       await closeTopLayer(installDialog);
       onSnapshot(next);
-      setToast("Agent Plugin installed & verified.");
+      void loadBundledPlugins();
+      if (autoSyncRuntime && Boolean(previewSnapshot.manifest.runtime) && enableImmediately) {
+        setToast("Plugin installed! Auto-setting up isolated runtime in background...");
+      } else {
+        setToast("Agent Plugin installed & verified.");
+      }
     } catch (err) {
       setToast(`Plugin installation failed: ${String(err)}`, "warn");
     } finally {
@@ -961,22 +1183,9 @@ export function initPluginsView(
     applyBtn.disabled = true;
     applyBtn.textContent = "Starting...";
     try {
-      const res = await invoke<PluginRuntimeSyncResult>("sync_plugin_runtime", {
-        pluginId: targetPlugin.id,
-        extras,
-      });
-      diskUsageCache.delete(targetPlugin.id);
       editingExtrasPlugin = null;
       await closeTopLayer(extrasDialog);
-      setToast(
-        `Syncing isolated runtime for '${targetPlugin.name}' (${res.job.job_id}). Monitor progress in Live Monitor.`
-      );
-      try {
-        const snap = await invoke<DashboardSnapshot>("get_dashboard_state");
-        onSnapshot(snap);
-      } catch {
-        // dashboard-updated event will refresh asynchronously
-      }
+      await startPluginRuntimeSetup(targetPlugin.id, targetPlugin.name, extras, onSnapshot);
     } catch (err) {
       setToast(`Failed to sync plugin runtime: ${String(err)}`, "warn");
     } finally {
@@ -1094,4 +1303,6 @@ export function initPluginsView(
       setToast(`Failed to create skill: ${String(err)}`, "warn");
     }
   });
+
+  void loadBundledPlugins();
 }

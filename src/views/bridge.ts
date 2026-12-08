@@ -8,7 +8,11 @@ import {
   setToast,
   syncRailIndicator,
 } from "../dom";
-import { generateClientPreset, MCP_CLIENT_PRESETS } from "../presets";
+import {
+  MCP_CLIENT_PRESETS,
+  PRESET_CATEGORY_LABELS,
+  type PresetCategory,
+} from "../presets";
 import { loadAppearance, syncAppearanceUI } from "../effects";
 import {
   UI_STORAGE_KEYS,
@@ -26,7 +30,7 @@ import type {
 import {
   openAddMcpModal,
   openDiagnosticModal,
-  openPresetPreviewModal,
+  openPresetConfigModal,
   openTrafficInspectorModal,
 } from "./modals";
 
@@ -644,17 +648,10 @@ export function renderBridgeView(
   renderOAuthClients(snap.oauth_clients ?? [], onSnapshot);
   renderActiveLspServers(snap.active_lsp_servers ?? [], onSnapshot);
   renderBackgroundJobs(snap.background_jobs ?? [], onSnapshot);
-  renderDownstreamMcps(snap.downstream_mcps ?? [], onSnapshot);
+  renderDownstreamMcps(snap.downstream_mcps ?? [], onSnapshot, snap.plugins ?? []);
   syncPlaygroundWorkspaces(snap);
   renderHttpTraffic(snap.http_traffic ?? []);
   renderSignalPipeline(snap);
-
-  const presetPreviewEl = document.getElementById("bridge-preset-inline-preview");
-  const presetSelEl = document.getElementById("mcp-preset-select") as HTMLSelectElement | null;
-  if (presetPreviewEl && presetSelEl && presetSelEl.value) {
-    const preset = generateClientPreset(presetSelEl.value, snap, Boolean(snap.tunnel_url));
-    presetPreviewEl.textContent = preset.content;
-  }
 }
 
 export function initBridgeView(
@@ -666,20 +663,21 @@ export function initBridgeView(
   initSubTabs("hub");
 
   const presetSel = $("mcp-preset-select") as HTMLSelectElement;
-  presetSel.innerHTML = "";
-  for (const opt of MCP_CLIENT_PRESETS) {
-    const el = document.createElement("option");
-    el.value = opt.id;
-    el.textContent = opt.label;
-    presetSel.appendChild(el);
-  }
-  presetSel.addEventListener("change", () => {
-    const snap = getSnap();
-    const previewEl = document.getElementById("bridge-preset-inline-preview");
-    if (snap && previewEl) {
-      previewEl.textContent = generateClientPreset(presetSel.value, snap, Boolean(snap.tunnel_url)).content;
+  presetSel.replaceChildren();
+  const presetCategories: PresetCategory[] = ["web", "ide", "cli"];
+  for (const cat of presetCategories) {
+    const groupPresets = MCP_CLIENT_PRESETS.filter((p) => p.category === cat);
+    if (groupPresets.length === 0) continue;
+    const optGroup = document.createElement("optgroup");
+    optGroup.label = PRESET_CATEGORY_LABELS[cat];
+    for (const opt of groupPresets) {
+      const el = document.createElement("option");
+      el.value = opt.id;
+      el.textContent = opt.label;
+      optGroup.appendChild(el);
     }
-  });
+    presetSel.appendChild(optGroup);
+  }
 
   document.querySelectorAll<HTMLButtonElement>(".pipeline-node[data-pipeline-target], .conduit-node[data-pipeline-target]").forEach((node) => {
     node.addEventListener("click", () => {
@@ -1071,15 +1069,10 @@ export function initBridgeView(
     await copyToClipboard(`${baseUrl}/mcp/${snap.auth_token}`, "MCP Endpoint + Token");
   });
 
-  $("btn-copy-preset").addEventListener("click", async () => {
-    const snap = getSnap();
-    if (!snap) return;
-    const preset = generateClientPreset(presetSel.value, snap, Boolean(snap.tunnel_url));
-    await copyToClipboard(preset.content, preset.title);
-  });
-
-  $("btn-preview-preset").addEventListener("click", () => {
-    openPresetPreviewModal(presetSel.value, getSnap);
+  $("btn-copy-preset").addEventListener("click", () => {
+    openPresetConfigModal(presetSel.value, getSnap, (selectedId) => {
+      presetSel.value = selectedId;
+    });
   });
 
   $("btn-self-diag").addEventListener("click", async () => {

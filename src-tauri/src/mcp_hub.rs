@@ -39,8 +39,35 @@ pub struct StdioMcpProcess {
     child: Child,
     stdin: BufWriter<ChildStdin>,
     stdout_lines: Lines<BufReader<ChildStdout>>,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
     next_id: u64,
     stream_dirty: bool,
+}
+
+fn spawn_stderr_collector(
+    stderr_opt: Option<tokio::process::ChildStderr>,
+) -> Arc<Mutex<Vec<String>>> {
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    if let Some(stderr) = stderr_opt {
+        let tail_bg = Arc::clone(&tail);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let clipped: String = trimmed.chars().take(240).collect();
+                let mut guard = tail_bg.lock().await;
+                guard.push(clipped);
+                if guard.len() > 12 {
+                    let excess = guard.len() - 12;
+                    guard.drain(0..excess);
+                }
+            }
+        });
+    }
+    tail
 }
 
 impl Drop for StdioMcpProcess {
@@ -74,7 +101,7 @@ impl StdioMcpProcess {
 
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for (k, v) in &cfg.env {
             if !k.trim().is_empty() {
                 cmd.env(k, v);
@@ -94,11 +121,13 @@ impl StdioMcpProcess {
             .stdout
             .take()
             .ok_or("Gagal membuka stdout proses stdio MCP.")?;
+        let stderr_tail = spawn_stderr_collector(child.stderr.take());
 
         Ok(Self {
             child,
             stdin: BufWriter::new(stdin),
             stdout_lines: BufReader::new(stdout).lines(),
+            stderr_tail,
             next_id: 1,
             stream_dirty: false,
         })
@@ -122,6 +151,14 @@ impl StdioMcpProcess {
         Ok(())
     }
 
+    async fn format_stderr_hint(&self) -> String {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let guard = self.stderr_tail.lock().await;
+        let len = guard.len();
+        let start = len.saturating_sub(3);
+        guard[start..].join(" | ")
+    }
+
     async fn request(&mut self, method: &str, params: Value, timeout_secs: u64) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -134,7 +171,7 @@ impl StdioMcpProcess {
         self.stream_dirty = true;
         self.send_line(&payload).await?;
 
-        let res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let timed_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
             while let Ok(Some(line)) = self.stdout_lines.next_line().await {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -148,12 +185,29 @@ impl StdioMcpProcess {
             }
             Err("Stdio MCP menutup stdout sebelum merespons.".to_string())
         })
-        .await
-        .map_err(|_| format!("Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'."))?;
-        if res.is_ok() {
-            self.stream_dirty = false;
+        .await;
+
+        let res = match timed_res {
+            Ok(inner) => inner,
+            Err(_) => Err(format!(
+                "Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'."
+            )),
+        };
+
+        match res {
+            Ok(val) => {
+                self.stream_dirty = false;
+                Ok(val)
+            }
+            Err(base_err) => {
+                let hint = self.format_stderr_hint().await;
+                if hint.is_empty() {
+                    Err(base_err)
+                } else {
+                    Err(format!("{base_err} Stderr: {hint}"))
+                }
+            }
         }
-        res
     }
 
     async fn request_with_elicitation(
@@ -183,18 +237,37 @@ impl StdioMcpProcess {
         let mut non_response_lines: usize = 0;
 
         loop {
-            let line_res = tokio::time::timeout_at(
+            let line_res = match tokio::time::timeout_at(
                 overall_deadline,
                 self.stdout_lines.next_line(),
             )
             .await
-            .map_err(|_| {
-                format!("Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'.")
-            })?;
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    let hint = self.format_stderr_hint().await;
+                    let base = format!(
+                        "Timeout ({timeout_secs}s) menunggu respons stdio MCP untuk '{method}'."
+                    );
+                    return Err(if hint.is_empty() {
+                        base
+                    } else {
+                        format!("{base} Stderr: {hint}")
+                    });
+                }
+            };
 
             let line = match line_res {
                 Ok(Some(l)) => l,
-                Ok(None) => return Err("Stdio MCP menutup stdout sebelum merespons.".to_string()),
+                Ok(None) => {
+                    let hint = self.format_stderr_hint().await;
+                    let base = "Stdio MCP menutup stdout sebelum merespons.";
+                    return Err(if hint.is_empty() {
+                        base.to_string()
+                    } else {
+                        format!("{base} Stderr: {hint}")
+                    });
+                }
                 Err(e) => return Err(format!("Gagal membaca stdout stdio MCP: {e}")),
             };
 
@@ -667,6 +740,37 @@ impl McpHubManager {
         }
     }
 
+    pub async fn mark_server_status(&self, id: &str, status: &str, last_error: Option<String>) {
+        let stdio_opt = {
+            let mut rt_map = self.runtimes.write().await;
+            let entry = rt_map.entry(id.to_string()).or_default();
+            entry.status = status.to_string();
+            if status == "needs_runtime" || status == "syncing" {
+                entry.tools.clear();
+            }
+            entry.last_error = last_error;
+            entry.http_session_id = None;
+            entry.stdio.clone()
+        };
+        *stdio_opt.lock().await = None;
+    }
+
+    pub async fn save_tool_cache_for_server(&self, id: &str, cache_path: &Path) {
+        let tools_snapshot = {
+            let rt_map = self.runtimes.read().await;
+            rt_map
+                .get(id)
+                .map(|rt| rt.tools.clone())
+                .unwrap_or_default()
+        };
+        if tools_snapshot.is_empty() {
+            return;
+        }
+        let mut cache_map = load_tool_cache(cache_path);
+        cache_map.insert(id.to_string(), tools_snapshot);
+        save_tool_cache_map(cache_path, &cache_map);
+    }
+
     pub async fn remove_server(&self, id: &str) {
         let stdio_opt = {
             let mut rt_map = self.runtimes.write().await;
@@ -889,6 +993,14 @@ impl McpHubManager {
             return ToolOutput::error(format!(
                 "Tool downstream '{namespaced_name}' diblokir oleh filter tools_include/tools_exclude."
             ));
+        }
+
+        if !state.is_downstream_runtime_ready(&cfg).await {
+            let msg =
+                "Runtime plugin belum siap. Buka Hub & Tools -> klik 'Setup Runtime' untuk menyiapkan environment Python plugin ini.";
+            self.mark_server_status(&cfg.id, "needs_runtime", Some(msg.to_string()))
+                .await;
+            return ToolOutput::error(msg.to_string());
         }
 
         let requested_ws = args
@@ -1566,6 +1678,7 @@ rl.on("line", (line) => {
             child: spawned,
             stdin,
             stdout_lines,
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
             next_id: 1,
             stream_dirty: false,
         };
@@ -1828,6 +1941,7 @@ rl.on("line", (line) => {
             child,
             stdin,
             stdout_lines,
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
             next_id: 1,
             stream_dirty: false,
         };
@@ -1849,5 +1963,52 @@ rl.on("line", (line) => {
         );
         assert!(proc.stream_dirty);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_stdio_refresh_captures_stderr_on_early_exit() {
+        let hub = McpHubManager::default();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-crash-stderr".to_string(),
+            name: "CrashStderr".to_string(),
+            namespace: "crashstderr".to_string(),
+            transport: "stdio".to_string(),
+            url: String::new(),
+            bearer_token: String::new(),
+            command: "node".to_string(),
+            args: vec![
+                "-e".to_string(),
+                "console.error('boom-missing-dep'); process.exit(1);".to_string(),
+            ],
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            pack_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            idle_timeout_secs: 60,
+            lazy: false,
+        };
+        let client = reqwest::Client::new();
+        let err = hub
+            .refresh_server(&client, &cfg)
+            .await
+            .expect_err("crashing stdio server must fail refresh");
+        assert!(
+            err.contains("boom-missing-dep"),
+            "Expected stderr message in error, got: {err}"
+        );
+        let rt_map = hub.runtimes.read().await;
+        let rt = rt_map.get(&cfg.id).expect("runtime entry");
+        assert_eq!(rt.status, "error");
+        assert!(
+            rt.last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("boom-missing-dep"),
+            "Expected last_error to contain stderr, got: {:?}",
+            rt.last_error
+        );
     }
 }

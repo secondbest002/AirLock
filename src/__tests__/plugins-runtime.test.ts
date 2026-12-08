@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DashboardSnapshot, PluginSummary } from "../types";
+import type { DashboardSnapshot, DownstreamMcpSummary, PluginSummary } from "../types";
 
 const invokeMock = vi.fn();
 
@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
 }));
 
+import { renderDownstreamMcps } from "../views/bridge/downstream";
 import {
   estimateSelectedExtrasMb,
   formatBytesCompact,
@@ -22,8 +23,12 @@ function setupPluginsDom(): void {
   document.body.innerHTML = `
     <div id="toast-region"></div>
     <div id="toast-stack"></div>
+    <span id="hub-agg-count">0</span>
     <span id="hub-plugins-count">0</span>
     <span id="hub-skills-count">0</span>
+    <table>
+      <tbody id="mcp-hub-body"></tbody>
+    </table>
     <table>
       <tbody id="plugins-body"></tbody>
     </table>
@@ -185,5 +190,134 @@ describe("Blueprint 24 Phase 2 — Isolated Runtime, Extras & True Purge UI", ()
       includeCaches: true,
     });
     expect(onSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders 1-click Setup Runtime button for not_provisioned plugin and invokes sync_plugin_runtime", async () => {
+    const syncJob = {
+      job_id: "job-sync-1",
+      command: "uv sync",
+      label: "Sync runtime: airlock-notebook",
+      status: "running",
+      exit_code: null,
+      started_at: "2026-12-08 13:20:00",
+      elapsed_secs: 0,
+      line_count: 0,
+    };
+    const updatedSnap = makeSnapshot([
+      makePluginSummary({ id: "plg_nb_setup", runtime_status: "syncing" }),
+    ]);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_plugin_disk_usage") {
+        return { runtime_bytes: 0, cache_bytes: 0, total_bytes: 0 };
+      }
+      if (cmd === "sync_plugin_runtime") {
+        return {
+          plugin_id: "plg_nb_setup",
+          job: syncJob,
+          extras: ["zotero"],
+          venv_path: "D:/data/plugin-runtimes/plg_nb_setup/.venv",
+          cache_dir: "D:/data/plugin-caches/plg_nb_setup",
+        };
+      }
+      if (cmd === "get_dashboard_state") {
+        return updatedSnap;
+      }
+      return {};
+    });
+
+    const onSnapshot = vi.fn();
+    renderPluginsView(
+      makeSnapshot([
+        makePluginSummary({
+          id: "plg_nb_setup",
+          runtime_status: "not_provisioned",
+          enabled_extras: ["zotero"],
+        }),
+      ]),
+      onSnapshot
+    );
+
+    const setupBtn = Array.from(document.querySelectorAll("#plugins-body button")).find(
+      (b) => b.textContent?.trim() === "Setup Runtime"
+    ) as HTMLButtonElement | undefined;
+    expect(setupBtn).toBeDefined();
+
+    setupBtn!.click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(invokeMock).toHaveBeenCalledWith("sync_plugin_runtime", {
+      pluginId: "plg_nb_setup",
+      extras: ["zotero"],
+    });
+    expect(onSnapshot).toHaveBeenCalledWith(updatedSnap);
+  });
+
+  it("renders NEEDS RUNTIME badge, wrapped error callout, and 1-click Setup Runtime in Downstream Servers", async () => {
+    const plugin = makePluginSummary({
+      id: "plg_nb_downstream",
+      runtime_status: "not_provisioned",
+      enabled_extras: [],
+    });
+    const updatedSnap = makeSnapshot([plugin]);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_plugin_runtime") {
+        return {
+          plugin_id: "plg_nb_downstream",
+          job: {
+            job_id: "job-sync-2",
+            command: "uv sync",
+            label: "Sync runtime",
+            status: "running",
+            exit_code: null,
+            started_at: "2026-12-08 13:20:00",
+            elapsed_secs: 0,
+            line_count: 0,
+          },
+          extras: [],
+          venv_path: "D:/data/plugin-runtimes/plg_nb_downstream/.venv",
+          cache_dir: "D:/data/plugin-caches/plg_nb_downstream",
+        };
+      }
+      if (cmd === "get_dashboard_state") {
+        return updatedSnap;
+      }
+      return {};
+    });
+
+    const server: DownstreamMcpSummary = {
+      id: "plg_nb_downstream::notebook",
+      name: "airlock-notebook (notebook)",
+      namespace: "notebook",
+      transport: "stdio",
+      url: "",
+      has_bearer_token: false,
+      command: "uv",
+      args: ["run", "--no-sync", "--project", "D:/plugins/nb", "python", "server/notebook_mcp.py"],
+      enabled: true,
+      status: "needs_runtime",
+      tools_count: 0,
+      last_error: "Python runtime belum disiapkan. Klik 'Setup Runtime' untuk memasang dependensi.",
+      plugin_id: "plg_nb_downstream",
+    };
+
+    const onSnapshot = vi.fn();
+    renderDownstreamMcps([server], onSnapshot, [plugin]);
+
+    const tbody = document.getElementById("mcp-hub-body")!;
+    expect(tbody.textContent).toContain("NEEDS RUNTIME");
+    const errNote = tbody.querySelector(".mcp-err-note");
+    expect(errNote?.textContent).toContain("Setup Runtime");
+
+    const setupBtn = Array.from(tbody.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Setup Runtime"
+    ) as HTMLButtonElement | undefined;
+    expect(setupBtn).toBeDefined();
+
+    setupBtn!.click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(invokeMock).toHaveBeenCalledWith("sync_plugin_runtime", {
+      pluginId: "plg_nb_downstream",
+      extras: [],
+    });
+    expect(onSnapshot).toHaveBeenCalledWith(updatedSnap);
   });
 });

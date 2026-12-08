@@ -1492,7 +1492,10 @@ pub fn run_acp_server() -> i32 {
 
         let downstream = state.resolved_downstream_mcps().await;
         if !downstream.is_empty() {
-            state.mcp_hub.refresh_all(&state.http_client, &downstream).await;
+            let ready = state.filter_ready_downstream_mcps(&downstream).await;
+            if !ready.is_empty() {
+                state.mcp_hub.refresh_all(&state.http_client, &ready).await;
+            }
         }
 
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();

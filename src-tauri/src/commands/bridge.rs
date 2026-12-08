@@ -736,10 +736,24 @@ pub async fn refresh_downstream_mcp(
         .into_iter()
         .find(|c| c.id == id);
     if let Some(cfg) = target_cfg {
-        let _ = state
-            .mcp_hub
-            .refresh_server(&state.http_client, &cfg)
-            .await;
+        if !state.is_downstream_runtime_ready(&cfg).await {
+            state
+                .mcp_hub
+                .mark_server_status(
+                    &cfg.id,
+                    "needs_runtime",
+                    Some(
+                        "Python runtime belum disiapkan. Klik 'Setup Runtime' untuk memasang dependensi."
+                            .to_string(),
+                    ),
+                )
+                .await;
+        } else {
+            let _ = state
+                .mcp_hub
+                .refresh_server(&state.http_client, &cfg)
+                .await;
+        }
     } else {
         return Err(format!("Downstream MCP server '{id}' tidak ditemukan."));
     }

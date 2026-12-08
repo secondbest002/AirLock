@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, setToast } from "../../dom";
-import type { DashboardSnapshot, DownstreamMcpSummary } from "../../types";
+import type { DashboardSnapshot, DownstreamMcpSummary, PluginSummary } from "../../types";
+import { startPluginRuntimeSetup } from "../plugins";
 
 export function formatDownstreamDisplayName(name: string, namespace: string): string {
   const cleanName = name.trim();
@@ -16,7 +17,8 @@ export function formatDownstreamDisplayName(name: string, namespace: string): st
 
 export function renderDownstreamMcps(
   servers: DownstreamMcpSummary[],
-  onSnapshot: (snap: DashboardSnapshot) => void
+  onSnapshot: (snap: DashboardSnapshot) => void,
+  plugins: PluginSummary[] = []
 ): void {
   const aggCountEl = document.getElementById("hub-agg-count");
   if (aggCountEl) aggCountEl.textContent = String(servers.length);
@@ -34,10 +36,13 @@ export function renderDownstreamMcps(
     return;
   }
 
+  const pluginMap = new Map(plugins.map((p) => [p.id, p]));
+
   for (const srv of servers) {
     const tr = document.createElement("tr");
 
     const tdName = document.createElement("td");
+    tdName.dataset.label = "Server";
     const nameTitle = document.createElement("div");
     nameTitle.className = "client-name";
     nameTitle.textContent = formatDownstreamDisplayName(srv.name, srv.namespace);
@@ -49,12 +54,14 @@ export function renderDownstreamMcps(
       nameTitle.appendChild(plgBadge);
     }
     tdName.appendChild(nameTitle);
-    const endpointSub = document.createElement("div");
-    endpointSub.className = "client-sub";
-    endpointSub.textContent =
+    const fullEndpoint =
       srv.transport === "stdio"
         ? `${srv.command} ${srv.args.join(" ")}`.trim()
         : srv.url;
+    const endpointSub = document.createElement("div");
+    endpointSub.className = "client-sub cell-truncate";
+    endpointSub.title = fullEndpoint;
+    endpointSub.textContent = fullEndpoint;
     tdName.appendChild(endpointSub);
     if (srv.last_error) {
       const errDiv = document.createElement("div");
@@ -65,31 +72,75 @@ export function renderDownstreamMcps(
     }
 
     const tdNs = document.createElement("td");
+    tdNs.dataset.label = "Namespace";
     tdNs.className = "mono-cell";
     tdNs.textContent = `${srv.namespace}__`;
 
     const tdTr = document.createElement("td");
+    tdTr.dataset.label = "Transport";
     tdTr.className = "mono-cell";
     tdTr.textContent = srv.transport.toUpperCase();
 
     const tdTools = document.createElement("td");
+    tdTools.dataset.label = "Tools";
     tdTools.className = "mono-cell";
     tdTools.textContent = String(srv.tools_count);
 
     const tdStatus = document.createElement("td");
+    tdStatus.dataset.label = "Status";
     const badge = document.createElement("span");
-    badge.className =
-      srv.status === "connected"
-        ? "status-dot status-online"
-        : srv.status === "error"
-          ? "badge badge-danger"
-          : "status-dot status-warn";
-    badge.textContent = srv.status.toUpperCase();
+    const statusLower = (srv.status ?? "").trim().toLowerCase();
+    if (statusLower === "connected") {
+      badge.className = "status-dot status-online";
+      badge.textContent = "CONNECTED";
+    } else if (statusLower === "needs_runtime") {
+      badge.className = "badge badge-warn";
+      badge.textContent = "NEEDS RUNTIME";
+    } else if (statusLower === "syncing") {
+      badge.className = "badge badge-info";
+      badge.textContent = "SYNCING...";
+    } else if (statusLower === "error") {
+      badge.className = "badge badge-danger";
+      badge.textContent = "ERROR";
+    } else {
+      badge.className = "status-dot status-warn";
+      badge.textContent = srv.status.toUpperCase();
+    }
     tdStatus.appendChild(badge);
 
     const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Action";
     const actWrap = document.createElement("div");
-    actWrap.className = "btn-row";
+    actWrap.className = "hub-actions-wrap";
+
+    const linkedPlugin = srv.plugin_id ? pluginMap.get(srv.plugin_id) : undefined;
+    if (
+      linkedPlugin?.runtime_kind &&
+      (statusLower === "needs_runtime" || statusLower === "error")
+    ) {
+      const setupBtn = document.createElement("button");
+      setupBtn.type = "button";
+      setupBtn.className = "btn btn-primary btn-xs";
+      setupBtn.textContent = "Setup Runtime";
+      setupBtn.setAttribute("aria-label", `Setup runtime for ${linkedPlugin.name}`);
+      setupBtn.addEventListener("click", async () => {
+        setupBtn.disabled = true;
+        setupBtn.textContent = "Starting...";
+        try {
+          await startPluginRuntimeSetup(
+            linkedPlugin.id,
+            linkedPlugin.name,
+            linkedPlugin.enabled_extras ?? [],
+            onSnapshot
+          );
+        } catch (err) {
+          setToast(`Failed to sync plugin runtime: ${String(err)}`, "warn");
+          setupBtn.disabled = false;
+          setupBtn.textContent = "Setup Runtime";
+        }
+      });
+      actWrap.appendChild(setupBtn);
+    }
 
     const refBtn = document.createElement("button");
     refBtn.type = "button";

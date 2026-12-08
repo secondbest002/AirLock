@@ -1089,6 +1089,74 @@ impl AppState {
         list
     }
 
+    pub async fn is_downstream_runtime_ready(&self, cfg: &crate::config::DownstreamMcpConfig) -> bool {
+        let Some(ref pid) = cfg.plugin_id else {
+            return true;
+        };
+        let plugin_opt = {
+            let app_cfg = self.config.read().await;
+            app_cfg
+                .installed_plugins
+                .iter()
+                .find(|p| p.id == *pid)
+                .cloned()
+        };
+        let Some(plugin) = plugin_opt else {
+            return true;
+        };
+        if crate::plugins::effective_plugin_runtime(&plugin).is_some() {
+            crate::plugins::is_plugin_runtime_provisioned(&self.plugin_runtimes_root(), &plugin.id)
+        } else {
+            true
+        }
+    }
+
+    pub async fn filter_ready_downstream_mcps(
+        &self,
+        cfgs: &[crate::config::DownstreamMcpConfig],
+    ) -> Vec<crate::config::DownstreamMcpConfig> {
+        let plugins = {
+            let app_cfg = self.config.read().await;
+            app_cfg.installed_plugins.clone()
+        };
+        let runtimes_root = self.plugin_runtimes_root();
+        let mut ready = Vec::with_capacity(cfgs.len());
+        for cfg in cfgs {
+            if !cfg.enabled {
+                ready.push(cfg.clone());
+                continue;
+            }
+            if let Some(ref pid) = cfg.plugin_id {
+                if let Some(plugin) = plugins.iter().find(|p| &p.id == pid) {
+                    if crate::plugins::effective_plugin_runtime(plugin).is_some()
+                        && !crate::plugins::is_plugin_runtime_provisioned(
+                            &runtimes_root,
+                            &plugin.id,
+                        )
+                    {
+                        let (status, err_msg) = if plugin.runtime_status == "syncing" {
+                            ("syncing", None)
+                        } else {
+                            (
+                                "needs_runtime",
+                                Some(
+                                    "Python runtime belum disiapkan. Klik 'Setup Runtime' untuk memasang dependensi."
+                                        .to_string(),
+                                ),
+                            )
+                        };
+                        self.mcp_hub
+                            .mark_server_status(&cfg.id, status, err_msg)
+                            .await;
+                        continue;
+                    }
+                }
+            }
+            ready.push(cfg.clone());
+        }
+        ready
+    }
+
     pub async fn save_auth_state(&self) {
         let auth_token = self.auth_token.read().await.clone();
         let oauth_clients = self.oauth_clients.read().await.clone();

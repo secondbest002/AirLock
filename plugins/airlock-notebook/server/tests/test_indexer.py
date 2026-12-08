@@ -183,3 +183,29 @@ def test_resolve_workspace_root_discovers_airlock_data_dir_and_smart_hub(
 
     assert resolve_workspace_root("@thesis") == ws_data.resolve()
     assert resolve_workspace_root("@notes") == ws_home.resolve()
+
+
+def test_resolve_workspace_root_falls_back_to_default_airlock_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_first = tmp_path / "ws_first"
+    ws_default = tmp_path / "ws_default"
+    ws_first.mkdir()
+    ws_default.mkdir()
+
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "default_workspace_id": "ws-2",
+                "workspaces": [
+                    {"id": "ws-1", "alias": "first", "path": str(ws_first), "enabled": True},
+                    {"id": "ws-2", "alias": "thesis", "path": str(ws_default), "enabled": True},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("AIRLOCK_NOTEBOOK_DEFAULT_ROOT", raising=False)
+    assert resolve_workspace_root(None, config_paths=[cfg_file]) == ws_default.resolve()

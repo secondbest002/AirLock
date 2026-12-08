@@ -138,13 +138,16 @@ pub fn run_stdio_bridge() -> i32 {
             let st = Arc::new(AppState::new_persistent(ws, auth_path, cfg_path));
             let downstream = st.resolved_downstream_mcps().await;
             if !downstream.is_empty() {
-                st.mcp_hub
-                    .refresh_all_with_cache(
-                        &st.http_client,
-                        &downstream,
-                        st.mcp_tool_cache_path().as_deref(),
-                    )
-                    .await;
+                let ready = st.filter_ready_downstream_mcps(&downstream).await;
+                if !ready.is_empty() {
+                    st.mcp_hub
+                        .refresh_all_with_cache(
+                            &st.http_client,
+                            &ready,
+                            st.mcp_tool_cache_path().as_deref(),
+                        )
+                        .await;
+                }
             }
             embedded_state = Some(st);
         }
@@ -199,13 +202,16 @@ pub fn run_stdio_bridge() -> i32 {
                                     ));
                                     let downstream = st.resolved_downstream_mcps().await;
                                     if !downstream.is_empty() {
-                                        st.mcp_hub
-                                            .refresh_all_with_cache(
-                                                &st.http_client,
-                                                &downstream,
-                                                st.mcp_tool_cache_path().as_deref(),
-                                            )
-                                            .await;
+                                        let ready = st.filter_ready_downstream_mcps(&downstream).await;
+                                        if !ready.is_empty() {
+                                            st.mcp_hub
+                                                .refresh_all_with_cache(
+                                                    &st.http_client,
+                                                    &ready,
+                                                    st.mcp_tool_cache_path().as_deref(),
+                                                )
+                                                .await;
+                                        }
                                     }
                                     embedded_state = Some(st);
                                 }

@@ -194,8 +194,9 @@ pub async fn confirm_install_plugin(
     selected_skills: Option<Vec<String>>,
     selected_mcp_servers: Option<Vec<String>>,
     allow_critical_override: Option<bool>,
+    auto_sync_runtime: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
-    plugins::confirm_install_plugin(
+    let record = plugins::confirm_install_plugin(
         &state,
         &staging_id,
         enable_immediately,
@@ -205,6 +206,30 @@ pub async fn confirm_install_plugin(
         allow_critical_override.unwrap_or(false),
     )
     .await?;
+
+    if enable_immediately && auto_sync_runtime.unwrap_or(true) && record.runtime.is_some() {
+        if let Err(err) =
+            plugins::sync_plugin_runtime(Arc::clone(&state), &record.id, Vec::new()).await
+        {
+            let msg = format!(
+                "Auto-setup runtime gagal: {err}. Pastikan 'uv' terpasang lalu klik Setup Runtime."
+            );
+            {
+                let mut cfg = state.config.write().await;
+                if let Some(rec) = cfg.installed_plugins.iter_mut().find(|p| p.id == record.id) {
+                    rec.runtime_status = "error".to_string();
+                }
+            }
+            state.save_config_state().await;
+            for sid in &record.mcp_server_ids {
+                state
+                    .mcp_hub
+                    .mark_server_status(sid, "error", Some(msg.clone()))
+                    .await;
+            }
+        }
+    }
+
     let snap = state.snapshot().await;
     state.emit_dashboard().await;
     Ok(snap)
@@ -316,4 +341,11 @@ pub async fn invoke_pack_tool(
         workspace.as_deref(),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn list_bundled_plugins(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<plugins::BundledPluginCandidate>, String> {
+    Ok(plugins::list_bundled_plugins(&state).await)
 }

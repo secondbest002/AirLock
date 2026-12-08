@@ -652,13 +652,11 @@
                         </div>
                       </div>
                       <div class="kv-item">
-                        <label for="mcp-preset-select" class="kv-label">1-Click Host Presets</label>
+                        <label for="mcp-preset-select" class="kv-label">Client Host Config</label>
                         <div class="preset-row">
                           <select id="mcp-preset-select" class="mono-select"></select>
-                          <button id="btn-preview-preset" type="button" class="btn btn-secondary btn-xs">Preview</button>
                           <button id="btn-copy-preset" type="button" class="btn btn-primary btn-xs">Copy Config</button>
                         </div>
-                        <pre id="bridge-preset-inline-preview" class="mono-pre bridge-preset-pre"></pre>
                       </div>
                     </div>
                   </div>
@@ -990,8 +988,16 @@
               <!-- SUBTAB 1: DOWNSTREAM AGGREGATOR + SPLIT SIMULATOR -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="aggregator">
                 <div class="hub-aggregator-wrap">
-                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Downstream MCP servers">
-                    <table class="traffic-table">
+                  <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Downstream MCP servers">
+                    <table class="traffic-table hub-table hub-table-downstream">
+                      <colgroup>
+                        <col class="col-hub-server" />
+                        <col class="col-hub-ns" />
+                        <col class="col-hub-tr" />
+                        <col class="col-hub-tools" />
+                        <col class="col-hub-status" />
+                        <col class="col-hub-act" />
+                      </colgroup>
                       <thead>
                         <tr>
                           <th scope="col">Server</th>
@@ -1242,8 +1248,17 @@
                       <p class="card-desc">Integrated plugin bundles (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) with 2-step Security Review &amp; DPAPI secrets.</p>
                     </div>
                   </div>
-                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
-                    <table class="traffic-table">
+                  <div id="bundled-packs-strip" class="bundled-packs-strip" hidden></div>
+                  <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
+                    <table class="traffic-table hub-table hub-table-plugins">
+                      <colgroup>
+                        <col class="col-plg-name" />
+                        <col class="col-plg-src" />
+                        <col class="col-plg-assets" />
+                        <col class="col-plg-secrets" />
+                        <col class="col-plg-status" />
+                        <col class="col-plg-act" />
+                      </colgroup>
                       <thead>
                         <tr>
                           <th scope="col">Plugin</th>
@@ -1538,6 +1553,7 @@
                 <button id="btn-pack-settings" type="button" class="btn btn-secondary btn-xs">Plugin Settings</button>
               </div>
             </div>
+            <div id="pack-host-runtime-banner" class="pack-runtime-banner" role="status" aria-live="polite" hidden></div>
             <div id="pack-host-stage" class="pack-host-stage">
               <div id="pack-host-empty" class="chat-empty">Select an enabled pack app from the Apps sidebar to open its sandboxed dashboard.</div>
             </div>
@@ -1653,25 +1669,46 @@
       </div>
     </dialog>
 
-    <!-- MCP Client Preset Preview Modal -->
-    <dialog id="preset-preview-dialog" closedby="any" class="modal-dialog modal-dialog-wide" aria-labelledby="preset-modal-title">
+    <!-- MCP Client Config Picker Modal -->
+    <dialog id="preset-preview-dialog" closedby="any" class="modal-dialog modal-dialog-picker" aria-labelledby="preset-modal-title">
       <div class="modal-header">
-        <h2 id="preset-modal-title" class="card-heading">MCP Client Config Preset</h2>
-        <p id="preset-modal-desc" class="card-desc">-</p>
-      </div>
-      <div class="modal-body">
-        <div class="label-action-row" style="margin-bottom: 8px">
-          <code id="preset-modal-file" class="kv-label">-</code>
-          <label for="preset-modal-use-tunnel" class="inline-check">
-            <input id="preset-modal-use-tunnel" type="checkbox" />
-            <span>Use Public Tunnel URL</span>
-          </label>
+        <div class="modal-header-row">
+          <div>
+            <h2 id="preset-modal-title" class="card-heading">Copy Client Config</h2>
+            <p class="card-desc">Pilih klien target dan varian konfigurasi yang ingin dihubungkan.</p>
+          </div>
+          <button id="btn-close-preset-x" type="button" class="icon-btn" aria-label="Close config picker" title="Close">×</button>
         </div>
-        <pre id="preset-modal-code" class="mono-pre insp-pre">-</pre>
       </div>
-      <div class="modal-footer">
-        <button id="btn-close-preset-modal" type="button" class="btn btn-secondary">Close</button>
-        <button id="btn-preset-modal-copy" type="button" class="btn btn-primary">Copy Config</button>
+      <div class="modal-body preset-picker-body">
+        <div class="preset-picker-layout">
+          <nav id="preset-host-nav" class="preset-host-nav" aria-label="Target MCP clients"></nav>
+          <section class="preset-detail-pane" aria-live="polite">
+            <div class="preset-detail-head">
+              <div class="preset-detail-meta">
+                <h3 id="preset-detail-title" class="preset-detail-title">-</h3>
+                <code id="preset-modal-file" class="preset-detail-file">-</code>
+              </div>
+              <label id="preset-modal-tunnel-wrap" for="preset-modal-use-tunnel" class="inline-check" hidden>
+                <input id="preset-modal-use-tunnel" type="checkbox" />
+                <span>Use Public Tunnel URL</span>
+              </label>
+            </div>
+            <div id="preset-modal-warning" class="modal-warning" hidden></div>
+            <p id="preset-modal-desc" class="preset-detail-desc">-</p>
+            <div id="preset-modal-variants" class="preset-variants-wrap" hidden></div>
+            <div id="preset-modal-json-wrap" class="preset-json-wrap" hidden>
+              <pre id="preset-modal-code" class="mono-pre preset-json-pre">-</pre>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="modal-footer preset-modal-footer">
+        <span id="preset-modal-footer-hint" class="preset-footer-hint">Klik Copy pada varian untuk menyalin &amp; menutup.</span>
+        <div class="btn-row">
+          <button id="btn-close-preset-modal" type="button" class="btn btn-secondary">Close</button>
+          <button id="btn-preset-modal-copy" type="button" class="btn btn-primary" hidden>Copy JSON</button>
+        </div>
       </div>
     </dialog>
 
@@ -1868,6 +1905,7 @@
         <p id="install-plugin-subtitle" class="card-desc">Inspect the <code class="md-inline-code">mcp.json</code> manifest &amp; skills before approving execution.</p>
       </div>
       <div id="plugin-step-1" class="modal-body">
+        <div id="plugin-quick-picks" class="plugin-quick-picks" hidden></div>
         <div class="plugin-source-tabs" role="group" aria-label="Plugin source">
           <button id="btn-plg-src-local" type="button" class="btn btn-secondary btn-xs active" aria-pressed="true">Local Folder</button>
           <button id="btn-plg-src-git" type="button" class="btn btn-secondary btn-xs" aria-pressed="false">Git URL</button>
@@ -1929,6 +1967,10 @@
         <label for="plugin-enable-immediately" class="inline-check">
           <input id="plugin-enable-immediately" type="checkbox" checked />
           <span>Immediately enable plugin MCP servers &amp; skills after trust approval</span>
+        </label>
+        <label id="plugin-auto-sync-wrap" for="plugin-auto-sync-runtime" class="inline-check" hidden>
+          <input id="plugin-auto-sync-runtime" type="checkbox" checked />
+          <span>Auto-setup isolated Python runtime (Core Lite) &amp; connect MCP tools</span>
         </label>
       </div>
       <div class="modal-footer">

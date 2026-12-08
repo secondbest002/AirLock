@@ -1,11 +1,45 @@
 import type { DashboardSnapshot } from "./types";
 
+export type PresetCategory = "web" | "ide" | "cli";
+
+export const PRESET_CATEGORY_LABELS: Record<PresetCategory, string> = {
+  web: "Web / Remote OAuth",
+  ide: "IDE & Desktop (JSON)",
+  cli: "Local Bridge (CLI / ACP)",
+};
+
+export type PresetBadgeTone = "ok" | "info" | "warn" | "muted";
+
+export interface PresetCopyItem {
+  id: string;
+  label: string;
+  description: string;
+  badge?: string;
+  badgeTone?: PresetBadgeTone;
+  copyValue: string;
+  displayValue?: string;
+  advanced?: boolean;
+  sensitive?: boolean;
+}
+
 export interface McpPresetOption {
   id: string;
   label: string;
+  shortLabel: string;
+  category: PresetCategory;
+  kind: "multi-url" | "json";
+  supportsTunnel: boolean;
 }
 
 export interface GeneratedPreset {
+  id: string;
+  kind: "multi-url" | "json";
+  supportsTunnel: boolean;
+  requiresTunnel: boolean;
+  tunnelMissing: boolean;
+  warning?: string;
+  setupHint: string;
+  items: PresetCopyItem[];
   title: string;
   filename: string;
   instructions: string;
@@ -13,17 +47,124 @@ export interface GeneratedPreset {
 }
 
 export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
-  { id: "acp-zed", label: "Zed / JetBrains (ACP Agent --acp)" },
-  { id: "gemini-web", label: "Gemini Web (Remote OAuth / URL)" },
-  { id: "chatgpt-dots", label: "ChatGPT Web & Dots (Remote OAuth / Custom MCP)" },
-  { id: "stdio-cli", label: "Local CLI Stdio Bridge (Claude / Cursor / Antigravity)" },
-  { id: "claude-desktop", label: "Claude Desktop (mcpServers HTTP)" },
-  { id: "cursor", label: "Cursor (.cursor/mcp.json)" },
-  { id: "vscode", label: "VS Code Copilot (.vscode/mcp.json)" },
-  { id: "windsurf", label: "Windsurf (mcp_config.json)" },
-  { id: "gemini-cli", label: "Gemini CLI (~/.gemini/settings.json)" },
-  { id: "antigravity", label: "Antigravity (mcp_config.json)" },
+  {
+    id: "gemini-web",
+    label: "Gemini Web (Remote OAuth / URL)",
+    shortLabel: "Gemini Web",
+    category: "web",
+    kind: "multi-url",
+    supportsTunnel: false,
+  },
+  {
+    id: "chatgpt-dots",
+    label: "ChatGPT Web & Dots (Remote OAuth / Custom MCP)",
+    shortLabel: "ChatGPT & Dots",
+    category: "web",
+    kind: "multi-url",
+    supportsTunnel: false,
+  },
+  {
+    id: "cursor",
+    label: "Cursor (.cursor/mcp.json)",
+    shortLabel: "Cursor",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "vscode",
+    label: "VS Code Copilot (.vscode/mcp.json)",
+    shortLabel: "VS Code Copilot",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "claude-desktop",
+    label: "Claude Desktop (mcpServers HTTP)",
+    shortLabel: "Claude Desktop",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity (mcp_config.json)",
+    shortLabel: "Antigravity",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "windsurf",
+    label: "Windsurf (mcp_config.json)",
+    shortLabel: "Windsurf",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "gemini-cli",
+    label: "Gemini CLI (~/.gemini/settings.json)",
+    shortLabel: "Gemini CLI",
+    category: "ide",
+    kind: "json",
+    supportsTunnel: true,
+  },
+  {
+    id: "acp-zed",
+    label: "Zed / JetBrains (ACP Agent --acp)",
+    shortLabel: "Zed / JetBrains ACP",
+    category: "cli",
+    kind: "json",
+    supportsTunnel: false,
+  },
+  {
+    id: "stdio-cli",
+    label: "Local CLI Stdio Bridge (Claude / Cursor / Antigravity)",
+    shortLabel: "Local Stdio CLI",
+    category: "cli",
+    kind: "json",
+    supportsTunnel: false,
+  },
 ];
+
+function maskSecret(token: string): string {
+  if (!token) return "---";
+  if (token.length <= 6) return "••••••";
+  return `${"•".repeat(12)}${token.slice(-4)}`;
+}
+
+function buildJsonPreset(
+  id: string,
+  supportsTunnel: boolean,
+  title: string,
+  filename: string,
+  instructions: string,
+  payload: Record<string, unknown>
+): GeneratedPreset {
+  const content = JSON.stringify(payload, null, 2);
+  return {
+    id,
+    kind: "json",
+    supportsTunnel,
+    requiresTunnel: false,
+    tunnelMissing: false,
+    setupHint: instructions,
+    items: [
+      {
+        id: "json-config",
+        label: title,
+        description: filename,
+        copyValue: content,
+      },
+    ],
+    title,
+    filename,
+    instructions,
+    content,
+  };
+}
 
 export function generateClientPreset(
   presetId: string,
@@ -35,43 +176,46 @@ export function generateClientPreset(
   const activeBase = usePublicTunnel && tunnelBase ? tunnelBase : localBase;
 
   if (presetId === "acp-zed") {
-    const payload = {
-      agent_servers: {
-        Airlock: {
-          command: "D:\\tauri-mcp-hub\\src-tauri\\target\\release\\tauri-mcp-hub.exe",
-          args: ["--acp"],
+    return buildJsonPreset(
+      presetId,
+      false,
+      "Zed / JetBrains — Agent Client Protocol (--acp)",
+      "~/.config/zed/settings.json / ACP Agent Config",
+      "Sesuaikan path 'command' ke binary tauri-mcp-hub.exe Anda. Mode --acp menjalankan Airlock Local Agent langsung di IDE dengan streaming session/update dan bridge HITL session/request_permission.",
+      {
+        agent_servers: {
+          Airlock: {
+            command: "D:\\tauri-mcp-hub\\src-tauri\\target\\release\\tauri-mcp-hub.exe",
+            args: ["--acp"],
+          },
         },
-      },
-    };
-    return {
-      title: "Zed / JetBrains — Agent Client Protocol (--acp)",
-      filename: "~/.config/zed/settings.json / ACP Agent Config",
-      instructions:
-        "Sesuaikan path 'command' ke binary tauri-mcp-hub.exe Anda. Mode --acp menjalankan Airlock Local Agent langsung di IDE dengan streaming session/update dan bridge HITL session/request_permission.",
-      content: JSON.stringify(payload, null, 2),
-    };
+      }
+    );
   }
 
   if (presetId === "stdio-cli") {
-    const payload = {
-      mcpServers: {
-        airlock: {
-          command: "D:\\tauri-mcp-hub\\src-tauri\\target\\release\\tauri-mcp-hub.exe",
-          args: ["--stdio"],
+    return buildJsonPreset(
+      presetId,
+      false,
+      "Local CLI Stdio Bridge Config",
+      "claude_desktop_config.json / mcp_config.json",
+      "Sesuaikan path 'command' ke lokasi tauri-mcp-hub.exe Anda. Mode --stdio otomatis mem-proxy ke Airlock GUI yang aktif, atau fallback embedded bila GUI tertutup.",
+      {
+        mcpServers: {
+          airlock: {
+            command: "D:\\tauri-mcp-hub\\src-tauri\\target\\release\\tauri-mcp-hub.exe",
+            args: ["--stdio"],
+          },
         },
-      },
-    };
-    return {
-      title: "Local CLI Stdio Bridge Config",
-      filename: "claude_desktop_config.json / mcp_config.json",
-      instructions:
-        "Sesuaikan path 'command' ke lokasi tauri-mcp-hub.exe Anda. Mode --stdio otomatis mem-proxy ke Airlock GUI yang aktif, atau fallback embedded bila GUI tertutup.",
-      content: JSON.stringify(payload, null, 2),
-    };
+      }
+    );
   }
 
   if (presetId === "gemini-web") {
     const remoteBase = tunnelBase ?? "https://<TUNNEL-BELUM-AKTIF>";
+    const isQuickTunnel = Boolean(
+      tunnelBase && /\.trycloudflare\.com(?:\/|$)/i.test(tunnelBase)
+    );
     const singleCompactUrl = `${remoteBase}/mcp?profile=compact`;
     const taskCompactUrl = `${remoteBase}/mcp?profile=compact&mode=task`;
     const chatCompactUrl = `${remoteBase}/mcp?profile=compact&mode=chat`;
@@ -81,12 +225,122 @@ export function generateClientPreset(
     const taskCoreUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=core`;
     const taskCodePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=code`;
     const taskNotebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
+    const maskedToken = maskSecret(snap.auth_token);
+
+    const warning = !tunnelBase
+      ? "Remote Tunnel belum aktif. Aktifkan Tailscale Funnel atau Cloudflare Named Tunnel terlebih dahulu untuk mendapatkan URL HTTPS permanen."
+      : isQuickTunnel
+        ? "Anda sedang memakai Cloudflare Quick Tunnel (*.trycloudflare.com). URL akan berubah setiap restart — gunakan Tailscale Funnel atau Cloudflare Named Tunnel untuk konektor permanen."
+        : undefined;
+
     return {
+      id: "gemini-web",
+      kind: "multi-url",
+      supportsTunnel: false,
+      requiresTunnel: true,
+      tunnelMissing: !tunnelBase,
+      warning,
+      setupHint:
+        "Pasang 1 URL di gemini.google.com/customize/connectors -> App actions -> Always allow. Untuk Task Mode unattended, aktifkan Expose Skills, Guardrail Autonomous, dan Command Policy Strict Allowlist.",
       title: "Gemini Web — Custom MCP Connector (Dual-Mode)",
       filename: "Gemini Web Connected Apps (Tailscale Funnel)",
       instructions: tunnelBase
         ? "Rekomendasi Tailscale Funnel: pasang 1 URL permanen (?profile=compact) dan atur App actions -> Always allow di gemini.google.com/customize/connectors, lalu ubah Chat/Task langsung dari dropdown Airlock UI — ATAU daftarkan URL khusus &mode=task / &mode=chat secara terpisah. Untuk Task Mode unattended, aktifkan Expose Skills, Guardrail Autonomous, dan Command Policy Strict Allowlist."
         : "Aktifkan Remote Tunnel (Tailscale Funnel atau Cloudflare) terlebih dahulu untuk mendapatkan URL HTTPS permanen.",
+      items: [
+        {
+          id: "single-compact",
+          label: "Single Permanent Connector",
+          description:
+            "Mengikuti switch UI Chat/Task Airlock secara dinamis (terbaik untuk Tailscale Funnel).",
+          badge: "Recommended",
+          badgeTone: "ok",
+          copyValue: singleCompactUrl,
+        },
+        {
+          id: "task-compact",
+          label: "Dedicated Task Mode",
+          description: "Autonomous Milestone (30 calls / 10k floor, Auto-SSE) untuk task panjang.",
+          badge: "Task",
+          badgeTone: "info",
+          copyValue: taskCompactUrl,
+        },
+        {
+          id: "chat-compact",
+          label: "Dedicated Chat Mode",
+          description: "Multi-turn self-pacing untuk sesi chat interaktif.",
+          badge: "Chat",
+          badgeTone: "muted",
+          copyValue: chatCompactUrl,
+        },
+        {
+          id: "oauth-full",
+          label: "Full Profile (OAuth 2.1)",
+          description: "Semua tool granular diekspos langsung tanpa pemadatan profil.",
+          badge: "Full",
+          badgeTone: "muted",
+          copyValue: oauthFullUrl,
+          advanced: true,
+        },
+        {
+          id: "task-audit",
+          label: "Task Mode — Audit Surface",
+          description: "Built-ins dan downstream read-only untuk audit aman.",
+          badge: "Read-Only",
+          badgeTone: "info",
+          copyValue: taskAuditUrl,
+          advanced: true,
+        },
+        {
+          id: "task-core",
+          label: "Task Mode — Core Surface",
+          description: "Built-ins Airlock saja tanpa konteks downstream MCP tambahan.",
+          badge: "Core",
+          badgeTone: "muted",
+          copyValue: taskCoreUrl,
+          advanced: true,
+        },
+        {
+          id: "task-code-pack",
+          label: "Task Mode — Code Pack",
+          description: "Domain pack coding & engineering untuk repositori aktif.",
+          badge: "Pack",
+          badgeTone: "info",
+          copyValue: taskCodePackUrl,
+          advanced: true,
+        },
+        {
+          id: "task-notebook-pack",
+          label: "Task Mode — NotebookAir Pack",
+          description: "Domain pack NotebookAir untuk riset akademik & skripsi.",
+          badge: "Pack",
+          badgeTone: "info",
+          copyValue: taskNotebookPackUrl,
+          advanced: true,
+        },
+        {
+          id: "path-token",
+          label: "Bearer Path Token (Non-OAuth)",
+          description: "Alternatif tanpa OAuth dengan token disematkan di path URL.",
+          badge: "Token",
+          badgeTone: "warn",
+          copyValue: pathTokenCompactUrl,
+          displayValue: `${remoteBase}/mcp/${maskedToken}?profile=compact`,
+          advanced: true,
+          sensitive: true,
+        },
+        {
+          id: "bearer-header",
+          label: "Authorization Header (Opsional)",
+          description: "Header Bearer manual untuk klien HTTP kustom.",
+          badge: "Header",
+          badgeTone: "warn",
+          copyValue: `Authorization: Bearer ${snap.auth_token}`,
+          displayValue: `Authorization: Bearer ${maskedToken}`,
+          advanced: true,
+          sensitive: true,
+        },
+      ],
       content: [
         `# 1. Single Permanent Connector (Mengikuti switch UI Chat/Task Airlock — Direkomendasikan untuk Tailscale Funnel):`,
         singleCompactUrl,
@@ -133,6 +387,12 @@ export function generateClientPreset(
     const fullUrl = `${remoteBase}/mcp?profile=full`;
     const notebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
 
+    const warning = !tunnelBase
+      ? "Remote Tunnel belum aktif. Aktifkan Cloudflare Named Tunnel (TUNNEL_TOKEN) atau Tailscale Funnel terlebih dahulu untuk URL HTTPS permanen."
+      : isQuickTunnel
+        ? "PERINGATAN: Anda sedang memakai Cloudflare Quick Tunnel (*.trycloudflare.com). Hostname-nya berubah tiap restart, dibatasi 200 in-flight requests, dan kurang stabil untuk SSE. Gunakan Cloudflare Named Tunnel (TUNNEL_TOKEN) atau Tailscale Funnel."
+        : undefined;
+
     const instructions = !tunnelBase
       ? "Aktifkan Remote Tunnel permanen terlebih dahulu (direkomendasikan Cloudflare Named Tunnel via TUNNEL_TOKEN atau Tailscale Funnel) untuk mendapatkan URL HTTPS stabil bagi ChatGPT Web & Dots."
       : isQuickTunnel
@@ -140,9 +400,69 @@ export function generateClientPreset(
         : "Buka chatgpt.com/plugins -> klik '+' -> Add custom MCP server -> Connection: Server URL -> tempel URL OAuth di bawah -> pilih autentikasi OAuth (DCR + PKCE S256) -> klik Approve & Trust di popup AirLock -> Create as a plugin & Install. Plugin aktif otomatis dibagikan ke ChatGPT Web & Dots.";
 
     return {
+      id: "chatgpt-dots",
+      kind: "multi-url",
+      supportsTunnel: false,
+      requiresTunnel: true,
+      tunnelMissing: !tunnelBase,
+      warning,
+      setupHint:
+        "Di chatgpt.com/plugins -> Add custom MCP server -> Connection: Server URL -> tempel URL -> pilih Authentication: OAuth (DCR + PKCE S256) -> Approve & Trust di popup AirLock.",
       title: "ChatGPT Web & Dots — Custom MCP Plugin (OAuth 2.1)",
       filename: "chatgpt.com/plugins (Jalur 1 — Remote OAuth)",
       instructions,
+      items: [
+        {
+          id: "dynamic-compact",
+          label: "Dynamic Compact Profile",
+          description: "Mengikuti dropdown Mode di UI AirLock secara otomatis (OAuth 2.1).",
+          badge: "Recommended",
+          badgeTone: "ok",
+          copyValue: compactUrl,
+        },
+        {
+          id: "efficiency",
+          label: "Efficiency Mode",
+          description: "Hemat token untuk tugas rutin dan iterasi cepat.",
+          badge: "Efficiency",
+          badgeTone: "info",
+          copyValue: efficiencyUrl,
+        },
+        {
+          id: "accuracy",
+          label: "Accuracy Mode",
+          description: "Zero-assumption, wajib verifikasi LSP dan test.",
+          badge: "Accuracy",
+          badgeTone: "info",
+          copyValue: accuracyUrl,
+        },
+        {
+          id: "hardcore",
+          label: "Hardcore Mode",
+          description: "Arsitektural & multi-file dengan circuit-breaker dan hostile review.",
+          badge: "Hardcore",
+          badgeTone: "warn",
+          copyValue: hardcoreUrl,
+        },
+        {
+          id: "full",
+          label: "Full Profile (OAuth 2.1)",
+          description: "Semua tool granular diekspos langsung tanpa pemadatan profil.",
+          badge: "Full",
+          badgeTone: "muted",
+          copyValue: fullUrl,
+          advanced: true,
+        },
+        {
+          id: "notebook-pack",
+          label: "NotebookAir Pack",
+          description: "Domain pack NotebookAir untuk riset akademik & skripsi.",
+          badge: "Pack",
+          badgeTone: "info",
+          copyValue: notebookPackUrl,
+          advanced: true,
+        },
+      ],
       content: [
         `# 1. Recommended — Dynamic Compact Profile (Mengikuti dropdown Mode UI AirLock):`,
         compactUrl,
@@ -171,42 +491,44 @@ export function generateClientPreset(
   }
 
   if (presetId === "vscode") {
-    const payload = {
-      servers: {
-        airlock: {
-          type: "http",
-          url: `${activeBase}/mcp`,
-          headers: {
-            Authorization: `Bearer ${snap.auth_token}`,
+    return buildJsonPreset(
+      presetId,
+      true,
+      "VS Code Copilot MCP Config",
+      ".vscode/mcp.json",
+      "Simpan ke .vscode/mcp.json di proyek Anda atau User mcp.json.",
+      {
+        servers: {
+          airlock: {
+            type: "http",
+            url: `${activeBase}/mcp`,
+            headers: {
+              Authorization: `Bearer ${snap.auth_token}`,
+            },
           },
         },
-      },
-    };
-    return {
-      title: "VS Code Copilot MCP Config",
-      filename: ".vscode/mcp.json",
-      instructions: "Simpan ke .vscode/mcp.json di proyek Anda atau User mcp.json.",
-      content: JSON.stringify(payload, null, 2),
-    };
+      }
+    );
   }
 
   if (presetId === "gemini-cli") {
-    const payload = {
-      mcpServers: {
-        airlock: {
-          httpUrl: `${activeBase}/mcp`,
-          headers: {
-            Authorization: `Bearer ${snap.auth_token}`,
+    return buildJsonPreset(
+      presetId,
+      true,
+      "Gemini CLI MCP Config",
+      "~/.gemini/settings.json",
+      "Gabungkan blok mcpServers ini ke ~/.gemini/settings.json.",
+      {
+        mcpServers: {
+          airlock: {
+            httpUrl: `${activeBase}/mcp`,
+            headers: {
+              Authorization: `Bearer ${snap.auth_token}`,
+            },
           },
         },
-      },
-    };
-    return {
-      title: "Gemini CLI MCP Config",
-      filename: "~/.gemini/settings.json",
-      instructions: "Gabungkan blok mcpServers ini ke ~/.gemini/settings.json.",
-      content: JSON.stringify(payload, null, 2),
-    };
+      }
+    );
   }
 
   const labelMap: Record<string, { title: string; filename: string; instructions: string }> = {
@@ -239,21 +561,21 @@ export function generateClientPreset(
     instructions: "Tempelkan ke file konfigurasi klien MCP Anda.",
   };
 
-  const payload = {
-    mcpServers: {
-      airlock: {
-        url: `${activeBase}/mcp`,
-        headers: {
-          Authorization: `Bearer ${snap.auth_token}`,
+  return buildJsonPreset(
+    presetId,
+    true,
+    meta.title,
+    meta.filename,
+    meta.instructions,
+    {
+      mcpServers: {
+        airlock: {
+          url: `${activeBase}/mcp`,
+          headers: {
+            Authorization: `Bearer ${snap.auth_token}`,
+          },
         },
       },
-    },
-  };
-
-  return {
-    title: meta.title,
-    filename: meta.filename,
-    instructions: meta.instructions,
-    content: JSON.stringify(payload, null, 2),
-  };
+    }
+  );
 }

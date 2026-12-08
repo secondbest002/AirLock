@@ -7,7 +7,13 @@ import {
   setToast,
   setupDialogLightDismiss,
 } from "../dom";
-import { generateClientPreset } from "../presets";
+import {
+  MCP_CLIENT_PRESETS,
+  PRESET_CATEGORY_LABELS,
+  generateClientPreset,
+  type PresetCategory,
+  type PresetCopyItem,
+} from "../presets";
 import type {
   CommandPaletteAction,
   DashboardSnapshot,
@@ -49,6 +55,12 @@ let revertConflictConfirmHandler: ((auditId: string) => Promise<void>) | null = 
 let paletteActionsProvider: (() => CommandPaletteAction[]) | null = null;
 let filteredPaletteActions: CommandPaletteAction[] = [];
 let selectedPaletteIdx = 0;
+
+let activePresetId = MCP_CLIENT_PRESETS[0]?.id ?? "gemini-web";
+let presetGetSnap: (() => DashboardSnapshot | null) | null = null;
+let presetOnSelectHost: ((presetId: string) => void) | null = null;
+let activePresetJsonPayload = "";
+let activePresetTitle = "";
 
 export function enqueueOAuthConsent(info: PendingOAuthInfo): void {
   if (
@@ -760,31 +772,268 @@ export function openTrafficInspectorModal(entry: HttpTrafficEntry): void {
   ($("traffic-inspector-dialog") as HTMLDialogElement).showModal();
 }
 
-export function openPresetPreviewModal(
+function createPresetChevronSvg(): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("class", "preset-advanced-chevron");
+  svg.setAttribute("aria-hidden", "true");
+  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  poly.setAttribute("points", "9 18 15 12 9 6");
+  svg.appendChild(poly);
+  return svg;
+}
+
+function buildPresetVariantCard(
+  item: PresetCopyItem,
+  isPrimaryHighlight: boolean,
+  shortLabel: string,
+  generatedTitle: string,
+  tunnelMissing: boolean,
+  presetDialog: HTMLDialogElement
+): HTMLElement {
+  const card = document.createElement("div");
+  card.className =
+    item.badge === "Recommended" ? "preset-variant-card is-recommended" : "preset-variant-card";
+
+  const info = document.createElement("div");
+  info.className = "preset-variant-info";
+
+  const top = document.createElement("div");
+  top.className = "preset-variant-top";
+
+  const name = document.createElement("span");
+  name.className = "preset-variant-name";
+  name.textContent = item.label;
+  top.appendChild(name);
+
+  if (item.badge) {
+    const badge = document.createElement("span");
+    badge.className = `badge badge-${item.badgeTone ?? "muted"}`;
+    badge.textContent = item.badge;
+    top.appendChild(badge);
+  }
+
+  const desc = document.createElement("p");
+  desc.className = "preset-variant-desc";
+  desc.textContent = item.description;
+
+  const code = document.createElement("code");
+  code.className = "preset-variant-code";
+  code.textContent = item.displayValue ?? item.copyValue;
+
+  info.append(top, desc, code);
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = isPrimaryHighlight
+    ? "btn btn-xs btn-primary preset-variant-copy"
+    : "btn btn-xs btn-secondary preset-variant-copy";
+  copyBtn.textContent = "Copy";
+  copyBtn.disabled = tunnelMissing;
+  copyBtn.title = tunnelMissing ? "Aktifkan Remote Tunnel terlebih dahulu" : "Copy & close";
+  copyBtn.setAttribute("aria-label", `Copy ${item.label}`);
+  copyBtn.addEventListener("click", async () => {
+    try {
+      const toastLabel = `${shortLabel || generatedTitle} — ${item.label}`;
+      await copyToClipboard(item.copyValue, toastLabel);
+      void closeTopLayer(presetDialog);
+    } catch (err) {
+      setToast(`Failed to copy: ${String(err)}`, "warn");
+    }
+  });
+
+  card.append(info, copyBtn);
+  return card;
+}
+
+function renderActivePresetDetail(): void {
+  const snap = presetGetSnap?.();
+  if (!snap) return;
+
+  const presetDialog = $("preset-preview-dialog") as HTMLDialogElement;
+  const tunnelToggle = $("preset-modal-use-tunnel") as HTMLInputElement;
+  tunnelToggle.disabled = !snap.tunnel_url;
+  if (!snap.tunnel_url) {
+    tunnelToggle.checked = false;
+  }
+
+  const generated = generateClientPreset(activePresetId, snap, tunnelToggle.checked);
+  $("preset-detail-title").textContent = generated.title;
+  $("preset-modal-file").textContent = generated.filename;
+  $("preset-modal-desc").textContent = generated.setupHint;
+  $("preset-modal-tunnel-wrap").hidden = !generated.supportsTunnel;
+
+  const warnEl = $("preset-modal-warning");
+  if (generated.warning) {
+    warnEl.hidden = false;
+    warnEl.textContent = generated.warning;
+  } else {
+    warnEl.hidden = true;
+    warnEl.textContent = "";
+  }
+
+  const opt = MCP_CLIENT_PRESETS.find((p) => p.id === activePresetId);
+  const shortLabel = opt?.shortLabel ?? generated.title;
+
+  const variantsEl = $("preset-modal-variants");
+  const jsonWrap = $("preset-modal-json-wrap");
+  const footerHint = $("preset-modal-footer-hint");
+  const footerCopyBtn = $("btn-preset-modal-copy") as HTMLButtonElement;
+
+  if (generated.kind === "multi-url") {
+    variantsEl.hidden = false;
+    footerHint.hidden = false;
+    jsonWrap.hidden = true;
+    footerCopyBtn.hidden = true;
+    activePresetJsonPayload = "";
+    activePresetTitle = "";
+
+    const primaryItems = generated.items.filter((item) => !item.advanced);
+    const advancedItems = generated.items.filter((item) => Boolean(item.advanced));
+
+    const primaryList = document.createElement("div");
+    primaryList.className = "preset-variant-list";
+    for (const item of primaryItems) {
+      primaryList.appendChild(
+        buildPresetVariantCard(
+          item,
+          item.badge === "Recommended",
+          shortLabel,
+          generated.title,
+          generated.tunnelMissing,
+          presetDialog
+        )
+      );
+    }
+
+    const nodes: HTMLElement[] = [primaryList];
+    if (advancedItems.length > 0) {
+      const drawer = document.createElement("details");
+      drawer.className = "preset-advanced-drawer";
+
+      const summary = document.createElement("summary");
+      summary.className = "preset-advanced-summary";
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = "Advanced & Domain Packs";
+
+      const countBadge = document.createElement("span");
+      countBadge.className = "badge badge-muted";
+      countBadge.textContent = String(advancedItems.length);
+
+      summary.append(createPresetChevronSvg(), labelSpan, countBadge);
+
+      const advList = document.createElement("div");
+      advList.className = "preset-variant-list";
+      for (const item of advancedItems) {
+        advList.appendChild(
+          buildPresetVariantCard(
+            item,
+            false,
+            shortLabel,
+            generated.title,
+            generated.tunnelMissing,
+            presetDialog
+          )
+        );
+      }
+
+      drawer.append(summary, advList);
+      nodes.push(drawer);
+    }
+
+    variantsEl.replaceChildren(...nodes);
+    return;
+  }
+
+  variantsEl.hidden = true;
+  variantsEl.replaceChildren();
+  footerHint.hidden = true;
+  jsonWrap.hidden = false;
+  footerCopyBtn.hidden = false;
+  activePresetJsonPayload = generated.content;
+  activePresetTitle = shortLabel || generated.title;
+  $("preset-modal-code").textContent = generated.content;
+}
+
+function renderPresetHostNav(): void {
+  const nav = $("preset-host-nav");
+  const categories: PresetCategory[] = ["web", "ide", "cli"];
+  const groups: HTMLElement[] = [];
+
+  for (const cat of categories) {
+    const presets = MCP_CLIENT_PRESETS.filter((p) => p.category === cat);
+    if (presets.length === 0) continue;
+
+    const group = document.createElement("div");
+    group.className = "preset-nav-group";
+
+    const groupLabel = document.createElement("div");
+    groupLabel.className = "preset-nav-group-label";
+    groupLabel.textContent = PRESET_CATEGORY_LABELS[cat];
+    group.appendChild(groupLabel);
+
+    for (const preset of presets) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = preset.id === activePresetId;
+      btn.className = isActive ? "preset-host-btn active" : "preset-host-btn";
+      btn.dataset.presetId = preset.id;
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      btn.textContent = preset.shortLabel;
+      btn.addEventListener("click", () => {
+        if (activePresetId === preset.id) return;
+        activePresetId = preset.id;
+        nav.querySelectorAll<HTMLButtonElement>(".preset-host-btn").forEach((el) => {
+          const active = el.dataset.presetId === preset.id;
+          el.classList.toggle("active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        presetOnSelectHost?.(preset.id);
+        renderActivePresetDetail();
+      });
+      group.appendChild(btn);
+    }
+
+    groups.push(group);
+  }
+
+  nav.replaceChildren(...groups);
+}
+
+export function openPresetConfigModal(
   presetId: string,
-  getSnap: () => DashboardSnapshot | null
+  getSnap: () => DashboardSnapshot | null,
+  onSelectHost?: (selectedId: string) => void
 ): void {
   const snap = getSnap();
   if (!snap) return;
+
+  const valid = MCP_CLIENT_PRESETS.some((p) => p.id === presetId);
+  activePresetId = valid ? presetId : (MCP_CLIENT_PRESETS[0]?.id ?? "gemini-web");
+  presetGetSnap = getSnap;
+  presetOnSelectHost = onSelectHost ?? null;
 
   const tunnelToggle = $("preset-modal-use-tunnel") as HTMLInputElement;
   tunnelToggle.disabled = !snap.tunnel_url;
   tunnelToggle.checked = Boolean(snap.tunnel_url);
 
-  const renderPresetContent = (): void => {
-    const latestSnap = getSnap();
-    if (!latestSnap) return;
-    const generated = generateClientPreset(presetId, latestSnap, tunnelToggle.checked);
-    $("preset-modal-title").textContent = generated.title;
-    $("preset-modal-file").textContent = generated.filename;
-    $("preset-modal-desc").textContent = generated.instructions;
-    $("preset-modal-code").textContent = generated.content;
-  };
+  renderPresetHostNav();
+  renderActivePresetDetail();
 
-  tunnelToggle.onchange = renderPresetContent;
-  renderPresetContent();
-
-  ($("preset-preview-dialog") as HTMLDialogElement).showModal();
+  const dialog = $("preset-preview-dialog") as HTMLDialogElement;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  const activeBtn = $("preset-host-nav").querySelector<HTMLButtonElement>(".preset-host-btn.active");
+  activeBtn?.focus({ preventScroll: true });
 }
 
 let pendingHooksTrustStatus: HooksStatusSummary | null = null;
@@ -1159,8 +1408,20 @@ export function initModals(
   $("btn-close-preset-modal").addEventListener("click", () => {
     void closeTopLayer(presetDialog);
   });
-  $("btn-preset-modal-copy").addEventListener("click", () => {
-    void copyToClipboard($("preset-modal-code").textContent ?? "", "Preset Config");
+  $("btn-close-preset-x").addEventListener("click", () => {
+    void closeTopLayer(presetDialog);
+  });
+  $("preset-modal-use-tunnel").addEventListener("change", () => {
+    renderActivePresetDetail();
+  });
+  $("btn-preset-modal-copy").addEventListener("click", async () => {
+    if (!activePresetJsonPayload) return;
+    try {
+      await copyToClipboard(activePresetJsonPayload, activePresetTitle || "Preset Config");
+      void closeTopLayer(presetDialog);
+    } catch (err) {
+      setToast(`Failed to copy: ${String(err)}`, "warn");
+    }
   });
 
   const diagDialog = $("diagnostic-dialog") as HTMLDialogElement;

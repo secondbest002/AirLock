@@ -306,6 +306,18 @@ export interface PluginRuntimeExtra {
   est_mb: number;
 }
 
+export interface BundledPluginCandidate {
+  name: string;
+  display_name: string;
+  version: string;
+  description: string;
+  path: string;
+  pack_id?: string | null;
+  has_runtime: boolean;
+  has_ui: boolean;
+  already_installed: boolean;
+}
+
 export interface PluginRuntimeManifest {
   kind: string;
   project_dir: string;

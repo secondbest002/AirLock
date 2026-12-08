@@ -14,6 +14,7 @@ import {
   type ResolvedAppearancePayload,
 } from "../effects";
 import type { DashboardSnapshot, PackToolCallResult, PluginSummary } from "../types";
+import { startPluginRuntimeSetup } from "./plugins";
 
 interface OpaqueOriginInstance {
   readonly opaque: boolean;
@@ -248,6 +249,49 @@ function buildPackMeta(snap: DashboardSnapshot | null, plugin: PluginSummary): P
   };
 }
 
+function syncPackHostRuntimeBanner(plugin: PluginSummary | null): void {
+  const banner = document.getElementById("pack-host-runtime-banner");
+  if (!banner) return;
+  banner.replaceChildren();
+  if (!plugin || !plugin.runtime_kind || plugin.runtime_status === "ready") {
+    banner.hidden = true;
+    return;
+  }
+
+  banner.hidden = false;
+  const title = resolvePluginTitle(plugin);
+  const isSyncing = plugin.runtime_status === "syncing";
+
+  const msg = document.createElement("span");
+  msg.className = "pack-runtime-banner-text";
+  msg.textContent = isSyncing
+    ? `${title} Python runtime is syncing in background... Check Live Monitor for progress.`
+    : plugin.runtime_status === "error"
+      ? `${title} Python runtime setup failed. Click Setup Runtime to retry installing dependencies.`
+      : `${title} Python runtime is not ready yet. Setup takes ~20s for Core Lite.`;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-primary btn-xs";
+  btn.textContent = isSyncing ? "Syncing..." : "Setup Runtime";
+  btn.disabled = isSyncing;
+  if (!isSyncing) {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Starting...";
+      try {
+        await startPluginRuntimeSetup(plugin.id, title, plugin.enabled_extras ?? []);
+      } catch (err) {
+        setToast(`Failed to sync plugin runtime: ${String(err)}`, "warn");
+        btn.disabled = false;
+        btn.textContent = "Setup Runtime";
+      }
+    });
+  }
+
+  banner.append(msg, btn);
+}
+
 function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummary | null): void {
   const heading = document.getElementById("heading-pack-host");
   const badge = document.getElementById("pack-host-badge");
@@ -266,6 +310,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
     }
     if (copyBtn) copyBtn.hidden = true;
     if (reloadBtn) reloadBtn.disabled = true;
+    syncPackHostRuntimeBanner(null);
     return;
   }
 
@@ -285,6 +330,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
     copyBtn.disabled = !webmcpUrl;
   }
   if (reloadBtn) reloadBtn.disabled = false;
+  syncPackHostRuntimeBanner(plugin);
 }
 
 function postThemeToActiveIframe(payload: ResolvedAppearancePayload): void {
