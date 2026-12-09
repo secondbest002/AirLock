@@ -14,8 +14,16 @@ body {
   font-family: var(--font-ui);
   font-size: 13.5px;
   line-height: 1.5;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+header.cmdbar,
+.side-rail,
+.subtab-bar,
+.view-header {
+  user-select: none;
 }
 
 [hidden] {
@@ -913,6 +921,7 @@ kbd {
   height: 100%;
   min-height: 0;
   flex-direction: column;
+  contain: layout style;
 }
 
 .view-panel.active {
@@ -922,7 +931,7 @@ kbd {
 
 ::view-transition-old(airlock-view),
 ::view-transition-new(airlock-view) {
-  animation-duration: 160ms;
+  animation-duration: 110ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1123,9 +1132,14 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
+  transition: border-color var(--dur-fast) ease;
+}
+
+.gemini-connect-card:hover {
+  border-color: var(--border-default);
 }
 
 .gemini-connect-head {
