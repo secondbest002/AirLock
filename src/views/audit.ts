@@ -847,6 +847,14 @@ export function initAuditView(
     void renderRestorePointsList();
     refreshMemoryLedger();
   });
+  document.getElementById("btn-refresh-memory-ledger")?.addEventListener("click", () => {
+    refreshMemoryLedger();
+  });
+  document
+    .querySelector<HTMLButtonElement>('[data-subtab-group="hub"][data-subtab-key="memory"]')
+    ?.addEventListener("click", () => {
+      refreshMemoryLedger();
+    });
   void renderRestorePointsList();
   refreshMemoryLedger();
 }

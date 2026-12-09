@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   PRESET_CATEGORY_LABELS,
+  buildAntigravityCliCommand,
   generateClientPreset,
+  getVisibleClientPresets,
   MCP_CLIENT_PRESETS,
 } from "../presets";
 import type { DashboardSnapshot } from "../types";
@@ -179,5 +181,31 @@ describe("MCP Client Presets — Structured Picker Items", () => {
       expect(generated.items).toHaveLength(1);
       expect(() => JSON.parse(generated.items[0].copyValue)).not.toThrow();
     }
+  });
+
+  it("filters presets to Gemini Web and Antigravity (agy) in Gemini Focus mode", () => {
+    const focusPresets = getVisibleClientPresets(false);
+    expect(focusPresets.map((p) => p.id)).toEqual(["gemini-web", "antigravity"]);
+
+    const fullPresets = getVisibleClientPresets(true);
+    expect(fullPresets.length).toBe(MCP_CLIENT_PRESETS.length);
+    expect(fullPresets.some((p) => p.id === "gemini-cli")).toBe(true);
+    expect(fullPresets.some((p) => p.id === "chatgpt-dots")).toBe(true);
+  });
+
+  it("builds a valid agy mcp add command for Antigravity CLI", () => {
+    const snap = makeMockSnap("https://airlock.example.ts.net/");
+    const localCmd = buildAntigravityCliCommand(snap, false);
+    expect(localCmd).toBe(
+      'agy mcp add airlock http://127.0.0.1:3737/mcp --header "Authorization: Bearer super_secret_token_should_not_leak"'
+    );
+
+    const tunnelCmd = buildAntigravityCliCommand(snap, true);
+    expect(tunnelCmd).toBe(
+      'agy mcp add airlock https://airlock.example.ts.net/mcp --header "Authorization: Bearer super_secret_token_should_not_leak"'
+    );
+
+    const agyPreset = generateClientPreset("antigravity", snap, false);
+    expect(agyPreset.filename).toBe("~/.gemini/config/mcp_config.json");
   });
 });

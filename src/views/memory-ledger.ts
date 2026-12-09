@@ -324,6 +324,10 @@ export function mountMemoryLedgerController(
       const memLabel = `${state.memories.length} memor${state.memories.length === 1 ? "y" : "ies"}`;
       summaryMeta.textContent = `${checksLabel} · ${memLabel}`;
     }
+    const hubMemBadge = document.getElementById("hub-memory-count");
+    if (hubMemBadge) {
+      hubMemBadge.textContent = String(state.memories.length);
+    }
     const panel = document.getElementById("memory-ledger-panel");
     if (panel instanceof HTMLDetailsElement) {
       const hasFail = state.entries.some((e) => normalizeVerificationStatus(e.status) === "Fail");

@@ -1081,6 +1081,87 @@ kbd {
   flex-shrink: 0;
 }
 
+/* --- Gemini Focus Mode Gating --- */
+html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
+  display: none !important;
+}
+
+.ui-mode-toggle-btn {
+  margin-top: 4px;
+  border-color: var(--border-soft);
+}
+
+.ui-mode-toggle-btn[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-tint);
+}
+
+.ui-mode-icon {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--accent-fg);
+}
+
+.ui-mode-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+/* --- Gemini Ecosystem Direct Connect Strip --- */
+.gemini-connect-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.gemini-connect-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.gemini-connect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gemini-connect-code {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-memory-ledger-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .gemini-connect-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 1060px) {
   .workspace-body {
     grid-template-columns: 58px 1fr;
