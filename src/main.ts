@@ -19,8 +19,11 @@ import {
   COLOR_SCHEME_ORDER,
   getUiDensity,
   initAppearanceEngine,
+  isFullMode,
+  onUiModeChange,
   saveColorScheme,
   saveUiDensity,
+  toggleUiMode,
 } from "./effects";
 import type {
   AgentChunkV2Payload,
@@ -165,12 +168,16 @@ function renderSnapshot(snap: DashboardSnapshot): void {
 
   renderStatusbarMeta(snap);
   renderWorkspaceView(snap, renderSnapshot);
-  renderAgentView(snap);
+  if (isFullMode()) {
+    renderAgentView(snap);
+  }
   renderBridgeView(snap, renderSnapshot);
   renderPluginsView(snap, renderSnapshot);
   renderPackHostView(snap);
   renderAuditList(snap.audit_logs, getSnap);
-  renderAutomationsView(snap);
+  if (isFullMode()) {
+    renderAutomationsView(snap);
+  }
 
   const runs = snap.active_runs ?? [];
   renderRunsStrip(runs);
@@ -215,51 +222,75 @@ function toggleRail(): void {
 
 function buildPaletteActions(): CommandPaletteAction[] {
   const snap = currentSnapshot;
+  const full = isFullMode();
   const actions: CommandPaletteAction[] = [
-    {
-      id: "tab-agent",
-      label: "Open View: Local Agent",
-      hint: "Ctrl+1",
-      run: () => switchTab("agent"),
-    },
-    {
-      id: "tab-automations",
-      label: "Open View: Task Automations",
-      hint: "Ctrl+6",
-      run: () => switchTab("automations"),
-    },
-    {
-      id: "new-automation",
-      label: "Create New Task Automation",
-      hint: "Automations",
-      run: () => {
-        switchTab("automations");
-        openNewAutomationModal();
-      },
-    },
+    ...(full
+      ? [
+          {
+            id: "tab-agent",
+            label: "Open View: Local Agent",
+            hint: "Ctrl+1",
+            run: () => switchTab("agent"),
+          },
+          {
+            id: "tab-automations",
+            label: "Open View: Task Automations",
+            hint: "Ctrl+6",
+            run: () => switchTab("automations"),
+          },
+          {
+            id: "new-automation",
+            label: "Create New Task Automation",
+            hint: "Automations",
+            run: () => {
+              switchTab("automations");
+              openNewAutomationModal();
+            },
+          },
+          {
+            id: "tab-monitor",
+            label: "Open View: Live Monitor",
+            hint: "Ctrl+4",
+            run: () => switchTab("monitor"),
+          },
+        ]
+      : []),
     {
       id: "tab-bridge",
       label: "Open View: MCP Bridge & Security",
-      hint: "Ctrl+2",
+      hint: full ? "Ctrl+2" : "Ctrl+1",
       run: () => switchTab("bridge"),
     },
     {
       id: "tab-hub",
       label: "Open View: Hub & Smart Tools",
-      hint: "Ctrl+3",
+      hint: full ? "Ctrl+3" : "Ctrl+2",
       run: () => switchTab("hub"),
     },
     {
-      id: "tab-monitor",
-      label: "Open View: Live Monitor",
-      hint: "Ctrl+4",
-      run: () => switchTab("monitor"),
+      id: "tab-hub-memory",
+      label: "Open View: Hub -> Memory Ledger",
+      hint: "Hub",
+      run: () => {
+        switchTab("hub");
+        activateSubTab("hub", "memory");
+      },
     },
     {
       id: "tab-audit",
       label: "Open View: Diff & Audit Log",
-      hint: "Ctrl+5",
+      hint: full ? "Ctrl+5" : "Ctrl+3",
       run: () => switchTab("audit"),
+    },
+    {
+      id: "toggle-ui-mode",
+      label: full
+        ? "UI Mode: Switch to Gemini Focus Mode"
+        : "UI Mode: Switch to Full Mode (All Clients & Tools)",
+      hint: full ? "Currently Full" : "Currently Focus",
+      run: () => {
+        toggleUiMode();
+      },
     },
     {
       id: "toggle-rail",
@@ -645,11 +676,55 @@ async function init(): Promise<void> {
   $("btn-toggle-rail").addEventListener("click", toggleRail);
 
   $("statusbar-jobs-pill").addEventListener("click", () => {
+    if (!isFullMode()) {
+      toggleUiMode(false);
+    }
     switchTab("monitor");
     document
       .getElementById("jobs-monitor-card")
       ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
+
+  document.getElementById("btn-rail-ui-mode")?.addEventListener("click", () => {
+    toggleUiMode();
+  });
+
+  const applyUiModeConstraints = (): void => {
+    const full = isFullMode();
+    const bridgeBtn = document.getElementById("tab-btn-bridge");
+    const hubBtn = document.getElementById("tab-btn-hub");
+    const auditBtn = document.getElementById("tab-btn-audit");
+    if (bridgeBtn) bridgeBtn.title = full ? "MCP Bridge (Ctrl+2)" : "MCP Bridge (Ctrl+1)";
+    if (hubBtn) hubBtn.title = full ? "Hub & Tools (Ctrl+3)" : "Hub & Tools (Ctrl+2)";
+    if (auditBtn) auditBtn.title = full ? "Diff & Audit (Ctrl+5)" : "Diff & Audit (Ctrl+3)";
+
+    if (!full) {
+      const activeRail = document.querySelector<HTMLButtonElement>(".rail-btn.active");
+      const activeTab = activeRail?.dataset.tab;
+      if (activeTab === "agent" || activeTab === "monitor" || activeTab === "automations") {
+        switchTab("bridge");
+      }
+      const activeBridgeSub = document.querySelector<HTMLButtonElement>(
+        '.subtab-btn.active[data-subtab-group="bridge"]'
+      );
+      if (activeBridgeSub?.dataset.subtabKey === "oauth") {
+        activateSubTab("bridge", "connection");
+      }
+      const activeHubSub = document.querySelector<HTMLButtonElement>(
+        '.subtab-btn.active[data-subtab-group="hub"]'
+      );
+      if (activeHubSub?.dataset.subtabKey === "builtin") {
+        activateSubTab("hub", "aggregator");
+      }
+    } else if (currentSnapshot) {
+      renderAgentView(currentSnapshot);
+      renderAutomationsView(currentSnapshot);
+    }
+    requestAnimationFrame(syncRailIndicator);
+  };
+
+  onUiModeChange(() => applyUiModeConstraints());
+  applyUiModeConstraints();
 
   $("rail-server-toggle").addEventListener("click", async () => {
     try {
@@ -727,14 +802,20 @@ async function init(): Promise<void> {
       openCommandPalette();
       return;
     }
-    const tabMap: Record<string, string> = {
-      "1": "agent",
-      "2": "bridge",
-      "3": "hub",
-      "4": "monitor",
-      "5": "audit",
-      "6": "automations",
-    };
+    const tabMap: Record<string, string> = isFullMode()
+      ? {
+          "1": "agent",
+          "2": "bridge",
+          "3": "hub",
+          "4": "monitor",
+          "5": "audit",
+          "6": "automations",
+        }
+      : {
+          "1": "bridge",
+          "2": "hub",
+          "3": "audit",
+        };
     if ((e.ctrlKey || e.metaKey) && tabMap[e.key]) {
       e.preventDefault();
       switchTab(tabMap[e.key]);

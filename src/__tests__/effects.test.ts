@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   getColorScheme,
   getUiDensity,
+  getUiMode,
+  isFullMode,
   loadAppearance,
+  onUiModeChange,
   resetAppearanceToDefaults,
   saveColorScheme,
   saveUiDensity,
+  saveUiMode,
+  toggleUiMode,
 } from "../effects";
 
 describe("appearance engine (system / dark / light & density)", () => {
@@ -74,5 +79,31 @@ describe("appearance engine (system / dark / light & density)", () => {
     expect(document.documentElement.dataset.density).toBe("default");
     expect(localStorage.getItem("airlock_color_scheme")).toBeNull();
     expect(localStorage.getItem("airlock_density")).toBeNull();
+  });
+
+  it("defaults to Gemini Focus UI mode, toggles Full Mode, and notifies listeners", () => {
+    const loaded = loadAppearance();
+    expect(loaded.uiMode).toBe("gemini");
+    expect(getUiMode()).toBe("gemini");
+    expect(isFullMode()).toBe(false);
+    expect(document.documentElement.dataset.uiMode).toBe("gemini");
+    expect(localStorage.getItem("airlock_ui_mode")).toBeNull();
+
+    const observed: string[] = [];
+    const unsubscribe = onUiModeChange((m) => observed.push(m));
+
+    saveUiMode("full", false);
+    expect(getUiMode()).toBe("full");
+    expect(isFullMode()).toBe(true);
+    expect(document.documentElement.dataset.uiMode).toBe("full");
+    expect(localStorage.getItem("airlock_ui_mode")).toBe("full");
+
+    const toggled = toggleUiMode(false);
+    expect(toggled).toBe("gemini");
+    expect(isFullMode()).toBe(false);
+    expect(localStorage.getItem("airlock_ui_mode")).toBeNull();
+    expect(observed).toEqual(["full", "gemini"]);
+
+    unsubscribe();
   });
 });

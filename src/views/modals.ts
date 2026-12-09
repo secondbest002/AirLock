@@ -11,9 +11,11 @@ import {
   MCP_CLIENT_PRESETS,
   PRESET_CATEGORY_LABELS,
   generateClientPreset,
+  getVisibleClientPresets,
   type PresetCategory,
   type PresetCopyItem,
 } from "../presets";
+import { isFullMode } from "../effects";
 import type {
   CommandPaletteAction,
   DashboardSnapshot,
@@ -968,8 +970,9 @@ function renderPresetHostNav(): void {
   const categories: PresetCategory[] = ["web", "ide", "cli"];
   const groups: HTMLElement[] = [];
 
+  const visiblePresets = getVisibleClientPresets(isFullMode());
   for (const cat of categories) {
-    const presets = MCP_CLIENT_PRESETS.filter((p) => p.category === cat);
+    const presets = visiblePresets.filter((p) => p.category === cat);
     if (presets.length === 0) continue;
 
     const group = document.createElement("div");
@@ -1016,8 +1019,9 @@ export function openPresetConfigModal(
   const snap = getSnap();
   if (!snap) return;
 
-  const valid = MCP_CLIENT_PRESETS.some((p) => p.id === presetId);
-  activePresetId = valid ? presetId : (MCP_CLIENT_PRESETS[0]?.id ?? "gemini-web");
+  const visiblePresets = getVisibleClientPresets(isFullMode());
+  const valid = visiblePresets.some((p) => p.id === presetId);
+  activePresetId = valid ? presetId : (visiblePresets[0]?.id ?? "gemini-web");
   presetGetSnap = getSnap;
   presetOnSelectHost = onSelectHost ?? null;
 

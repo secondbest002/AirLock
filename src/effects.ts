@@ -2,6 +2,7 @@ import { setToast } from "./dom";
 
 export type ColorSchemePreference = "system" | "dark" | "light";
 export type UiDensity = "default" | "compact";
+export type UiMode = "gemini" | "full";
 
 export interface ResolvedAppearancePayload {
   preference: ColorSchemePreference;
@@ -87,13 +88,23 @@ export const DENSITY_META: Record<UiDensity, { label: string }> = {
   compact: { label: "Compact" },
 };
 
+export const UI_MODE_ORDER: readonly UiMode[] = ["gemini", "full"];
+
+export const UI_MODE_META: Record<UiMode, { label: string; desc: string }> = {
+  gemini: { label: "Gemini Focus", desc: "Streamlined UI for Gemini Web & Antigravity" },
+  full: { label: "Full Mode", desc: "All clients, Local Agent, Monitor & Automations" },
+};
+
 const COLOR_SCHEME_STORAGE_KEY = "airlock_color_scheme";
 const DENSITY_STORAGE_KEY = "airlock_density";
+const UI_MODE_STORAGE_KEY = "airlock_ui_mode";
 
 let currentColorScheme: ColorSchemePreference = "system";
 let currentDensity: UiDensity = "default";
+let currentUiMode: UiMode = "gemini";
 let listenersMounted = false;
 const appearanceListeners = new Set<(payload: ResolvedAppearancePayload) => void>();
+const uiModeListeners = new Set<(mode: UiMode) => void>();
 
 export function resolveSystemColorScheme(): "dark" | "light" {
   if (typeof window.matchMedia !== "function") return "dark";
@@ -164,10 +175,24 @@ function cleanLegacyThemeAttributes(): void {
   }
 }
 
+export function onUiModeChange(listener: (mode: UiMode) => void): () => void {
+  uiModeListeners.add(listener);
+  return () => {
+    uiModeListeners.delete(listener);
+  };
+}
+
+function notifyUiModeListeners(): void {
+  for (const listener of uiModeListeners) {
+    listener(currentUiMode);
+  }
+}
+
 function applyAppearanceToDocument(): void {
   const root = document.documentElement;
   root.dataset.colorScheme = currentColorScheme;
   root.dataset.density = currentDensity;
+  root.dataset.uiMode = currentUiMode;
 
   const meta = getOrCreateColorSchemeMeta();
   if (meta) {
@@ -187,6 +212,43 @@ export function getColorScheme(): ColorSchemePreference {
 
 export function getUiDensity(): UiDensity {
   return currentDensity;
+}
+
+export function getUiMode(): UiMode {
+  return currentUiMode;
+}
+
+export function isFullMode(): boolean {
+  return currentUiMode === "full";
+}
+
+export function saveUiMode(mode: UiMode, announce = true): void {
+  const next: UiMode = mode === "full" ? "full" : "gemini";
+  const changed = currentUiMode !== next;
+  currentUiMode = next;
+  try {
+    if (currentUiMode === "gemini") {
+      localStorage.removeItem(UI_MODE_STORAGE_KEY);
+    } else {
+      localStorage.setItem(UI_MODE_STORAGE_KEY, currentUiMode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  applyAppearanceToDocument();
+  syncAppearanceUI();
+  if (changed) {
+    notifyUiModeListeners();
+  }
+  if (announce) {
+    setToast(`UI Mode: ${UI_MODE_META[currentUiMode].label}`);
+  }
+}
+
+export function toggleUiMode(announce = true): UiMode {
+  const next: UiMode = currentUiMode === "full" ? "gemini" : "full";
+  saveUiMode(next, announce);
+  return next;
 }
 
 export function saveColorScheme(scheme: ColorSchemePreference, announce = true): void {
@@ -237,23 +299,28 @@ export function resetAppearanceToDefaults(announce = true): void {
 export function loadAppearance(): {
   colorScheme: ColorSchemePreference;
   density: UiDensity;
+  uiMode: UiMode;
 } {
   let storedScheme: string | null = null;
   let storedDensity: string | null = null;
+  let storedUiMode: string | null = null;
   try {
     storedScheme = localStorage.getItem(COLOR_SCHEME_STORAGE_KEY);
     storedDensity = localStorage.getItem(DENSITY_STORAGE_KEY);
+    storedUiMode = localStorage.getItem(UI_MODE_STORAGE_KEY);
   } catch {
     storedScheme = null;
     storedDensity = null;
+    storedUiMode = null;
   }
 
   currentColorScheme =
     storedScheme === "dark" || storedScheme === "light" ? storedScheme : "system";
   currentDensity = storedDensity === "compact" ? "compact" : "default";
+  currentUiMode = storedUiMode === "full" ? "full" : "gemini";
 
   applyAppearanceToDocument();
-  return { colorScheme: currentColorScheme, density: currentDensity };
+  return { colorScheme: currentColorScheme, density: currentDensity, uiMode: currentUiMode };
 }
 
 export function syncAppearanceUI(): void {
@@ -268,6 +335,7 @@ export function syncAppearanceUI(): void {
         : COLOR_SCHEME_META[currentColorScheme].label;
   }
 
+  syncUiModeControls();
   const root = document.getElementById("theme-studio-popover");
   if (!root) return;
 
@@ -388,7 +456,58 @@ function buildAppearancePopover(): void {
   }
 
   densitySection.append(densityLabel, densityTrack);
-  popover.append(header, schemeSection, densitySection);
+
+  // UI Mode section (Gemini Focus vs Full Mode)
+  const modeSection = document.createElement("section");
+  modeSection.className = "appearance-section";
+
+  const modeLabel = document.createElement("div");
+  modeLabel.className = "appearance-label";
+  modeLabel.textContent = "Workspace Mode";
+
+  const modeTrack = document.createElement("div");
+  modeTrack.className = "appearance-seg-track appearance-seg-track-2";
+  modeTrack.setAttribute("role", "group");
+  modeTrack.setAttribute("aria-label", "Workspace UI mode");
+
+  for (const mode of UI_MODE_ORDER) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "appearance-seg-btn";
+    btn.dataset.uiModeChoice = mode;
+    btn.setAttribute("aria-pressed", String(mode === currentUiMode));
+    btn.textContent = UI_MODE_META[mode].label;
+    btn.title = UI_MODE_META[mode].desc;
+    btn.addEventListener("click", () => saveUiMode(mode));
+    modeTrack.appendChild(btn);
+  }
+
+  modeSection.append(modeLabel, modeTrack);
+  popover.append(header, schemeSection, densitySection, modeSection);
+}
+
+function syncUiModeControls(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-ui-mode-choice]").forEach((btn) => {
+    const active = btn.dataset.uiModeChoice === currentUiMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  const footerBtn = document.getElementById("btn-rail-ui-mode");
+  if (footerBtn) {
+    const full = currentUiMode === "full";
+    footerBtn.setAttribute("aria-pressed", String(full));
+    footerBtn.title = full
+      ? "Full Mode active — click to switch to Gemini Focus Mode"
+      : "Gemini Focus Mode active — click to show Full Mode";
+    const labelEl = footerBtn.querySelector<HTMLElement>("[data-ui-mode-label]");
+    if (labelEl) {
+      labelEl.textContent = full ? "Full Mode" : "Gemini Focus";
+    }
+    const badgeEl = footerBtn.querySelector<HTMLElement>("[data-ui-mode-badge]");
+    if (badgeEl) {
+      badgeEl.textContent = full ? "FULL" : "FOCUS";
+    }
+  }
 }
 
 function attachAppearanceListeners(): void {
@@ -396,9 +515,17 @@ function attachAppearanceListeners(): void {
   listenersMounted = true;
 
   window.addEventListener("storage", (e: StorageEvent) => {
-    if (e.key === COLOR_SCHEME_STORAGE_KEY || e.key === DENSITY_STORAGE_KEY) {
+    if (
+      e.key === COLOR_SCHEME_STORAGE_KEY ||
+      e.key === DENSITY_STORAGE_KEY ||
+      e.key === UI_MODE_STORAGE_KEY
+    ) {
+      const prevMode = currentUiMode;
       loadAppearance();
       syncAppearanceUI();
+      if (prevMode !== currentUiMode) {
+        notifyUiModeListeners();
+      }
     }
   });
 

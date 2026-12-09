@@ -9,39 +9,39 @@
   /* Adapt native controls, scrollbars, and canvas to system or manual override */
   color-scheme: light dark;
 
-  /* --- Raw Palette Definitions (Light / Dark) --- */
+  /* --- Raw Palette Definitions (Light Paper-Slate / Dark Neutral Graphite) --- */
   --raw-canvas-light: #F6F7F9;
-  --raw-canvas-dark: #111214;
+  --raw-canvas-dark: #0F1011;
   --raw-rail-light: #F6F7F9;
-  --raw-rail-dark: #111214;
+  --raw-rail-dark: #0F1011;
   --raw-surface-light: #FFFFFF;
-  --raw-surface-dark: #16181C;
+  --raw-surface-dark: #151618;
   --raw-elevated-light: #F0F2F5;
-  --raw-elevated-dark: #1E2127;
+  --raw-elevated-dark: #1C1D20;
   --raw-elevated-hover-light: #E7EBF0;
-  --raw-elevated-hover-dark: #252932;
+  --raw-elevated-hover-dark: #24262A;
   --raw-code-light: #F7F8FA;
-  --raw-code-dark: #0E1013;
-  --raw-glass-light: rgba(255, 255, 255, 0.96);
-  --raw-glass-dark: rgba(22, 24, 28, 0.96);
-  --raw-glass-elevated-light: rgba(255, 255, 255, 0.98);
-  --raw-glass-elevated-dark: rgba(30, 33, 39, 0.98);
+  --raw-code-dark: #0B0C0D;
+  --raw-glass-light: #FFFFFF;
+  --raw-glass-dark: #151618;
+  --raw-glass-elevated-light: #FFFFFF;
+  --raw-glass-elevated-dark: #1C1D20;
 
   --raw-border-subtle-light: #E8EBF0;
-  --raw-border-subtle-dark: #22262E;
+  --raw-border-subtle-dark: #222326;
   --raw-border-soft-light: #E3E6EC;
-  --raw-border-soft-dark: #262A33;
+  --raw-border-soft-dark: #2A2C30;
   --raw-border-default-light: #D5DAE3;
-  --raw-border-default-dark: #2E333E;
+  --raw-border-default-dark: #34363C;
   --raw-border-strong-light: #B9C1CE;
-  --raw-border-strong-dark: #3D4452;
+  --raw-border-strong-dark: #44474F;
 
   --raw-text-primary-light: #14161A;
-  --raw-text-primary-dark: #F1F3F6;
+  --raw-text-primary-dark: #ECEEF0;
   --raw-text-secondary-light: #525A68;
-  --raw-text-secondary-dark: #929AA8;
+  --raw-text-secondary-dark: #989CA3;
   --raw-text-muted-light: #5B6472;
-  --raw-text-muted-dark: #858E9E;
+  --raw-text-muted-dark: #787C84;
 
   --raw-accent-light: #1F5FD6;
   --raw-accent-dark: #2964DC;
@@ -265,9 +265,9 @@
   --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
-  --dur-fast: 120ms;
-  --dur-med: 180ms;
-  --dur-slow: 240ms;
+  --dur-fast: 90ms;
+  --dur-med: 140ms;
+  --dur-slow: 180ms;
 
   /* --- Focus Ring & Native Browser UI --- */
   --focus-ring: 2px solid var(--accent-fg);

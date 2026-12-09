@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-density="default">
+<html lang="en" data-density="default" data-ui-mode="gemini">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,8 @@
         if (density === "compact" || density === "default") {
           document.documentElement.dataset.density = density;
         }
+        const uiMode = localStorage.getItem("airlock_ui_mode");
+        document.documentElement.dataset.uiMode = uiMode === "full" ? "full" : "gemini";
       } catch {}
     </script>
     <title>Airlock — MCP Bridge, Aggregator &amp; Local Agent</title>
@@ -180,11 +182,12 @@
                 id="tab-btn-agent"
                 type="button"
                 role="tab"
-                aria-selected="true"
+                aria-selected="false"
                 aria-controls="panel-agent"
-                class="rail-btn active"
+                class="rail-btn"
                 data-tab="agent"
-                title="Local Agent (Ctrl+1)"
+                data-full-mode-only="true"
+                title="Local Agent (Full Mode)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -196,11 +199,11 @@
                 id="tab-btn-bridge"
                 type="button"
                 role="tab"
-                aria-selected="false"
+                aria-selected="true"
                 aria-controls="panel-bridge"
-                class="rail-btn"
+                class="rail-btn active"
                 data-tab="bridge"
-                title="MCP Bridge (Ctrl+2)"
+                title="MCP Bridge (Ctrl+1)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <rect x="2" y="3" width="20" height="7" rx="2"></rect>
@@ -220,7 +223,7 @@
                 aria-controls="panel-hub"
                 class="rail-btn"
                 data-tab="hub"
-                title="Hub & Tools (Ctrl+3)"
+                title="Hub & Tools (Ctrl+2)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <circle cx="12" cy="5" r="3"></circle>
@@ -241,7 +244,8 @@
                 aria-controls="panel-monitor"
                 class="rail-btn"
                 data-tab="monitor"
-                title="Live Monitor (Ctrl+4)"
+                data-full-mode-only="true"
+                title="Live Monitor (Full Mode)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
@@ -258,7 +262,7 @@
                 aria-controls="panel-audit"
                 class="rail-btn"
                 data-tab="audit"
-                title="Diff & Audit (Ctrl+5)"
+                title="Diff & Audit (Ctrl+3)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -277,7 +281,8 @@
                 aria-controls="panel-automations"
                 class="rail-btn"
                 data-tab="automations"
-                title="Automations (Ctrl+6)"
+                data-full-mode-only="true"
+                title="Automations (Full Mode)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <circle cx="12" cy="12" r="9"></circle>
@@ -297,8 +302,8 @@
               <div id="rail-apps-list" class="rail-apps-list" role="tablist" aria-label="Installed pack apps"></div>
             </div>
 
-            <!-- Integrated Recent Sessions List -->
-            <div id="rail-sessions-section" class="rail-sessions telemetry-full">
+            <!-- Integrated Recent Sessions List (Full Mode only) -->
+            <div id="rail-sessions-section" class="rail-sessions telemetry-full" data-full-mode-only="true">
               <div class="rail-section-hdr-row">
                 <span class="rail-section-hdr">Recent sessions</span>
                 <button
@@ -347,13 +352,27 @@
                 <span id="metric-turns-saved" class="telemetry-val">0</span>
               </div>
             </div>
+
+            <button
+              id="btn-rail-ui-mode"
+              type="button"
+              class="telemetry-status-btn ui-mode-toggle-btn"
+              aria-pressed="false"
+              title="Gemini Focus Mode active — click to show Full Mode"
+            >
+              <span class="dot-wrap">
+                <span class="ui-mode-icon" aria-hidden="true">✦</span>
+                <span class="telemetry-full" data-ui-mode-label>Gemini Focus</span>
+              </span>
+              <span class="telemetry-full ui-mode-badge" data-ui-mode-badge>FOCUS</span>
+            </button>
           </div>
         </aside>
 
         <!-- MAIN VIEWPORT CANVAS -->
         <main class="main-canvas">
           <!-- VIEW 1: LOCAL AGENT (Linear Split + Collapsible Zed Inspector) -->
-          <section id="panel-agent" role="tabpanel" aria-labelledby="tab-btn-agent" class="view-panel active">
+          <section id="panel-agent" role="tabpanel" aria-labelledby="tab-btn-agent" class="view-panel">
             <div class="agent-subheader">
               <div class="agent-subheader-left">
                 <h1 id="heading-agent" class="agent-session-title" tabindex="-1">Local Agent</h1>
@@ -552,7 +571,7 @@
           </section>
 
           <!-- VIEW 2: MCP BRIDGE & SECURITY -->
-          <section id="panel-bridge" role="tabpanel" aria-labelledby="tab-btn-bridge" class="view-panel">
+          <section id="panel-bridge" role="tabpanel" aria-labelledby="tab-btn-bridge" class="view-panel active">
             <div class="view-header">
               <div>
                 <div class="title-pill-row">
@@ -614,7 +633,7 @@
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="webmcp">
                 WebMCP Tuning
               </button>
-              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="oauth">
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="oauth" data-full-mode-only="true">
                 OAuth Clients
                 <span id="bridge-oauth-count" class="subtab-count">0</span>
               </button>
@@ -623,6 +642,43 @@
             <div class="subpanel-scroll">
               <!-- SUBTAB 1: CONNECTION & TUNNEL -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="bridge" data-subpanel-key="connection">
+                <!-- Gemini Ecosystem Direct Connect Strip (Gemini Focus & Quick Copy) -->
+                <div id="gemini-direct-connect" class="gemini-connect-grid" aria-label="Gemini Ecosystem Direct Connect">
+                  <div class="gemini-connect-card">
+                    <div class="gemini-connect-head">
+                      <div>
+                        <div class="title-pill-row">
+                          <h2 class="card-heading">Gemini Web</h2>
+                          <span id="direct-gemini-web-badge" class="badge badge-muted">Tunnel Needed</span>
+                        </div>
+                        <p class="card-desc">Remote WebMCP URL (OAuth 2.1 · Compact Profile) for gemini.google.com.</p>
+                      </div>
+                      <div class="btn-row">
+                        <button id="btn-direct-copy-gemini-web" type="button" class="btn btn-primary btn-xs">Copy URL</button>
+                        <button id="btn-direct-more-gemini-web" type="button" class="btn btn-secondary btn-xs">All URLs</button>
+                      </div>
+                    </div>
+                    <code id="direct-gemini-web-preview" class="gemini-connect-code">Start Remote Tunnel to generate permanent HTTPS URL</code>
+                  </div>
+
+                  <div class="gemini-connect-card">
+                    <div class="gemini-connect-head">
+                      <div>
+                        <div class="title-pill-row">
+                          <h2 class="card-heading">Antigravity (agy)</h2>
+                          <span class="badge badge-ok">CLI &amp; Desktop</span>
+                        </div>
+                        <p class="card-desc">Shared <code class="md-inline-code">~/.gemini/config/mcp_config.json</code> or 1-line <code class="md-inline-code">agy mcp add</code>.</p>
+                      </div>
+                      <div class="btn-row">
+                        <button id="btn-direct-copy-agy-cli" type="button" class="btn btn-primary btn-xs">Copy agy CLI</button>
+                        <button id="btn-direct-copy-agy-json" type="button" class="btn btn-secondary btn-xs">Copy JSON</button>
+                      </div>
+                    </div>
+                    <code id="direct-agy-preview" class="gemini-connect-code">agy mcp add airlock http://127.0.0.1:9494/mcp --header "Authorization: Bearer •••"</code>
+                  </div>
+                </div>
+
                 <div class="bridge-split-grid">
                   <div class="split-col">
                     <div class="section-hdr-row">
@@ -651,8 +707,8 @@
                           <button id="btn-rotate-token" type="button" class="btn btn-secondary btn-xs">Rotate</button>
                         </div>
                       </div>
-                      <div class="kv-item">
-                        <label for="mcp-preset-select" class="kv-label">Client Host Config</label>
+                      <div class="kv-item" data-full-mode-only="true">
+                        <label for="mcp-preset-select" class="kv-label">Client Host Config (All Clients)</label>
                         <div class="preset-row">
                           <select id="mcp-preset-select" class="mono-select"></select>
                           <button id="btn-copy-preset" type="button" class="btn btn-primary btn-xs">Copy Config</button>
@@ -970,7 +1026,7 @@
                 Downstream Servers
                 <span id="hub-agg-count" class="subtab-count">0</span>
               </button>
-              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="builtin">
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="builtin" data-full-mode-only="true">
                 Built-in Tools
                 <span id="hub-builtin-count" class="subtab-count">28</span>
               </button>
@@ -981,6 +1037,10 @@
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="plugins">
                 Installed Plugins
                 <span id="hub-plugins-count" class="subtab-count">0</span>
+              </button>
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="memory">
+                Memory Ledger
+                <span id="hub-memory-count" class="subtab-count">0</span>
               </button>
             </div>
 
@@ -1017,7 +1077,7 @@
                   </div>
                 </div>
 
-                <div class="hub-simulator-workbench">
+                <div class="hub-simulator-workbench" data-full-mode-only="true">
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Smart Tool Simulator</h2>
@@ -1278,6 +1338,26 @@
                   </div>
                 </div>
               </section>
+
+              <!-- SUBTAB 4: MEMORY LEDGER & VERIFICATION -->
+              <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="memory" hidden>
+                <div class="subpanel-section">
+                  <div class="section-hdr-row">
+                    <div>
+                      <h2 class="card-heading">Verification &amp; Procedural Memory Ledger</h2>
+                      <p class="card-desc">Workspace verification evidence and reusable procedural memories auto-injected into Gemini WebMCP context.</p>
+                    </div>
+                    <div class="btn-row">
+                      <span id="ledger-drawer-summary-meta" class="badge badge-muted">0 checks · 0 memories</span>
+                      <button id="btn-refresh-memory-ledger" type="button" class="btn btn-secondary btn-xs">Refresh</button>
+                    </div>
+                  </div>
+                  <div id="memory-ledger-panel" class="hub-memory-ledger-body" aria-label="Verification Ledger and Procedural Memory">
+                    <div id="verification-ledger-strip"></div>
+                    <div id="procedural-memory-list"></div>
+                  </div>
+                </div>
+              </section>
             </div>
           </section>
 
@@ -1471,16 +1551,6 @@
                 <div id="diff-viewer" class="diff-viewer">
                   <div class="chat-empty">Select an audit entry to inspect details or diff.</div>
                 </div>
-                <details id="memory-ledger-panel" class="ledger-drawer" aria-label="Verification Ledger and Procedural Memory">
-                  <summary class="ledger-drawer-summary">
-                    <span class="ledger-drawer-title">Verification &amp; Memory</span>
-                    <span id="ledger-drawer-summary-meta" class="ledger-drawer-meta mono-muted">0 checks · 0 memories</span>
-                  </summary>
-                  <div class="ledger-drawer-body">
-                    <div id="verification-ledger-strip"></div>
-                    <div id="procedural-memory-list"></div>
-                  </div>
-                </details>
               </div>
             </div>
           </section>

@@ -9,11 +9,13 @@ import {
   syncRailIndicator,
 } from "../dom";
 import {
-  MCP_CLIENT_PRESETS,
   PRESET_CATEGORY_LABELS,
+  buildAntigravityCliCommand,
+  generateClientPreset,
+  getVisibleClientPresets,
   type PresetCategory,
 } from "../presets";
-import { loadAppearance, syncAppearanceUI } from "../effects";
+import { isFullMode, loadAppearance, onUiModeChange, syncAppearanceUI } from "../effects";
 import {
   UI_STORAGE_KEYS,
   exportUiPreferencesJson,
@@ -534,6 +536,7 @@ export function renderBridgeView(
   }
 
   renderSecrets(snap);
+  renderGeminiDirectConnect(snap);
 
   const webmcpBadge = $("bridge-webmcp-profile-badge");
   const isCompact = (snap.webmcp_default_profile ?? "compact") === "compact";
@@ -654,6 +657,33 @@ export function renderBridgeView(
   renderSignalPipeline(snap);
 }
 
+function renderGeminiDirectConnect(snap: DashboardSnapshot): void {
+  const webBadge = document.getElementById("direct-gemini-web-badge");
+  const webPreview = document.getElementById("direct-gemini-web-preview");
+  const agyPreview = document.getElementById("direct-agy-preview");
+  const tunnelBase = snap.tunnel_url ? snap.tunnel_url.replace(/\/+$/, "") : "";
+
+  if (webBadge) {
+    if (tunnelBase) {
+      const isQuick = tunnelBase.includes(".trycloudflare.com");
+      webBadge.textContent = isQuick ? "Quick Tunnel" : "Ready · OAuth";
+      webBadge.className = `badge ${isQuick ? "badge-warn" : "badge-ok"}`;
+    } else {
+      webBadge.textContent = "Tunnel Needed";
+      webBadge.className = "badge badge-muted";
+    }
+  }
+  if (webPreview) {
+    webPreview.textContent = tunnelBase
+      ? `${tunnelBase}/mcp?profile=compact`
+      : "Start Remote Tunnel to generate permanent HTTPS URL";
+  }
+  if (agyPreview) {
+    const localUrl = `http://127.0.0.1:${snap.server_port}/mcp`;
+    agyPreview.textContent = `agy mcp add airlock ${localUrl} --header "Authorization: Bearer ${maskToken(snap.auth_token)}"`;
+  }
+}
+
 export function initBridgeView(
   getSnap: () => DashboardSnapshot | null,
   onSnapshot: (snap: DashboardSnapshot) => void,
@@ -663,28 +693,72 @@ export function initBridgeView(
   initSubTabs("hub");
 
   const presetSel = $("mcp-preset-select") as HTMLSelectElement;
-  presetSel.replaceChildren();
-  const presetCategories: PresetCategory[] = ["web", "ide", "cli"];
-  for (const cat of presetCategories) {
-    const groupPresets = MCP_CLIENT_PRESETS.filter((p) => p.category === cat);
-    if (groupPresets.length === 0) continue;
-    const optGroup = document.createElement("optgroup");
-    optGroup.label = PRESET_CATEGORY_LABELS[cat];
-    for (const opt of groupPresets) {
-      const el = document.createElement("option");
-      el.value = opt.id;
-      el.textContent = opt.label;
-      optGroup.appendChild(el);
+  const populatePresetSelect = (): void => {
+    const prevValue = presetSel.value;
+    presetSel.replaceChildren();
+    const visiblePresets = getVisibleClientPresets(isFullMode());
+    const presetCategories: PresetCategory[] = ["web", "ide", "cli"];
+    for (const cat of presetCategories) {
+      const groupPresets = visiblePresets.filter((p) => p.category === cat);
+      if (groupPresets.length === 0) continue;
+      const optGroup = document.createElement("optgroup");
+      optGroup.label = PRESET_CATEGORY_LABELS[cat];
+      for (const opt of groupPresets) {
+        const el = document.createElement("option");
+        el.value = opt.id;
+        el.textContent = opt.label;
+        optGroup.appendChild(el);
+      }
+      presetSel.appendChild(optGroup);
     }
-    presetSel.appendChild(optGroup);
-  }
+    if (visiblePresets.some((p) => p.id === prevValue)) {
+      presetSel.value = prevValue;
+    } else if (visiblePresets[0]) {
+      presetSel.value = visiblePresets[0].id;
+    }
+  };
+  populatePresetSelect();
+  onUiModeChange(() => populatePresetSelect());
+
+  document.getElementById("btn-direct-copy-gemini-web")?.addEventListener("click", async () => {
+    const snap = getSnap();
+    if (!snap) return;
+    const tunnelBase = snap.tunnel_url ? snap.tunnel_url.replace(/\/+$/, "") : "";
+    if (!tunnelBase) {
+      setToast("Start Remote Tunnel first to copy the Gemini Web HTTPS URL.", "warn");
+      return;
+    }
+    await copyToClipboard(`${tunnelBase}/mcp?profile=compact`, "Gemini WebMCP URL");
+  });
+
+  document.getElementById("btn-direct-more-gemini-web")?.addEventListener("click", () => {
+    openPresetConfigModal("gemini-web", getSnap);
+  });
+
+  document.getElementById("btn-direct-copy-agy-cli")?.addEventListener("click", async () => {
+    const snap = getSnap();
+    if (!snap) return;
+    await copyToClipboard(buildAntigravityCliCommand(snap, false), "Antigravity (agy) CLI command");
+  });
+
+  document.getElementById("btn-direct-copy-agy-json")?.addEventListener("click", async () => {
+    const snap = getSnap();
+    if (!snap) return;
+    const generated = generateClientPreset("antigravity", snap, false);
+    await copyToClipboard(generated.content, "Antigravity mcp_config.json");
+  });
 
   document.querySelectorAll<HTMLButtonElement>(".pipeline-node[data-pipeline-target], .conduit-node[data-pipeline-target]").forEach((node) => {
     node.addEventListener("click", () => {
       const target = node.dataset.pipelineTarget;
       if (target === "client") {
-        activateSubTab("bridge", "oauth");
-        document.getElementById("oauth-clients-body")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        if (isFullMode()) {
+          activateSubTab("bridge", "oauth");
+          document.getElementById("oauth-clients-body")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        } else {
+          activateSubTab("bridge", "connection");
+          document.getElementById("gemini-direct-connect")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
         return;
       }
       if (target === "transport") {

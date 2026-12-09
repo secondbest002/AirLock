@@ -29,6 +29,7 @@ export interface McpPresetOption {
   category: PresetCategory;
   kind: "multi-url" | "json";
   supportsTunnel: boolean;
+  geminiEcosystem?: boolean;
 }
 
 export interface GeneratedPreset {
@@ -54,6 +55,7 @@ export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
     category: "web",
     kind: "multi-url",
     supportsTunnel: false,
+    geminiEcosystem: true,
   },
   {
     id: "chatgpt-dots",
@@ -89,11 +91,12 @@ export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
   },
   {
     id: "antigravity",
-    label: "Antigravity (mcp_config.json)",
-    shortLabel: "Antigravity",
+    label: "Antigravity (agy CLI & Desktop — ~/.gemini/config/mcp_config.json)",
+    shortLabel: "Antigravity (agy)",
     category: "ide",
     kind: "json",
     supportsTunnel: true,
+    geminiEcosystem: true,
   },
   {
     id: "windsurf",
@@ -105,8 +108,8 @@ export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
   },
   {
     id: "gemini-cli",
-    label: "Gemini CLI (~/.gemini/settings.json)",
-    shortLabel: "Gemini CLI",
+    label: "Gemini CLI (Legacy / Enterprise — ~/.gemini/settings.json)",
+    shortLabel: "Gemini CLI (Legacy)",
     category: "ide",
     kind: "json",
     supportsTunnel: true,
@@ -128,6 +131,21 @@ export const MCP_CLIENT_PRESETS: McpPresetOption[] = [
     supportsTunnel: false,
   },
 ];
+
+export function getVisibleClientPresets(fullMode: boolean): McpPresetOption[] {
+  if (fullMode) return MCP_CLIENT_PRESETS;
+  return MCP_CLIENT_PRESETS.filter((p) => p.geminiEcosystem === true);
+}
+
+export function buildAntigravityCliCommand(
+  snap: DashboardSnapshot,
+  useTunnel = false
+): string {
+  const localBase = `http://127.0.0.1:${snap.server_port}`;
+  const tunnelBase = snap.tunnel_url ? snap.tunnel_url.replace(/\/+$/, "") : "";
+  const activeBase = useTunnel && tunnelBase ? tunnelBase : localBase;
+  return `agy mcp add airlock ${activeBase}/mcp --header "Authorization: Bearer ${snap.auth_token}"`;
+}
 
 function maskSecret(token: string): string {
   if (!token) return "---";
@@ -549,9 +567,10 @@ export function generateClientPreset(
       instructions: "Tempelkan ke mcp_config.json di Windsurf MCP settings.",
     },
     antigravity: {
-      title: "Antigravity MCP Config",
-      filename: "mcp_config.json",
-      instructions: "Tambahkan ke konfigurasi MCP server Antigravity.",
+      title: "Antigravity (agy CLI & Desktop) MCP Config",
+      filename: "~/.gemini/config/mcp_config.json",
+      instructions:
+        "Antigravity Desktop dan Antigravity CLI (agy) berbagi ~/.gemini/config/mcp_config.json, atau jalankan perintah `agy mcp add` langsung dari terminal.",
     },
   };
 
