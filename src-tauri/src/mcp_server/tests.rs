@@ -79,7 +79,7 @@ async fn test_mcp_http_endpoints_end_to_end() {
     let init_resp: Value = init_http.json().await.unwrap();
     assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
 
-    // 3. tools/list with ?profile=full returns WebMCP-eligible built-in tools (excluding Local-Agent-only spawn_subagent, and gating delegate_local_agent on provider readiness)
+    // 3. tools/list with ?profile=full returns all WebMCP-eligible built-in tools
     let expected_webmcp_full =
         mcp_tools_list_for_profile(McpToolProfile::Full, false, true, true)
             .as_array()
@@ -87,7 +87,7 @@ async fn test_mcp_http_endpoints_end_to_end() {
             .len();
     assert_eq!(
         expected_webmcp_full,
-        mcp_tools_list().as_array().unwrap().len() - 2
+        mcp_tools_list().as_array().unwrap().len()
     );
     let expected_webmcp_full_with_delegate =
         mcp_tools_list_for_profile(McpToolProfile::Full, true, true, true)
@@ -96,7 +96,7 @@ async fn test_mcp_http_endpoints_end_to_end() {
             .len();
     assert_eq!(
         expected_webmcp_full_with_delegate,
-        mcp_tools_list().as_array().unwrap().len() - 1
+        mcp_tools_list().as_array().unwrap().len()
     );
     let full_endpoint = format!("{endpoint}?profile=full");
     let list_resp: Value = client
