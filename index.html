@@ -70,6 +70,19 @@
 
         <div class="cmdbar-right">
           <button
+            id="btn-toggle-accent"
+            type="button"
+            class="icon-btn palette-icon-btn"
+            popovertarget="theme-studio-popover"
+            aria-label="Appearance settings (Theme &amp; Density)"
+            title="Appearance settings (Theme &amp; Density)"
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span id="theme-name-label" class="sr-only">System</span>
+          </button>
+          <button
             id="btn-open-palette"
             type="button"
             class="icon-btn palette-icon-btn"
@@ -321,31 +334,33 @@
               <button type="button" class="guardrail-btn active" data-guardrail="autonomous" aria-pressed="true" title="Autonomous: run directly inside jailed workspace">Auto</button>
             </div>
 
-            <button
-              id="rail-server-toggle"
-              type="button"
-              class="telemetry-status-btn"
-              title="Click to Start / Stop MCP Server"
-            >
-              <span class="dot-wrap">
-                <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
-                <span id="rail-server-label" class="telemetry-full">Server Offline</span>
-              </span>
-              <span id="status-server-badge" class="telemetry-full">OFF</span>
-            </button>
+            <div class="rail-telemetry-card">
+              <button
+                id="rail-server-toggle"
+                type="button"
+                class="telemetry-status-btn"
+                title="Click to Start / Stop MCP Server"
+              >
+                <span class="dot-wrap">
+                  <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
+                  <span id="rail-server-label" class="telemetry-full">Server Offline</span>
+                </span>
+                <span id="status-server-badge" class="telemetry-full rail-port-pill">OFF</span>
+              </button>
 
-            <div class="telemetry-full">
-              <div class="telemetry-row">
-                <span class="telemetry-key">Tunnel</span>
-                <span id="status-tunnel-badge" class="telemetry-val">Idle</span>
-              </div>
-              <div class="telemetry-row">
-                <span class="telemetry-key">Tokens Saved</span>
-                <span id="metric-tokens-saved" class="telemetry-val accent">0</span>
-              </div>
-              <div class="telemetry-row">
-                <span class="telemetry-key">Turns Saved</span>
-                <span id="metric-turns-saved" class="telemetry-val">0</span>
+              <div class="telemetry-full rail-telemetry-rows">
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Tunnel</span>
+                  <span id="status-tunnel-badge" class="telemetry-val">Idle</span>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Tokens Saved</span>
+                  <span id="metric-tokens-saved" class="telemetry-val accent">0</span>
+                </div>
+                <div class="telemetry-row">
+                  <span class="telemetry-key">Turns Saved</span>
+                  <span id="metric-turns-saved" class="telemetry-val">0</span>
+                </div>
               </div>
             </div>
 
@@ -1617,9 +1632,9 @@
         </main>
       </div>
 
-      <footer class="statusbar">
-        <span id="toast-region" role="status" aria-live="polite">Ready</span>
-        <div class="statusbar-right">
+      <footer class="statusbar statusbar-minimal" aria-label="Window footer">
+        <div class="sr-only">
+          <span id="toast-region" role="status" aria-live="polite">Ready</span>
           <button
             id="statusbar-jobs-pill"
             type="button"
@@ -1629,16 +1644,6 @@
           >
             <span class="live-dot warn" aria-hidden="true"></span>
             <span id="statusbar-jobs-text">0 jobs running</span>
-          </button>
-          <button
-            id="btn-toggle-accent"
-            type="button"
-            class="preview-pill"
-            popovertarget="theme-studio-popover"
-            title="Appearance settings (Theme &amp; Density)"
-          >
-            <span class="theme-pill-dot" aria-hidden="true"></span>
-            <span id="theme-name-label">System</span>
           </button>
           <span id="statusbar-meta" class="mono-muted">Port 9494 · Guard ON · 28 tools</span>
         </div>

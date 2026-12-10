@@ -878,18 +878,56 @@ kbd {
   display: none;
 }
 
-/* --- Rail Telemetry Footer --- */
+/* --- Rail Telemetry Footer (Graphite Minimalist) --- */
 .rail-footer {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 8px;
+  gap: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .app-shell.rail-collapsed .rail-footer {
   align-items: center;
+}
+
+.rail-telemetry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 6px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.app-shell.rail-collapsed .rail-telemetry-card {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.rail-telemetry-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in oklab, var(--border-subtle) 65%, transparent);
+}
+
+.rail-port-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .telemetry-status-btn {
@@ -973,12 +1011,13 @@ kbd {
 }
 
 .telemetry-val {
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-weight: 500;
 }
 
 .telemetry-val.accent {
-  color: var(--accent-fg);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 /* =================================================================
@@ -1096,7 +1135,7 @@ kbd {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  height: 26px;
+  height: 22px;
   padding: 0 var(--space-3);
   background: var(--bg-rail);
   border-top: 1px solid var(--border-subtle);
@@ -1106,6 +1145,14 @@ kbd {
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   white-space: nowrap;
+}
+
+.statusbar.statusbar-minimal {
+  position: relative;
+  height: 20px;
+  padding: 0;
+  background: var(--bg-rail);
+  border-top: 1px solid var(--border-subtle);
 }
 
 #toast-region {
@@ -1174,22 +1221,37 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
 }
 
 .ui-mode-toggle-btn {
-  margin-top: 4px;
-  border-color: var(--border-soft);
+  margin-top: 0;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.ui-mode-toggle-btn:hover {
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
 }
 
 .ui-mode-toggle-btn[aria-pressed="true"] {
-  border-color: var(--accent-border);
-  background: var(--accent-tint);
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
 }
 
 .ui-mode-icon {
   font-size: 11px;
   line-height: 1;
-  color: var(--accent-fg);
+  color: var(--text-secondary);
 }
 
 .ui-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
   font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: 600;
