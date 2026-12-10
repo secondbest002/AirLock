@@ -18,7 +18,22 @@ import type {
 type SkillFilter = "all" | SkillScope;
 
 let skillFilter: SkillFilter = "all";
+let skillSearchQuery = "";
 let sourceMode: "local" | "git" = "local";
+
+function formatPluginSourceCompact(source: string): string {
+  const trimmed = source.trim();
+  if (!trimmed) return "—";
+  if (trimmed.startsWith("local:")) {
+    const rawPath = trimmed.slice(6).replace(/\\/g, "/");
+    const parts = rawPath.split("/").filter(Boolean);
+    if (parts.length >= 2) {
+      return `local · …/${parts.slice(-2).join("/")}`;
+    }
+    return `local · ${rawPath}`;
+  }
+  return trimmed;
+}
 let activePreview: PluginInstallPreview | null = null;
 let editingSecretsPluginId: string | null = null;
 let editingExtrasPlugin: PluginSummary | null = null;
@@ -647,9 +662,9 @@ function renderPluginsTable(
     tdSrc.dataset.label = "Source";
     tdSrc.className = "mono-cell";
     const srcSpan = document.createElement("span");
-    srcSpan.className = "cell-truncate";
+    srcSpan.className = "cell-truncate plugin-source-compact";
     srcSpan.title = plg.source;
-    srcSpan.textContent = plg.source;
+    srcSpan.textContent = formatPluginSourceCompact(plg.source);
     tdSrc.appendChild(srcSpan);
 
     const tdAssets = document.createElement("td");
@@ -710,36 +725,45 @@ function renderPluginsTable(
 
     const tdSecrets = document.createElement("td");
     tdSecrets.dataset.label = "Secrets";
-    const secBadge = document.createElement("span");
     if (plg.missing_secrets.length > 0) {
-      secBadge.className = "badge badge-warn";
-      secBadge.textContent = `Missing ${plg.missing_secrets.length}`;
-      secBadge.title = `Missing: ${plg.missing_secrets.join(", ")}`;
+      const secBtnInline = document.createElement("button");
+      secBtnInline.type = "button";
+      secBtnInline.className = "hub-secret-pill is-missing";
+      secBtnInline.textContent = `Missing ${plg.missing_secrets.length}`;
+      secBtnInline.title = `Missing: ${plg.missing_secrets.join(", ")} — click to configure`;
+      secBtnInline.addEventListener("click", () => {
+        openPluginSecretsModal(plg);
+      });
+      tdSecrets.appendChild(secBtnInline);
     } else if (plg.required_secrets.length > 0) {
-      secBadge.className = "badge badge-ok";
+      const secBadge = document.createElement("span");
+      secBadge.className = "hub-secret-pill is-ok";
       secBadge.textContent = `${plg.configured_secrets.length} DPAPI OK`;
+      tdSecrets.appendChild(secBadge);
     } else {
-      secBadge.className = "badge badge-muted";
+      const secBadge = document.createElement("span");
+      secBadge.className = "hub-secret-pill is-none";
       secBadge.textContent = "None";
+      tdSecrets.appendChild(secBadge);
     }
-    tdSecrets.appendChild(secBadge);
 
     const tdStatus = document.createElement("td");
     tdStatus.dataset.label = "Status";
     const stDot = document.createElement("span");
-    stDot.className = `status-dot ${plg.enabled ? "status-online" : "status-offline"}`;
-    stDot.textContent = plg.enabled ? "ENABLED" : "DISABLED";
+    stDot.className = `hub-status-pill ${plg.enabled ? "is-online" : "is-idle"}`;
+    stDot.textContent = plg.enabled ? "Enabled" : "Disabled";
     tdStatus.appendChild(stDot);
 
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Action";
     const actWrap = document.createElement("div");
-    actWrap.className = "hub-actions-wrap";
+    actWrap.className = "hub-actions-wrap plugin-actions-row";
 
-    if (
-      plg.runtime_kind &&
-      (plg.runtime_status === "not_provisioned" || plg.runtime_status === "error")
-    ) {
+    const needsSetup =
+      Boolean(plg.runtime_kind) &&
+      (plg.runtime_status === "not_provisioned" || plg.runtime_status === "error");
+
+    if (needsSetup) {
       const setupBtn = document.createElement("button");
       setupBtn.type = "button";
       setupBtn.className = "btn btn-primary btn-xs";
@@ -762,103 +786,7 @@ function renderPluginsTable(
         }
       });
       actWrap.appendChild(setupBtn);
-    }
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "btn btn-secondary btn-xs";
-    toggleBtn.textContent = plg.enabled ? "Disable" : "Enable";
-    toggleBtn.setAttribute(
-      "aria-label",
-      `${plg.enabled ? "Disable" : "Enable"} plugin ${plg.name}`
-    );
-    toggleBtn.addEventListener("click", async () => {
-      try {
-        const next = await invoke<DashboardSnapshot>("toggle_plugin", {
-          pluginId: plg.id,
-          enabled: !plg.enabled,
-        });
-        onSnapshot(next);
-        setToast(`Plugin '${plg.name}' ${!plg.enabled ? "enabled" : "disabled"}.`);
-      } catch (err) {
-        setToast(`Failed to toggle plugin: ${String(err)}`, "warn");
-      }
-    });
-    actWrap.appendChild(toggleBtn);
-
-    if (plg.required_secrets.length > 0 || plg.configured_secrets.length > 0) {
-      const secBtn = document.createElement("button");
-      secBtn.type = "button";
-      secBtn.className = "btn btn-secondary btn-xs";
-      secBtn.textContent = "Secrets";
-      secBtn.setAttribute("aria-label", `Configure secrets for plugin ${plg.name}`);
-      secBtn.addEventListener("click", () => {
-        openPluginSecretsModal(plg);
-      });
-      actWrap.appendChild(secBtn);
-    }
-
-    if (plg.runtime_kind) {
-      const extrasBtn = document.createElement("button");
-      extrasBtn.type = "button";
-      extrasBtn.className = "btn btn-secondary btn-xs";
-      extrasBtn.textContent = "Extras";
-      extrasBtn.setAttribute("aria-label", `Configure runtime extras for plugin ${plg.name}`);
-      extrasBtn.addEventListener("click", () => {
-        openPluginExtrasModal(plg);
-      });
-      actWrap.appendChild(extrasBtn);
-
-      const purgeBtn = document.createElement("button");
-      purgeBtn.type = "button";
-      purgeBtn.className = "btn btn-secondary btn-xs";
-      const isPurgeArmed = armedPurgeId === plg.id;
-      purgeBtn.textContent = isPurgeArmed ? "Confirm Purge?" : "Purge Runtime";
-      purgeBtn.setAttribute(
-        "aria-label",
-        isPurgeArmed
-          ? `Confirm purge runtime for plugin ${plg.name}`
-          : `Purge runtime for plugin ${plg.name}`
-      );
-      purgeBtn.addEventListener("click", async () => {
-        if (armedPurgeId !== plg.id) {
-          armedPurgeId = plg.id;
-          purgeBtn.textContent = "Confirm Purge?";
-          purgeBtn.setAttribute(
-            "aria-label",
-            `Confirm purge runtime for plugin ${plg.name}`
-          );
-          if (armedPurgeTimer !== null) {
-            window.clearTimeout(armedPurgeTimer);
-          }
-          armedPurgeTimer = window.setTimeout(() => {
-            armedPurgeId = null;
-            purgeBtn.textContent = "Purge Runtime";
-            purgeBtn.setAttribute("aria-label", `Purge runtime for plugin ${plg.name}`);
-          }, 4000);
-          return;
-        }
-        armedPurgeId = null;
-        if (armedPurgeTimer !== null) {
-          window.clearTimeout(armedPurgeTimer);
-          armedPurgeTimer = null;
-        }
-        try {
-          const next = await invoke<DashboardSnapshot>("purge_plugin_runtime", {
-            pluginId: plg.id,
-            includeCaches: true,
-          });
-          diskUsageCache.set(plg.id, { runtime_bytes: 0, cache_bytes: 0, total_bytes: 0 });
-          onSnapshot(next);
-          setToast(`Purged isolated runtime & caches for '${plg.name}'.`);
-        } catch (err) {
-          setToast(`Runtime purge failed: ${String(err)}`, "warn");
-        }
-      });
-      actWrap.appendChild(purgeBtn);
-    }
-
-    if (plg.has_ui && plg.enabled) {
+    } else if (plg.has_ui && plg.enabled) {
       const openAppBtn = document.createElement("button");
       openAppBtn.type = "button";
       openAppBtn.className = "btn btn-primary btn-xs";
@@ -882,9 +810,144 @@ function renderPluginsTable(
       actWrap.appendChild(openAppBtn);
     }
 
+    const enableSwitch = document.createElement("input");
+    enableSwitch.type = "checkbox";
+    enableSwitch.className = "tactile-switch";
+    enableSwitch.checked = plg.enabled;
+    enableSwitch.title = plg.enabled ? `Disable ${plg.name}` : `Enable ${plg.name}`;
+    enableSwitch.setAttribute(
+      "aria-label",
+      `${plg.enabled ? "Disable" : "Enable"} plugin ${plg.name}`
+    );
+    enableSwitch.addEventListener("change", async () => {
+      const nextEnabled = enableSwitch.checked;
+      try {
+        const next = await invoke<DashboardSnapshot>("toggle_plugin", {
+          pluginId: plg.id,
+          enabled: nextEnabled,
+        });
+        onSnapshot(next);
+        setToast(`Plugin '${plg.name}' ${nextEnabled ? "enabled" : "disabled"}.`);
+      } catch (err) {
+        enableSwitch.checked = !nextEnabled;
+        setToast(`Failed to toggle plugin: ${String(err)}`, "warn");
+      }
+    });
+    actWrap.appendChild(enableSwitch);
+
+    const overflowDetails = document.createElement("details");
+    overflowDetails.className = "plugin-overflow-menu";
+    const overflowSummary = document.createElement("summary");
+    overflowSummary.className = "btn btn-secondary btn-xs plugin-overflow-trigger";
+    overflowSummary.textContent = "⋯";
+    overflowSummary.title = `More actions for ${plg.name}`;
+    overflowSummary.setAttribute("aria-label", `More actions for plugin ${plg.name}`);
+    overflowDetails.appendChild(overflowSummary);
+
+    const overflowPopover = document.createElement("div");
+    overflowPopover.className = "plugin-overflow-popover";
+    overflowPopover.setAttribute("role", "menu");
+
+    if (plg.has_ui && plg.enabled && needsSetup) {
+      const openAppBtn = document.createElement("button");
+      openAppBtn.type = "button";
+      openAppBtn.className = "plugin-overflow-item";
+      openAppBtn.textContent = "Open App";
+      const appTitle = plg.ui_title ?? plg.pack_display_name ?? plg.name;
+      openAppBtn.setAttribute("aria-label", `Open ${appTitle} app`);
+      openAppBtn.addEventListener("click", () => {
+        overflowDetails.open = false;
+        const evt = new CustomEvent("airlock:open-pack-app", {
+          detail: {
+            pluginId: plg.id,
+            packId: plg.pack_id ?? null,
+            title: appTitle,
+          },
+          cancelable: true,
+        });
+        const unhandled = window.dispatchEvent(evt);
+        if (unhandled) {
+          setToast(`App '${appTitle}' will open inside AirLock once Phase 3 Micro-UI Host is active.`);
+        }
+      });
+      overflowPopover.appendChild(openAppBtn);
+    }
+
+    if (plg.required_secrets.length > 0 || plg.configured_secrets.length > 0) {
+      const secBtn = document.createElement("button");
+      secBtn.type = "button";
+      secBtn.className = "plugin-overflow-item";
+      secBtn.textContent = "Secrets";
+      secBtn.setAttribute("aria-label", `Configure secrets for plugin ${plg.name}`);
+      secBtn.addEventListener("click", () => {
+        overflowDetails.open = false;
+        openPluginSecretsModal(plg);
+      });
+      overflowPopover.appendChild(secBtn);
+    }
+
+    if (plg.runtime_kind) {
+      const extrasBtn = document.createElement("button");
+      extrasBtn.type = "button";
+      extrasBtn.className = "plugin-overflow-item";
+      extrasBtn.textContent = "Extras";
+      extrasBtn.setAttribute("aria-label", `Configure runtime extras for plugin ${plg.name}`);
+      extrasBtn.addEventListener("click", () => {
+        overflowDetails.open = false;
+        openPluginExtrasModal(plg);
+      });
+      overflowPopover.appendChild(extrasBtn);
+
+      const purgeBtn = document.createElement("button");
+      purgeBtn.type = "button";
+      purgeBtn.className = "plugin-overflow-item";
+      const isPurgeArmed = armedPurgeId === plg.id;
+      purgeBtn.textContent = isPurgeArmed ? "Confirm Purge?" : "Purge Runtime";
+      purgeBtn.setAttribute(
+        "aria-label",
+        isPurgeArmed
+          ? `Confirm purge runtime for plugin ${plg.name}`
+          : `Purge runtime for plugin ${plg.name}`
+      );
+      purgeBtn.addEventListener("click", async () => {
+        if (armedPurgeId !== plg.id) {
+          armedPurgeId = plg.id;
+          purgeBtn.textContent = "Confirm Purge?";
+          purgeBtn.setAttribute("aria-label", `Confirm purge runtime for plugin ${plg.name}`);
+          if (armedPurgeTimer !== null) {
+            window.clearTimeout(armedPurgeTimer);
+          }
+          armedPurgeTimer = window.setTimeout(() => {
+            armedPurgeId = null;
+            purgeBtn.textContent = "Purge Runtime";
+            purgeBtn.setAttribute("aria-label", `Purge runtime for plugin ${plg.name}`);
+          }, 4000);
+          return;
+        }
+        armedPurgeId = null;
+        if (armedPurgeTimer !== null) {
+          window.clearTimeout(armedPurgeTimer);
+          armedPurgeTimer = null;
+        }
+        overflowDetails.open = false;
+        try {
+          const next = await invoke<DashboardSnapshot>("purge_plugin_runtime", {
+            pluginId: plg.id,
+            includeCaches: true,
+          });
+          diskUsageCache.set(plg.id, { runtime_bytes: 0, cache_bytes: 0, total_bytes: 0 });
+          onSnapshot(next);
+          setToast(`Purged isolated runtime & caches for '${plg.name}'.`);
+        } catch (err) {
+          setToast(`Runtime purge failed: ${String(err)}`, "warn");
+        }
+      });
+      overflowPopover.appendChild(purgeBtn);
+    }
+
     const uninstBtn = document.createElement("button");
     uninstBtn.type = "button";
-    uninstBtn.className = "btn btn-danger btn-xs";
+    uninstBtn.className = "plugin-overflow-item is-danger";
     const isArmed = armedUninstallId === plg.id;
     uninstBtn.textContent = isArmed ? "Confirm?" : "Uninstall";
     uninstBtn.setAttribute(
@@ -911,6 +974,7 @@ function renderPluginsTable(
         window.clearTimeout(armedUninstallTimer);
         armedUninstallTimer = null;
       }
+      overflowDetails.open = false;
       try {
         const next = await invoke<DashboardSnapshot>("uninstall_plugin", {
           pluginId: plg.id,
@@ -924,7 +988,10 @@ function renderPluginsTable(
         setToast(`Plugin uninstall failed: ${String(err)}`, "warn");
       }
     });
-    actWrap.appendChild(uninstBtn);
+    overflowPopover.appendChild(uninstBtn);
+
+    overflowDetails.appendChild(overflowPopover);
+    actWrap.appendChild(overflowDetails);
 
     tdAct.appendChild(actWrap);
     tr.append(tdName, tdSrc, tdAssets, tdSecrets, tdStatus, tdAct);
@@ -936,11 +1003,128 @@ function renderSkillsTable(
   skills: SkillSummary[],
   onSnapshot: (snap: DashboardSnapshot) => void
 ): void {
-  const tbody = $("skills-body") as HTMLTableSectionElement;
-  tbody.replaceChildren();
-
-  const filtered =
+  const query = skillSearchQuery.trim().toLowerCase();
+  const scopeFiltered =
     skillFilter === "all" ? skills : skills.filter((s) => s.scope === skillFilter);
+  const filtered = query
+    ? scopeFiltered.filter(
+        (s) =>
+          s.name.toLowerCase().includes(query) ||
+          s.description.toLowerCase().includes(query) ||
+          s.source_label.toLowerCase().includes(query)
+      )
+    : scopeFiltered;
+
+  const matchCountEl = document.getElementById("skills-match-count");
+  if (matchCountEl) {
+    matchCountEl.textContent =
+      query || skillFilter !== "all"
+        ? `${filtered.length} of ${skills.length} skills`
+        : `${skills.length} skills`;
+  }
+
+  const grid = document.getElementById("skills-grid");
+  if (grid) {
+    grid.replaceChildren();
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "skills-empty-state";
+      empty.textContent =
+        skills.length === 0
+          ? "No Agent Skills (SKILL.md) discovered yet."
+          : query
+          ? `No skills match "${skillSearchQuery.trim()}".`
+          : `No skills found in scope '${skillFilter}'.`;
+      grid.appendChild(empty);
+      return;
+    }
+
+    for (const sk of filtered) {
+      const card = document.createElement("article");
+      card.className = `skill-card${sk.enabled ? "" : " is-disabled"}${sk.parse_error ? " has-error" : ""}`;
+      card.setAttribute("role", "listitem");
+
+      const topRow = document.createElement("div");
+      topRow.className = "skill-card-top";
+
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "skill-card-title-wrap";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "skill-card-name cell-truncate";
+      nameEl.title = sk.name;
+      nameEl.textContent = sk.name;
+      titleWrap.appendChild(nameEl);
+
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "skill-card-badges";
+      const scopeBadge = document.createElement("span");
+      scopeBadge.className = `skill-scope-badge skill-scope-${sk.scope}`;
+      scopeBadge.textContent = sk.source_label;
+      badgeRow.appendChild(scopeBadge);
+      if (sk.disable_model_invocation) {
+        const manualBadge = document.createElement("span");
+        manualBadge.className = "skill-scope-badge";
+        manualBadge.title = "disable-model-invocation: true (load manually)";
+        manualBadge.textContent = "manual";
+        badgeRow.appendChild(manualBadge);
+      }
+      titleWrap.appendChild(badgeRow);
+
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.className = "tactile-switch";
+      toggle.checked = sk.enabled;
+      toggle.disabled = Boolean(sk.parse_error);
+      toggle.setAttribute("aria-label", `Toggle skill ${sk.name}`);
+      toggle.addEventListener("change", async () => {
+        try {
+          const next = await invoke<DashboardSnapshot>("toggle_skill_enabled", {
+            name: sk.name,
+            enabled: toggle.checked,
+          });
+          onSnapshot(next);
+          setToast(`Skill '${sk.name}' ${toggle.checked ? "enabled" : "disabled"}.`);
+        } catch (err) {
+          toggle.checked = !toggle.checked;
+          setToast(`Failed to update skill status: ${String(err)}`, "warn");
+        }
+      });
+
+      topRow.append(titleWrap, toggle);
+
+      const descEl = document.createElement("p");
+      descEl.className = `skill-card-desc${sk.parse_error ? " is-error" : ""}`;
+      const descText = sk.parse_error ? `Parse error: ${sk.parse_error}` : sk.description;
+      descEl.title = descText;
+      descEl.textContent = descText;
+
+      const footer = document.createElement("div");
+      footer.className = "skill-card-footer";
+
+      const tokEl = document.createElement("span");
+      tokEl.className = "mono-cell skill-token-meta";
+      tokEl.textContent = `~${sk.catalog_tokens_est} / ~${sk.body_tokens_est} tok`;
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "btn btn-secondary btn-xs";
+      inspectBtn.textContent = "Inspect SKILL.md";
+      inspectBtn.setAttribute("aria-label", `Inspect skill ${sk.name}`);
+      inspectBtn.addEventListener("click", () => {
+        void openSkillInspector(sk.name);
+      });
+
+      footer.append(tokEl, inspectBtn);
+      card.append(topRow, descEl, footer);
+      grid.appendChild(card);
+    }
+    return;
+  }
+
+  const tbody = document.getElementById("skills-body") as HTMLTableSectionElement | null;
+  if (!tbody) return;
+  tbody.replaceChildren();
 
   if (filtered.length === 0) {
     const tr = document.createElement("tr");
@@ -948,9 +1132,9 @@ function renderSkillsTable(
     td.colSpan = 5;
     td.className = "traffic-empty";
     td.textContent =
-      skillFilter === "all"
+      skills.length === 0
         ? "No Agent Skills (SKILL.md) discovered yet."
-        : `No skills found for scope '${skillFilter}'.`;
+        : `No skills found in scope '${skillFilter}'.`;
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -965,9 +1149,7 @@ function renderSkillsTable(
     nameRow.textContent = sk.name;
     const descRow = document.createElement("div");
     descRow.className = "client-sub";
-    descRow.textContent = sk.parse_error
-      ? `Parse error: ${sk.parse_error}`
-      : sk.description;
+    descRow.textContent = sk.parse_error ? `Parse error: ${sk.parse_error}` : sk.description;
     tdSkill.append(nameRow, descRow);
 
     const tdScope = document.createElement("td");
@@ -1236,6 +1418,26 @@ export function initPluginsView(
       const snap = getSnap();
       if (snap) {
         renderSkillsTable(snap.skills ?? [], onSnapshot);
+      }
+    });
+  });
+
+  const skillSearchEl = document.getElementById("skills-search-input") as HTMLInputElement | null;
+  if (skillSearchEl) {
+    skillSearchEl.addEventListener("input", () => {
+      skillSearchQuery = skillSearchEl.value;
+      const snap = getSnap();
+      if (snap) {
+        renderSkillsTable(snap.skills ?? [], onSnapshot);
+      }
+    });
+  }
+
+  document.addEventListener("click", (event) => {
+    const target = event.target as Node | null;
+    document.querySelectorAll<HTMLDetailsElement>(".plugin-overflow-menu[open]").forEach((menu) => {
+      if (!target || !menu.contains(target)) {
+        menu.open = false;
       }
     });
   });

@@ -165,15 +165,15 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
 
   return [
     `<section class="verification-ledger-strip" role="region" aria-label="Verification Ledger">`,
-    `<div class="ledger-row">`,
-    `<div class="ledger-badges">`,
+    `<div class="ledger-head-row">`,
     `<span class="ledger-title">Verification Ledger</span>`,
-    `<span class="badge badge-ok" data-status="Pass">${counts.Pass} Pass</span>`,
-    `<span class="badge badge-warn" data-status="Stale">${counts.Stale} Stale</span>`,
-    `<span class="badge badge-danger" data-status="Fail">${counts.Fail} Fail</span>`,
-    `<span class="badge badge-muted" data-status="Waived">${counts.Waived} Waived</span>`,
-    `</div>`,
     totalLabel,
+    `</div>`,
+    `<div class="ledger-badges ledger-metric-grid">`,
+    `<span class="ledger-metric-cell badge badge-ok${counts.Pass === 0 ? " is-zero" : ""}" data-status="Pass">${counts.Pass} Pass</span>`,
+    `<span class="ledger-metric-cell badge badge-warn${counts.Stale === 0 ? " is-zero" : ""}" data-status="Stale">${counts.Stale} Stale</span>`,
+    `<span class="ledger-metric-cell badge badge-danger${counts.Fail === 0 ? " is-zero" : ""}" data-status="Fail">${counts.Fail} Fail</span>`,
+    `<span class="ledger-metric-cell badge badge-muted${counts.Waived === 0 ? " is-zero" : ""}" data-status="Waived">${counts.Waived} Waived</span>`,
     `</div>`,
     flaggedHtml,
     `</section>`,
@@ -182,7 +182,8 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
 
 export function renderMemoryPanel(
   memories: MemoryRecord[],
-  activeTier: MemoryTierFilter = "all"
+  activeTier: MemoryTierFilter = "all",
+  searchQuery = ""
 ): string {
   const counts: Record<MemoryTierFilter, number> = {
     all: memories.length,
@@ -196,7 +197,9 @@ export function renderMemoryPanel(
     }
   }
 
+  const safeQueryAttr = escapeHtml(searchQuery);
   const filterBarHtml = [
+    `<div class="memory-toolbar">`,
     `<div class="btn-row memory-tier-filters" role="tablist" aria-label="Memory tier filter">`,
     ...MEMORY_TIER_FILTERS.map((tab) => {
       const isSelected = activeTier === tab.value;
@@ -204,20 +207,38 @@ export function renderMemoryPanel(
       return `<button type="button" role="tab" class="${btnClass}" aria-selected="${isSelected ? "true" : "false"}" data-memory-tier-filter="${tab.value}">${tab.label} (${counts[tab.value]})</button>`;
     }),
     `</div>`,
+    `<input type="search" class="mono-input memory-search-input" data-memory-search="true" placeholder="Search memories..." value="${safeQueryAttr}" aria-label="Search procedural memories" />`,
+    `</div>`,
   ].join("");
 
-  const visibleMemories =
+  const q = searchQuery.trim().toLowerCase();
+  const tierMemories =
     activeTier === "all" ? memories : memories.filter((memory) => memory.tier === activeTier);
+  const visibleMemories = q
+    ? tierMemories.filter(
+        (m) =>
+          m.trigger_pattern.toLowerCase().includes(q) ||
+          m.lesson.toLowerCase().includes(q) ||
+          m.outcome.toLowerCase().includes(q)
+      )
+    : tierMemories;
 
   if (visibleMemories.length === 0) {
-    const emptyMsg =
-      activeTier === "all"
-        ? "No procedural memories recorded for this workspace yet."
-        : `No ${activeTier} memories recorded for this workspace yet.`;
+    const emptyMsg = q
+      ? `No memories match "${escapeHtml(searchQuery.trim())}".`
+      : activeTier === "all"
+      ? "No procedural memories recorded for this workspace yet."
+      : `No ${activeTier} memories recorded for this workspace yet.`;
+    const emptySub = q
+      ? "Try a different keyword or switch back to All."
+      : "Verified recipes, playbooks, and workspace rules captured during agent sessions will appear here automatically.";
     return [
       `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
       filterBarHtml,
-      `<div class="memory-empty">${emptyMsg}</div>`,
+      `<div class="memory-empty memory-empty-card">`,
+      `<div class="memory-empty-title">${emptyMsg}</div>`,
+      `<div class="memory-empty-sub">${emptySub}</div>`,
+      `</div>`,
       `</section>`,
     ].join("");
   }
@@ -311,12 +332,37 @@ export function mountMemoryLedgerController(
     activeTier: "all",
   };
 
+  let searchQuery = "";
+
   const render = (): void => {
     if (options.ledgerContainer) {
       options.ledgerContainer.innerHTML = renderVerificationLedgerStrip(state.entries);
     }
     if (options.memoryContainer) {
-      options.memoryContainer.innerHTML = renderMemoryPanel(state.memories, state.activeTier);
+      const prevInput = options.memoryContainer.querySelector<HTMLInputElement>(
+        'input[data-memory-search="true"]'
+      );
+      const hadFocus = Boolean(prevInput && document.activeElement === prevInput);
+      const selStart = prevInput?.selectionStart ?? null;
+      const selEnd = prevInput?.selectionEnd ?? null;
+
+      options.memoryContainer.innerHTML = renderMemoryPanel(
+        state.memories,
+        state.activeTier,
+        searchQuery
+      );
+
+      if (hadFocus) {
+        const nextInput = options.memoryContainer.querySelector<HTMLInputElement>(
+          'input[data-memory-search="true"]'
+        );
+        if (nextInput) {
+          nextInput.focus();
+          if (selStart !== null && selEnd !== null) {
+            nextInput.setSelectionRange(selStart, selEnd);
+          }
+        }
+      }
     }
     const summaryMeta = document.getElementById("ledger-drawer-summary-meta");
     if (summaryMeta) {
@@ -407,7 +453,16 @@ export function mountMemoryLedgerController(
     void executeAction(action, memoryId);
   };
 
+  const handleInput = (event: Event): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.dataset.memorySearch !== "true") return;
+    searchQuery = target.value;
+    render();
+  };
+
   options.memoryContainer?.addEventListener("click", handleClick);
+  options.memoryContainer?.addEventListener("input", handleInput);
 
   return {
     refresh,
@@ -428,6 +483,7 @@ export function mountMemoryLedgerController(
     }),
     destroy: () => {
       options.memoryContainer?.removeEventListener("click", handleClick);
+      options.memoryContainer?.removeEventListener("input", handleInput);
     },
   };
 }

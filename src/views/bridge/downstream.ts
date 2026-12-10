@@ -91,8 +91,8 @@ export function renderDownstreamMcps(
     const badge = document.createElement("span");
     const statusLower = (srv.status ?? "").trim().toLowerCase();
     if (statusLower === "connected") {
-      badge.className = "status-dot status-online";
-      badge.textContent = "CONNECTED";
+      badge.className = "hub-status-pill is-online";
+      badge.textContent = "Connected";
     } else if (statusLower === "needs_runtime") {
       badge.className = "badge badge-warn";
       badge.textContent = "NEEDS RUNTIME";
@@ -102,9 +102,12 @@ export function renderDownstreamMcps(
     } else if (statusLower === "error") {
       badge.className = "badge badge-danger";
       badge.textContent = "ERROR";
+    } else if (statusLower === "idle") {
+      badge.className = "hub-status-pill is-idle";
+      badge.textContent = "Idle";
     } else {
-      badge.className = "status-dot status-warn";
-      badge.textContent = srv.status.toUpperCase();
+      badge.className = "hub-status-pill is-idle";
+      badge.textContent = srv.status ? srv.status.toUpperCase() : "IDLE";
     }
     tdStatus.appendChild(badge);
 
@@ -158,7 +161,7 @@ export function renderDownstreamMcps(
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-danger btn-xs";
+    delBtn.className = "btn btn-secondary btn-xs hub-btn-danger-subtle";
     delBtn.textContent = "Remove";
     if (srv.plugin_id) {
       delBtn.disabled = true;

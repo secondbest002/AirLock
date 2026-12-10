@@ -1003,7 +1003,7 @@
               </div>
             </div>
 
-            <div class="subtab-bar" role="tablist" aria-label="Hub and Tools sections">
+            <div class="subtab-bar hub-subtab-bar" role="tablist" aria-label="Hub and Tools sections">
               <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="hub" data-subtab-key="aggregator">
                 Downstream Servers
                 <span id="hub-agg-count" class="subtab-count">0</span>
@@ -1221,64 +1221,68 @@
 
               <!-- SUBTAB 2: SKILLS CATALOG -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="skills" hidden>
-                <div class="subpanel-section">
+                <div class="subpanel-section hub-skills-section">
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Agent Skills Catalog (<code class="md-inline-code">SKILL.md</code>)</h2>
                       <p class="card-desc">Progressive Disclosure (~30 tok catalog; full body &amp; references loaded on demand via <code class="md-inline-code">load_skill</code> / <code class="md-inline-code">skill://</code>).</p>
                     </div>
-                    <div class="filter-bar">
-                      <div class="skill-filter-group" role="group" aria-label="Filter skill scope">
-                        <button type="button" class="btn btn-secondary btn-xs skill-filter-btn active" data-skill-filter="all" aria-pressed="true">All</button>
-                        <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="workspace" aria-pressed="false">Workspace</button>
-                        <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="plugin" aria-pressed="false">Plugin</button>
-                        <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="global" aria-pressed="false">Global</button>
-                      </div>
+                    <div class="btn-row">
                       <button id="btn-rescan-skills" type="button" class="btn btn-secondary btn-xs">Rescan Skills</button>
                       <button id="btn-new-skill" type="button" class="btn btn-primary btn-xs">+ New Global Skill</button>
                     </div>
                   </div>
-                  <div class="traffic-table-wrap" tabindex="0" role="region" aria-label="Agent skills catalog">
-                    <table class="traffic-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">Skill</th>
-                          <th scope="col">Scope</th>
-                          <th scope="col">Tokens</th>
-                          <th scope="col">Enabled</th>
-                          <th scope="col">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody id="skills-body">
-                        <tr>
-                          <td colspan="5" class="traffic-empty">No Agent Skills (<code class="md-inline-code">SKILL.md</code>) discovered yet.</td>
-                        </tr>
-                      </tbody>
-                    </table>
+                  <div class="skills-toolbar">
+                    <div class="skills-search-wrap">
+                      <label for="skills-search-input" class="sr-only">Search skills</label>
+                      <input
+                        id="skills-search-input"
+                        type="search"
+                        class="mono-input skills-search-input"
+                        placeholder="Search skills by name, scope, or description..."
+                        autocomplete="off"
+                      />
+                    </div>
+                    <div class="skill-filter-group" role="group" aria-label="Filter skill scope">
+                      <button type="button" class="btn btn-secondary btn-xs skill-filter-btn active" data-skill-filter="all" aria-pressed="true">All</button>
+                      <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="workspace" aria-pressed="false">Workspace</button>
+                      <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="plugin" aria-pressed="false">Plugin</button>
+                      <button type="button" class="btn btn-secondary btn-xs skill-filter-btn" data-skill-filter="global" aria-pressed="false">Global</button>
+                    </div>
+                    <span id="skills-match-count" class="skills-match-count" aria-live="polite"></span>
+                  </div>
+                  <div id="skills-grid" class="skills-card-grid" role="list" aria-label="Agent skills catalog">
+                    <div class="skills-empty-state">No Agent Skills (<code class="md-inline-code">SKILL.md</code>) discovered yet.</div>
                   </div>
                 </div>
-                <div class="subpanel-section">
-                  <div class="section-hdr-row">
-                    <div>
-                      <h3 class="card-heading">Skills Discovery &amp; Trust</h3>
+                <details class="subpanel-section skills-trust-details">
+                  <summary class="skills-trust-summary">
+                    <div class="skills-trust-summary-text">
+                      <span class="skills-trust-title">Skills Discovery &amp; Trust</span>
+                      <span class="skills-trust-hint">External skill directories &amp; SHA-256 workspace verification</span>
+                    </div>
+                    <span class="skills-trust-chevron" aria-hidden="true">▾</span>
+                  </summary>
+                  <div class="skills-trust-body">
+                    <div class="section-hdr-row">
                       <p class="card-desc">Add shared external skill directories (e.g. <code class="md-inline-code">~/.agents/skills</code>) and enable SHA-256 hash verification for workspace skills.</p>
+                      <div class="btn-row">
+                        <button id="btn-trust-ws-skills" type="button" class="btn btn-secondary btn-xs">Trust Workspace Skills</button>
+                        <button id="btn-save-skill-settings" type="button" class="btn btn-primary btn-xs">Save Settings</button>
+                      </div>
                     </div>
-                    <div class="btn-row">
-                      <button id="btn-trust-ws-skills" type="button" class="btn btn-secondary btn-xs">Trust Workspace Skills</button>
-                      <button id="btn-save-skill-settings" type="button" class="btn btn-primary btn-xs">Save Settings</button>
+                    <div class="form-group">
+                      <label for="skills-external-dirs">External Skill Directories (1 path per line)</label>
+                      <textarea id="skills-external-dirs" class="mono-textarea" rows="3" placeholder="~/.agents/skills&#10;D:\shared-skills" spellcheck="false"></textarea>
+                    </div>
+                    <div class="form-group">
+                      <label class="checkbox-row" for="chk-require-ws-skill-trust">
+                        <input id="chk-require-ws-skill-trust" type="checkbox" class="tactile-switch" />
+                        <span>Require SHA-256 Trust for Workspace Skills (auto-blocked if SKILL.md changes)</span>
+                      </label>
                     </div>
                   </div>
-                  <div class="form-group">
-                    <label for="skills-external-dirs">External Skill Directories (1 path per line)</label>
-                    <textarea id="skills-external-dirs" class="mono-textarea" rows="3" placeholder="~/.agents/skills&#10;D:\shared-skills" spellcheck="false"></textarea>
-                  </div>
-                  <div class="form-group">
-                    <label class="checkbox-row" for="chk-require-ws-skill-trust">
-                      <input id="chk-require-ws-skill-trust" type="checkbox" class="tactile-switch" />
-                      <span>Require SHA-256 Trust for Workspace Skills (auto-blocked if SKILL.md changes)</span>
-                    </label>
-                  </div>
-                </div>
+                </details>
               </section>
 
               <!-- SUBTAB 3: INSTALLED PLUGINS -->
