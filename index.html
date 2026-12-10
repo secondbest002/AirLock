@@ -572,292 +572,275 @@
 
           <!-- VIEW 2: MCP BRIDGE & SECURITY -->
           <section id="panel-bridge" role="tabpanel" aria-labelledby="tab-btn-bridge" class="view-panel active">
-            <div class="view-header">
+            <div class="view-header bridge-view-header">
               <div>
                 <div class="title-pill-row">
-                  <h1 id="heading-bridge" class="view-title" tabindex="-1">MCP Bridge &amp; Security</h1>
-                  <span id="bridge-server-pill" class="badge badge-muted">OFFLINE</span>
-                  <span id="bridge-webmcp-profile-badge" class="badge badge-muted">COMPACT (9 TOOLS)</span>
+                  <h1 id="heading-bridge" class="view-title" tabindex="-1">MCP Bridge</h1>
+                  <span id="bridge-server-pill" class="bridge-status-inline">
+                    <span class="bridge-status-dot" aria-hidden="true"></span>
+                    <span id="bridge-server-status-text">Offline</span>
+                  </span>
+                  <span class="bridge-meta-sep" aria-hidden="true">·</span>
+                  <span id="bridge-webmcp-profile-badge" class="bridge-meta-text">Compact (9 tools)</span>
                 </div>
                 <p class="view-subtitle">Embedded HTTP JSON-RPC 2.0 server, remote tunnel exposure, and OAuth 2.1 access control.</p>
               </div>
               <div class="btn-row">
                 <button id="btn-self-diag" type="button" class="btn btn-secondary">Self-Test</button>
-                <button id="btn-toggle-server" type="button" class="btn btn-primary">Start Server</button>
+                <button id="btn-toggle-server" type="button" class="btn btn-mono-primary">Start Server</button>
               </div>
             </div>
 
-            <!-- Compact 1-Row Signal Conduit Strip -->
-            <div id="airlock-signal-pipeline" class="signal-conduit-bar" aria-label="Interactive Airlock Signal Conduit">
-              <svg id="pipeline-conduit-svg" class="pipeline-conduit-svg" viewBox="0 0 900 24" preserveAspectRatio="none" aria-hidden="true">
-                <circle id="conduit-packet-1" class="conduit-packet" cx="112" cy="12" r="3"></circle>
-                <circle id="conduit-packet-2" class="conduit-packet" cx="337" cy="12" r="3"></circle>
-                <circle id="conduit-packet-3" class="conduit-packet" cx="562" cy="12" r="3"></circle>
-              </svg>
-              <div class="conduit-row">
-                <button id="pipe-node-client" type="button" class="conduit-node" data-pipeline-target="client">
-                  <span class="conduit-node-k">CLIENTS</span>
-                  <strong id="pipe-client-val" class="conduit-node-v">0 reqs</strong>
-                  <span id="pipe-client-sub" class="conduit-node-s">0 OAuth · 0 downstream</span>
+            <!-- Full-Width Horizontal Underline Sub-Tabs + Inline Telemetry -->
+            <div class="subtab-bar bridge-subtab-bar">
+              <div class="bridge-subtab-list" role="tablist" aria-label="MCP Bridge sections">
+                <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="bridge" data-subtab-key="connection">
+                  Connection &amp; Tunnel
                 </button>
-                <span class="conduit-arrow" aria-hidden="true">→</span>
-                <button id="pipe-node-transport" type="button" class="conduit-node" data-pipeline-target="transport">
-                  <span class="conduit-node-k">TRANSPORT</span>
-                  <strong id="pipe-transport-val" class="conduit-node-v">127.0.0.1:9494</strong>
-                  <span id="pipe-transport-sub" class="conduit-node-s">Local Only</span>
+                <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="security">
+                  Security &amp; Guardrails
                 </button>
-                <span class="conduit-arrow" aria-hidden="true">→</span>
-                <button id="pipe-node-seal" type="button" class="conduit-node" data-pipeline-target="seal">
-                  <span class="conduit-node-k">AIRLOCK SEAL</span>
-                  <strong id="pipe-seal-val" class="conduit-node-v">AUTONOMOUS</strong>
-                  <span id="pipe-seal-sub" class="conduit-node-s">Bearer + OAuth 2.1</span>
+                <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="webmcp">
+                  WebMCP Tuning
                 </button>
-                <span class="conduit-arrow" aria-hidden="true">→</span>
-                <button id="pipe-node-workspace" type="button" class="conduit-node" data-pipeline-target="workspace">
-                  <span class="conduit-node-k">WORKSPACE</span>
-                  <strong id="pipe-ws-val" class="conduit-node-v">@workspace</strong>
-                  <span id="pipe-ws-sub" class="conduit-node-s">1 mounted · 0 LSP</span>
+                <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="oauth" data-full-mode-only="true">
+                  OAuth Clients
+                  <span id="bridge-oauth-count" class="subtab-count">0</span>
                 </button>
-                <span id="pipeline-live-pill" class="badge badge-muted">OFFLINE</span>
               </div>
-            </div>
-
-            <!-- Horizontal Underline Sub-Tabs -->
-            <div class="subtab-bar" role="tablist" aria-label="MCP Bridge sections">
-              <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="bridge" data-subtab-key="connection">
-                Connection &amp; Tunnel
-              </button>
-              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="security">
-                Security &amp; Guardrails
-              </button>
-              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="webmcp">
-                WebMCP Tuning
-              </button>
-              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="bridge" data-subtab-key="oauth" data-full-mode-only="true">
-                OAuth Clients
-                <span id="bridge-oauth-count" class="subtab-count">0</span>
-              </button>
+              <div class="bridge-inline-telemetry" aria-label="Bridge live metrics">
+                <span id="pipe-client-val">0 reqs</span>
+                <span class="bridge-meta-sep" aria-hidden="true">·</span>
+                <span id="pipe-client-sub">0 OAuth</span>
+                <span class="bridge-meta-sep" aria-hidden="true">·</span>
+                <span id="pipe-ws-val">@workspace</span>
+              </div>
             </div>
 
             <div class="subpanel-scroll">
               <!-- SUBTAB 1: CONNECTION & TUNNEL -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="bridge" data-subpanel-key="connection">
-                <!-- Gemini Ecosystem Direct Connect Strip (Gemini Focus & Quick Copy) -->
-                <div id="gemini-direct-connect" class="gemini-connect-grid" aria-label="Gemini Ecosystem Direct Connect">
-                  <div class="gemini-connect-card">
-                    <div class="gemini-connect-head">
-                      <div>
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-label">QUICK CONNECT</div>
+                  <div class="gemini-connect-grid bridge-connect-grid">
+                    <div class="gemini-connect-card">
+                      <div class="gemini-connect-head">
                         <div class="title-pill-row">
                           <h2 class="card-heading">Gemini Web</h2>
-                          <span id="direct-gemini-web-badge" class="badge badge-muted">Tunnel Needed</span>
+                          <span id="direct-gemini-web-badge" class="badge badge-neutral">Tunnel Needed</span>
                         </div>
-                        <p class="card-desc">Remote WebMCP URL (OAuth 2.1 · Compact Profile) for gemini.google.com.</p>
+                        <button id="btn-direct-more-gemini-web" type="button" class="btn-link-subtle">All URLs ↗</button>
                       </div>
-                      <div class="btn-row">
-                        <button id="btn-direct-copy-gemini-web" type="button" class="btn btn-primary btn-xs">Copy URL</button>
-                        <button id="btn-direct-more-gemini-web" type="button" class="btn btn-secondary btn-xs">All URLs</button>
+                      <p class="card-desc">Direct secure web-client connection via OAuth 2.1.</p>
+                      <div class="inline-copy-field">
+                        <code id="direct-gemini-web-preview" class="inline-copy-code">Start Remote Tunnel to generate permanent HTTPS URL</code>
+                        <button id="btn-direct-copy-gemini-web" type="button" class="btn btn-mono-primary btn-xs">Copy</button>
                       </div>
                     </div>
-                    <code id="direct-gemini-web-preview" class="gemini-connect-code">Start Remote Tunnel to generate permanent HTTPS URL</code>
-                  </div>
 
-                  <div class="gemini-connect-card">
-                    <div class="gemini-connect-head">
-                      <div>
+                    <div class="gemini-connect-card">
+                      <div class="gemini-connect-head">
                         <div class="title-pill-row">
                           <h2 class="card-heading">Antigravity (agy)</h2>
-                          <span class="badge badge-ok">CLI &amp; Desktop</span>
+                          <span class="badge badge-neutral">CLI &amp; Desktop</span>
                         </div>
-                        <p class="card-desc">Shared <code class="md-inline-code">~/.gemini/config/mcp_config.json</code> or 1-line <code class="md-inline-code">agy mcp add</code>.</p>
+                        <button id="btn-direct-copy-agy-json" type="button" class="btn-link-subtle">Copy JSON</button>
                       </div>
-                      <div class="btn-row">
-                        <button id="btn-direct-copy-agy-cli" type="button" class="btn btn-primary btn-xs">Copy agy CLI</button>
-                        <button id="btn-direct-copy-agy-json" type="button" class="btn btn-secondary btn-xs">Copy JSON</button>
+                      <p class="card-desc">Shared <code class="bridge-inline-code">~/.gemini/config/mcp_config.json</code> or 1-line <code class="bridge-inline-code">agy mcp add</code>.</p>
+                      <div class="inline-copy-field">
+                        <code id="direct-agy-preview" class="inline-copy-code">agy mcp add airlock http://127.0.0.1:9494/mcp --header "Authorization: Bearer •••"</code>
+                        <button id="btn-direct-copy-agy-cli" type="button" class="btn btn-mono-primary btn-xs">Copy</button>
                       </div>
                     </div>
-                    <code id="direct-agy-preview" class="gemini-connect-code">agy mcp add airlock http://127.0.0.1:9494/mcp --header "Authorization: Bearer •••"</code>
                   </div>
                 </div>
 
-                <div class="bridge-split-grid">
-                  <div class="split-col">
-                    <div class="section-hdr-row">
-                      <div>
-                        <h2 class="card-heading">Embedded MCP Server (Route A)</h2>
-                        <p class="card-desc">Streamable HTTP JSON-RPC 2.0 + Bearer Auth on localhost.</p>
-                      </div>
-                      <button id="btn-copy-mcp-url" type="button" class="btn btn-primary btn-xs">Copy URL + Token</button>
-                    </div>
-
-                    <div class="kv-grid">
-                      <div class="kv-item">
-                        <span class="kv-label">Local Endpoint &amp; Port</span>
-                        <div class="port-row">
-                          <code id="local-mcp-url" class="kv-value">http://127.0.0.1:9494/mcp</code>
-                          <label for="server-port-input" class="sr-only">Port Server MCP</label>
-                          <input id="server-port-input" type="number" min="1024" max="65535" class="mono-input port-input" value="9494" />
-                          <button id="btn-apply-port" type="button" class="btn btn-secondary btn-xs">Apply</button>
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-label">TRANSPORT &amp; TUNNEL</div>
+                  <div class="bridge-split-grid">
+                    <div class="split-col">
+                      <div class="section-hdr-row">
+                        <div>
+                          <h2 class="card-heading">Local MCP Server</h2>
+                          <p class="card-desc">Streamable HTTP JSON-RPC 2.0 + Bearer Auth on localhost.</p>
                         </div>
-                      </div>
-                      <div class="kv-item">
-                        <span class="kv-label">Authorization Token (Bearer)</span>
-                        <div class="token-row">
-                          <code id="mcp-auth-token" class="kv-value">---</code>
-                          <button id="btn-toggle-secrets" type="button" class="btn btn-secondary btn-xs" aria-pressed="false" aria-label="Show or hide credentials">Show</button>
-                          <button id="btn-rotate-token" type="button" class="btn btn-secondary btn-xs">Rotate</button>
-                        </div>
-                      </div>
-                      <div class="kv-item" data-full-mode-only="true">
-                        <label for="mcp-preset-select" class="kv-label">Client Host Config (All Clients)</label>
-                        <div class="preset-row">
-                          <select id="mcp-preset-select" class="mono-select"></select>
-                          <button id="btn-copy-preset" type="button" class="btn btn-primary btn-xs">Copy Config</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="split-col split-col-bordered">
-                    <div class="section-hdr-row">
-                      <div>
-                        <h2 class="card-heading">Remote Tunnel Exposure</h2>
-                        <p class="card-desc">Expose the MCP server via Cloudflare Tunnel or Tailscale Funnel.</p>
-                      </div>
-                      <button id="btn-toggle-tunnel" type="button" class="btn btn-secondary btn-xs">Start Tunnel</button>
-                    </div>
-
-                    <div class="kv-grid">
-                      <div class="kv-item">
-                        <label for="tunnel-provider-select" class="kv-label">Tunnel Provider</label>
-                        <select id="tunnel-provider-select" class="mono-select">
-                          <option value="cloudflare" selected>Cloudflare Quick Tunnel (HTTP/2)</option>
-                          <option value="cloudflare_named">Cloudflare Named Tunnel (Permanent Domain)</option>
-                          <option value="tailscale">Tailscale Funnel (Permanent Link &amp; Resilient)</option>
-                        </select>
+                        <button id="btn-copy-mcp-url" type="button" class="btn btn-secondary btn-xs">Copy URL + Token</button>
                       </div>
 
-                      <div id="cf-named-fields" class="cf-named-box" hidden>
-                        <div class="form-group">
-                          <label for="cf-named-token">Cloudflare Tunnel Token (Zero Trust)</label>
-                          <input id="cf-named-token" type="password" class="mono-input" placeholder="eyJhIjoi..." autocomplete="off" />
+                      <div class="kv-grid">
+                        <div class="kv-item">
+                          <span class="kv-label">Local Endpoint &amp; Port</span>
+                          <div class="port-row">
+                            <code id="local-mcp-url" class="kv-value">http://127.0.0.1:9494/mcp</code>
+                            <label for="server-port-input" class="sr-only">Port Server MCP</label>
+                            <input id="server-port-input" type="number" min="1024" max="65535" class="mono-input port-input" value="9494" />
+                            <button id="btn-apply-port" type="button" class="btn btn-secondary btn-xs">Apply</button>
+                          </div>
                         </div>
-                        <div class="form-group">
-                          <label for="cf-named-url">Public Hostname URL</label>
-                          <input id="cf-named-url" type="text" class="mono-input" placeholder="https://mcp.your-domain.com" spellcheck="false" />
+                        <div class="kv-item">
+                          <span class="kv-label">Authorization Token (Bearer)</span>
+                          <div class="token-row">
+                            <code id="mcp-auth-token" class="kv-value">---</code>
+                            <button id="btn-toggle-secrets" type="button" class="btn btn-secondary btn-xs" aria-pressed="false" aria-label="Show or hide credentials">Show</button>
+                            <button id="btn-rotate-token" type="button" class="btn btn-secondary btn-xs">Rotate</button>
+                          </div>
                         </div>
-                        <div class="btn-row">
-                          <button id="btn-save-cf-named" type="button" class="btn btn-primary btn-xs">Save Named Tunnel</button>
-                          <button id="btn-clear-cf-named" type="button" class="btn btn-secondary btn-xs">Clear Token</button>
+                        <div class="kv-item" data-full-mode-only="true">
+                          <label for="mcp-preset-select" class="kv-label">Client Host Config (All Clients)</label>
+                          <div class="preset-row">
+                            <select id="mcp-preset-select" class="mono-select"></select>
+                            <button id="btn-copy-preset" type="button" class="btn btn-mono-primary btn-xs">Copy Config</button>
+                          </div>
                         </div>
-                      </div>
-
-                      <div class="kv-item">
-                        <span class="kv-label">Active Public HTTPS URL</span>
-                        <code id="public-tunnel-url" class="kv-value">Not active</code>
-                      </div>
-
-                      <div class="kv-item">
-                        <label for="idle-timeout-select" class="kv-label">Auto-Kill Idle Timer</label>
-                        <select id="idle-timeout-select" class="mono-select">
-                          <option value="0" selected>Disabled (Recommended)</option>
-                          <option value="15">15 Minutes</option>
-                          <option value="30">30 Minutes</option>
-                          <option value="60">60 Minutes</option>
-                        </select>
                       </div>
                     </div>
 
-                    <details id="tunnel-logs-drawer" class="tunnel-logs-drawer" open>
-                      <summary>
-                        <span>Live Tunnel RPC Stream</span>
-                        <button id="btn-clear-tunnel-logs" type="button" class="btn btn-secondary btn-xs">Clear</button>
-                      </summary>
-                      <pre id="tunnel-logs-pre" class="mono-pre tunnel-logs-pre">No tunnel logs yet.</pre>
-                    </details>
+                    <div class="split-col">
+                      <div class="section-hdr-row">
+                        <div class="title-pill-row">
+                          <h2 class="card-heading">Remote Tunnel</h2>
+                          <span id="bridge-tunnel-status-pill" class="bridge-status-inline">
+                            <span class="bridge-status-dot" aria-hidden="true"></span>
+                            <span id="bridge-tunnel-status-text">Inactive</span>
+                          </span>
+                        </div>
+                        <button id="btn-toggle-tunnel" type="button" class="btn btn-secondary btn-xs">Start Tunnel</button>
+                      </div>
+
+                      <div class="kv-grid">
+                        <div class="kv-item">
+                          <label for="tunnel-provider-select" class="kv-label">Tunnel Provider</label>
+                          <select id="tunnel-provider-select" class="mono-select">
+                            <option value="cloudflare" selected>Cloudflare Quick Tunnel (HTTP/2)</option>
+                            <option value="cloudflare_named">Cloudflare Named Tunnel (Permanent Domain)</option>
+                            <option value="tailscale">Tailscale Funnel (Permanent Link &amp; Resilient)</option>
+                          </select>
+                        </div>
+
+                        <div id="cf-named-fields" class="cf-named-box" hidden>
+                          <div class="form-group">
+                            <label for="cf-named-token">Cloudflare Tunnel Token (Zero Trust)</label>
+                            <input id="cf-named-token" type="password" class="mono-input" placeholder="eyJhIjoi..." autocomplete="off" />
+                          </div>
+                          <div class="form-group">
+                            <label for="cf-named-url">Public Hostname URL</label>
+                            <input id="cf-named-url" type="text" class="mono-input" placeholder="https://mcp.your-domain.com" spellcheck="false" />
+                          </div>
+                          <div class="btn-row">
+                            <button id="btn-save-cf-named" type="button" class="btn btn-mono-primary btn-xs">Save Named Tunnel</button>
+                            <button id="btn-clear-cf-named" type="button" class="btn btn-secondary btn-xs">Clear Token</button>
+                          </div>
+                        </div>
+
+                        <div class="kv-item">
+                          <span class="kv-label">Active Public HTTPS URL</span>
+                          <code id="public-tunnel-url" class="kv-value">Not active</code>
+                        </div>
+
+                        <div class="kv-item">
+                          <label for="idle-timeout-select" class="kv-label">Auto-Kill Idle Timer</label>
+                          <select id="idle-timeout-select" class="mono-select">
+                            <option value="0" selected>Disabled (Recommended)</option>
+                            <option value="15">15 Minutes</option>
+                            <option value="30">30 Minutes</option>
+                            <option value="60">60 Minutes</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
+
+                <details id="tunnel-logs-drawer" class="tunnel-logs-drawer bridge-logs-strip" open>
+                  <summary>
+                    <span class="bridge-logs-title">Live Tunnel RPC Stream</span>
+                    <button id="btn-clear-tunnel-logs" type="button" class="btn btn-ghost btn-xs">Clear</button>
+                  </summary>
+                  <pre id="tunnel-logs-pre" class="mono-pre tunnel-logs-pre">No tunnel logs yet.</pre>
+                </details>
               </section>
 
               <!-- SUBTAB 2: SECURITY & GUARDRAILS -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="bridge" data-subpanel-key="security" hidden>
-                <div class="subpanel-section">
-                  <div class="section-hdr-row">
-                    <div>
-                      <h2 class="card-heading">Security &amp; Desktop Behavior Guardrails</h2>
-                      <p class="card-desc">Sensitive file protection, tray behavior, and shell command execution policy.</p>
-                    </div>
-                  </div>
-                  <div class="toggle-grid" style="margin-bottom: 14px">
-                    <label for="toggle-sensitive-guard" class="toggle-row">
-                      <div>
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-label">GUARDRAILS &amp; RUNTIME POLICY</div>
+                  <div class="bridge-settings-card">
+                    <label for="toggle-sensitive-guard" class="bridge-settings-row bridge-settings-toggle">
+                      <div class="bridge-settings-meta">
                         <span class="toggle-title">Block reading/editing sensitive files (.env, *.key, auth.json)</span>
                         <span class="toggle-hint">Prevents tokens or secret keys from being read by local LLMs or remote MCP clients.</span>
                       </div>
                       <input id="toggle-sensitive-guard" type="checkbox" class="tactile-switch" checked />
                     </label>
-                    <label for="toggle-close-to-tray" class="toggle-row">
-                      <div>
+
+                    <label for="toggle-close-to-tray" class="bridge-settings-row bridge-settings-toggle">
+                      <div class="bridge-settings-meta">
                         <span class="toggle-title">Minimize to Tray on Window Close</span>
                         <span class="toggle-hint">Keeps the MCP Server and Tunnel running in the background when closing the window.</span>
                       </div>
                       <input id="toggle-close-to-tray" type="checkbox" class="tactile-switch" checked />
                     </label>
-                  </div>
-                  <div class="kv-grid">
-                    <div class="kv-item">
-                      <label for="command-policy-select" class="kv-label">Command Execution Policy (Shell Hardening)</label>
-                      <select id="command-policy-select" class="mono-select">
-                        <option value="guarded" selected>Guarded (Hardened Blocklist + Guardrail Mode)</option>
-                        <option value="allowlist">Strict Allowlist (Safe Prefixes Only, No Chaining)</option>
-                        <option value="hitl">Always HITL (Shell Confirmation Prompt in All Modes)</option>
-                      </select>
-                      <span class="toggle-hint">In Autonomous mode, shell commands run without an OS kernel sandbox. Use Strict Allowlist or Always HITL for stricter isolation.</span>
+
+                    <div class="bridge-settings-row bridge-settings-control-row">
+                      <div class="bridge-settings-meta">
+                        <label for="command-policy-select" class="toggle-title">Command Execution Policy (Shell Hardening)</label>
+                        <span class="toggle-hint">In Autonomous mode, shell commands run without an OS kernel sandbox. Use Strict Allowlist or Always HITL for stricter isolation.</span>
+                      </div>
+                      <div class="bridge-settings-control">
+                        <select id="command-policy-select" class="mono-select">
+                          <option value="guarded" selected>Guarded (Hardened Blocklist + Guardrail Mode)</option>
+                          <option value="allowlist">Strict Allowlist (Safe Prefixes Only, No Chaining)</option>
+                          <option value="hitl">Always HITL (Shell Confirmation Prompt in All Modes)</option>
+                        </select>
+                      </div>
                     </div>
-                    <div id="command-allowlist-box" class="cf-named-box" hidden>
+
+                    <div id="command-allowlist-box" class="bridge-settings-subbox" hidden>
                       <div class="form-group">
                         <label for="command-allowlist-input">Allowed Command Prefixes (comma or newline separated)</label>
                         <textarea id="command-allowlist-input" class="mono-input" rows="3" spellcheck="false" placeholder="cargo, npm, npx, tsc, pytest, git status, git diff"></textarea>
                       </div>
                       <div class="btn-row">
-                        <button id="btn-save-command-allowlist" type="button" class="btn btn-primary btn-xs">Save Allowlist</button>
+                        <button id="btn-save-command-allowlist" type="button" class="btn btn-mono-primary btn-xs">Save Allowlist</button>
                         <button id="btn-reset-command-allowlist" type="button" class="btn btn-secondary btn-xs">Reset Default</button>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div class="subpanel-section">
-                  <div class="section-hdr-row">
-                    <div>
-                      <h2 class="card-heading">Portable Backup &amp; Encrypted Vault</h2>
-                      <p class="card-desc">Export or import all API keys &amp; tokens encrypted (Argon2id + AES-256-GCM), or back up settings &amp; UI preferences without secrets.</p>
-                    </div>
-                  </div>
-                  <div class="kv-grid">
-                    <div class="kv-item">
-                      <label for="vault-passphrase-input" class="kv-label">Encrypted Secret Vault (Argon2id + AES-256-GCM)</label>
-                      <div class="btn-row" style="margin-top: 4px; flex-wrap: wrap">
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-label">PORTABLE BACKUP &amp; ENCRYPTED VAULT</div>
+                  <div class="bridge-settings-card">
+                    <div class="bridge-settings-row bridge-settings-control-row">
+                      <div class="bridge-settings-meta">
+                        <label for="vault-passphrase-input" class="toggle-title">Encrypted Secret Vault (Argon2id + AES-256-GCM)</label>
+                        <span class="toggle-hint">Export or import all API keys &amp; tokens encrypted with a local passphrase.</span>
+                      </div>
+                      <div class="bridge-settings-actions">
                         <input
                           id="vault-passphrase-input"
                           type="password"
-                          class="mono-input"
-                          style="flex: 1; min-width: 210px"
+                          class="mono-input bridge-vault-input"
                           placeholder="Vault passphrase (min. 8 chars)"
                           autocomplete="new-password"
                         />
-                        <button id="btn-export-vault" type="button" class="btn btn-primary btn-xs">Export Vault</button>
+                        <button id="btn-export-vault" type="button" class="btn btn-mono-primary btn-xs">Export Vault</button>
                         <button id="btn-import-vault" type="button" class="btn btn-secondary btn-xs">Import Vault</button>
                         <input id="file-import-vault" type="file" accept=".json,.enc,.txt" hidden />
                       </div>
                     </div>
-                    <div class="kv-item">
-                      <span class="kv-label">Settings &amp; UI Studio Preferences (No Secrets)</span>
-                      <div class="btn-row" style="margin-top: 4px; flex-wrap: wrap">
-                        <button id="btn-export-settings" type="button" class="btn btn-secondary btn-xs">Export Settings JSON</button>
-                        <button id="btn-import-settings" type="button" class="btn btn-secondary btn-xs">Import Settings JSON</button>
+
+                    <div class="bridge-settings-row bridge-settings-control-row">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Settings &amp; UI Preferences (No Secrets)</span>
+                        <span class="toggle-hint">Export or import client settings, window preferences, and UI state.</span>
+                      </div>
+                      <div class="bridge-settings-actions">
+                        <button id="btn-export-settings" type="button" class="btn btn-secondary btn-xs">Export Settings</button>
+                        <button id="btn-import-settings" type="button" class="btn btn-secondary btn-xs">Import Settings</button>
                         <input id="file-import-settings" type="file" accept=".json" hidden />
-                        <button id="btn-export-ui-prefs" type="button" class="btn btn-secondary btn-xs">Export UI Preferences</button>
-                        <button id="btn-import-ui-prefs" type="button" class="btn btn-secondary btn-xs">Import UI Preferences</button>
+                        <button id="btn-export-ui-prefs" type="button" class="btn btn-secondary btn-xs">Export UI Prefs</button>
+                        <button id="btn-import-ui-prefs" type="button" class="btn btn-secondary btn-xs">Import UI Prefs</button>
                         <input id="file-import-ui-prefs" type="file" accept=".json" hidden />
                       </div>
                     </div>
@@ -867,107 +850,110 @@
 
               <!-- SUBTAB 3: WEBMCP TUNING -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="bridge" data-subpanel-key="webmcp" hidden>
-                <div class="subpanel-section">
-                  <div class="section-hdr-row">
-                    <div>
-                      <h2 class="card-heading">WebMCP Optimization (Gemini Web &amp; Remote Clients)</h2>
-                      <p class="card-desc">Configure default tool profile, execution mode (Chat vs Task), long-poll wait, output budget, SSE keepalive, and handoff.</p>
-                    </div>
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-bar">
+                    <div class="bridge-section-label">WEBMCP PROFILE &amp; PARAMETERS</div>
                     <div class="btn-row">
                       <button id="btn-copy-antigravity-handoff" type="button" class="btn btn-secondary btn-xs">Copy Antigravity Handoff</button>
-                      <button id="btn-save-webmcp" type="button" class="btn btn-primary btn-xs">Save WebMCP Settings</button>
+                      <button id="btn-save-webmcp" type="button" class="btn btn-mono-primary btn-xs">Save WebMCP Settings</button>
                     </div>
                   </div>
-                  <div class="webmcp-tuning-grid">
-                    <div class="kv-item">
-                      <label for="webmcp-profile-select" class="kv-label">Default WebMCP Tool Profile</label>
-                      <select id="webmcp-profile-select" class="mono-select">
-                        <option value="compact" selected>Compact (~9 Super-Tools, Anti-Timeout)</option>
-                        <option value="full">Full (All Granular Tools)</option>
-                      </select>
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-mode-select" class="kv-label">WebMCP Execution Mode</label>
-                      <select id="webmcp-mode-select" class="mono-select">
-                        <option value="chat" selected>Chat Mode (Multi-Turn Self-Pacing)</option>
-                        <option value="task">Task Mode (Autonomous Milestone)</option>
-                        <option value="efficiency">Efficiency Mode (Fast &amp; Token-Lean)</option>
-                        <option value="accuracy">Accuracy Mode (Zero-Assumption + LSP/Test Gate)</option>
-                        <option value="hardcore">Hardcore Mode (Deep Architecture + Hostile Review)</option>
-                      </select>
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-surface-select" class="kv-label">WebMCP Tool Surface</label>
-                      <select id="webmcp-surface-select" class="mono-select">
-                        <option value="implement" selected>Implement — All</option>
-                        <option value="audit">Audit — Read-Only</option>
-                        <option value="core">Core — No Downstream</option>
-                      </select>
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-promote-input" class="kv-label">Auto-Promote Sync Window (10-24s)</label>
-                      <input id="webmcp-promote-input" type="number" min="10" max="24" value="18" class="mono-input" />
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-poll-input" class="kv-label">Long-Poll Wait (5-26s)</label>
-                      <input id="webmcp-poll-input" type="number" min="5" max="26" value="22" class="mono-input" />
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-rpc-timeout-input" class="kv-label">RPC Soft Deadline (20-55s)</label>
-                      <input id="webmcp-rpc-timeout-input" type="number" min="20" max="55" value="32" class="mono-input" />
-                    </div>
-                    <div class="kv-item">
-                      <label for="webmcp-max-chars-input" class="kv-label">Output Guard Budget (2500-24000 chars)</label>
-                      <input id="webmcp-max-chars-input" type="number" min="2500" max="24000" step="250" value="6000" class="mono-input" />
+                  <div class="bridge-settings-card bridge-tuning-card">
+                    <div class="webmcp-tuning-grid">
+                      <div class="kv-item">
+                        <label for="webmcp-profile-select" class="kv-label">Default WebMCP Tool Profile</label>
+                        <select id="webmcp-profile-select" class="mono-select">
+                          <option value="compact" selected>Compact (~9 Super-Tools, Anti-Timeout)</option>
+                          <option value="full">Full (All Granular Tools)</option>
+                        </select>
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-mode-select" class="kv-label">WebMCP Execution Mode</label>
+                        <select id="webmcp-mode-select" class="mono-select">
+                          <option value="chat" selected>Chat Mode (Multi-Turn Self-Pacing)</option>
+                          <option value="task">Task Mode (Autonomous Milestone)</option>
+                          <option value="efficiency">Efficiency Mode (Fast &amp; Token-Lean)</option>
+                          <option value="accuracy">Accuracy Mode (Zero-Assumption + LSP/Test Gate)</option>
+                          <option value="hardcore">Hardcore Mode (Deep Architecture + Hostile Review)</option>
+                        </select>
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-surface-select" class="kv-label">WebMCP Tool Surface</label>
+                        <select id="webmcp-surface-select" class="mono-select">
+                          <option value="implement" selected>Implement — All</option>
+                          <option value="audit">Audit — Read-Only</option>
+                          <option value="core">Core — No Downstream</option>
+                        </select>
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-promote-input" class="kv-label">Auto-Promote Sync Window (10-24s)</label>
+                        <input id="webmcp-promote-input" type="number" min="10" max="24" value="18" class="mono-input" />
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-poll-input" class="kv-label">Long-Poll Wait (5-26s)</label>
+                        <input id="webmcp-poll-input" type="number" min="5" max="26" value="22" class="mono-input" />
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-rpc-timeout-input" class="kv-label">RPC Soft Deadline (20-55s)</label>
+                        <input id="webmcp-rpc-timeout-input" type="number" min="20" max="55" value="32" class="mono-input" />
+                      </div>
+                      <div class="kv-item">
+                        <label for="webmcp-max-chars-input" class="kv-label">Output Guard Budget (2500-24000 chars)</label>
+                        <input id="webmcp-max-chars-input" type="number" min="2500" max="24000" step="250" value="6000" class="mono-input" />
+                      </div>
                     </div>
                   </div>
-                  <div class="toggle-grid">
-                    <label for="toggle-webmcp-sse" class="toggle-row">
-                      <div>
-                        <span class="toggle-title">Enable SSE Keepalive for Long WebMCP Calls (&gt;3s)</span>
-                        <span class="toggle-hint">Send SSE :keepalive comments every 6 seconds when clients send Accept: text/event-stream.</span>
+                </div>
+
+                <div class="bridge-section-wrap">
+                  <div class="bridge-section-label">HARNESS &amp; AUTOMATION FLAGS</div>
+                  <div class="bridge-settings-card bridge-toggle-matrix">
+                    <label for="toggle-webmcp-sse" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Enable SSE Keepalive (&gt;3s)</span>
+                        <span class="toggle-hint">Send SSE :keepalive comments every 6s for streaming clients.</span>
                       </div>
                       <input id="toggle-webmcp-sse" type="checkbox" class="tactile-switch" />
                     </label>
-                    <label for="toggle-webmcp-write-delegation" class="toggle-row">
-                      <div>
-                        <span class="toggle-title">Allow Local Agent Write Delegation (execute mode)</span>
-                        <span class="toggle-hint">Allow WebMCP to delegate code edits asynchronously to Local Agent (default OFF).</span>
+                    <label for="toggle-webmcp-write-delegation" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Local Agent Write Delegation</span>
+                        <span class="toggle-hint">Allow WebMCP to delegate code edits asynchronously (default OFF).</span>
                       </div>
                       <input id="toggle-webmcp-write-delegation" type="checkbox" class="tactile-switch" />
                     </label>
-                    <label for="toggle-webmcp-expose-skills" class="toggle-row">
-                      <div>
-                        <span class="toggle-title">Expose Skill Tools on Compact Profile</span>
-                        <span class="toggle-hint">Sertakan list_skills/load_skill/read_skill_resource pada profil Compact.</span>
+                    <label for="toggle-webmcp-expose-skills" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Expose Skill Tools on Compact</span>
+                        <span class="toggle-hint">Include list_skills/load_skill/read_skill_resource in Compact profile.</span>
                       </div>
                       <input id="toggle-webmcp-expose-skills" type="checkbox" class="tactile-switch" />
                     </label>
-                    <label for="toggle-webmcp-session-harness" class="toggle-row">
-                      <div>
+                    <label for="toggle-webmcp-session-harness" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
                         <span class="toggle-title">Session Harness &amp; Loop Guard</span>
-                        <span class="toggle-hint">Track mcp-session-id sessions for checkpoint anchoring and read-loop prevention.</span>
+                        <span class="toggle-hint">Track mcp-session-id for checkpoint anchoring and loop prevention.</span>
                       </div>
                       <input id="toggle-webmcp-session-harness" type="checkbox" class="tactile-switch" />
                     </label>
-                    <label for="toggle-webmcp-auto-verify-edit" class="toggle-row">
-                      <div>
+                    <label for="toggle-webmcp-auto-verify-edit" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
                         <span class="toggle-title">Auto Warm-LSP Verify on Edit</span>
                         <span class="toggle-hint">Automatically run warm LSP diagnostics after WebMCP edits a file.</span>
                       </div>
                       <input id="toggle-webmcp-auto-verify-edit" type="checkbox" class="tactile-switch" />
                     </label>
-                    <label for="toggle-webmcp-auto-handoff" class="toggle-row">
-                      <div>
-                        <span class="toggle-title">Auto-Export Workspace .airlock/HANDOFF.md</span>
-                        <span class="toggle-hint">Sync WebMCP progress, checkpoints, diffs, and audit state to local .airlock/.</span>
+                    <label for="toggle-webmcp-auto-handoff" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Auto-Export .airlock/HANDOFF.md</span>
+                        <span class="toggle-hint">Sync WebMCP progress, checkpoints, diffs, and audit state locally.</span>
                       </div>
                       <input id="toggle-webmcp-auto-handoff" type="checkbox" class="tactile-switch" checked />
                     </label>
-                    <label for="toggle-webmcp-allow-image" class="toggle-row">
-                      <div>
-                        <span class="toggle-title">Allow Inline Image Content in WebMCP</span>
-                        <span class="toggle-hint">Return base64 image blocks directly to WebMCP host (off = cache in .airlock for delegate_local_agent).</span>
+                    <label for="toggle-webmcp-allow-image" class="bridge-matrix-cell">
+                      <div class="bridge-settings-meta">
+                        <span class="toggle-title">Allow Inline Image Content</span>
+                        <span class="toggle-hint">Return base64 image blocks directly (off = cache in .airlock).</span>
                       </div>
                       <input id="toggle-webmcp-allow-image" type="checkbox" class="tactile-switch" />
                     </label>

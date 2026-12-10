@@ -63,7 +63,6 @@ function renderSignalPipeline(snap: DashboardSnapshot): void {
 
   const reqCount = (snap.http_traffic ?? []).length;
   const oauthCount = (snap.oauth_clients ?? []).length;
-  const downstreamCount = (snap.downstream_mcps ?? []).length;
   const tunnelLabel = snap.tunnel_running
     ? snap.tunnel_url
       ? "Tunnel ONLINE"
@@ -79,7 +78,7 @@ function renderSignalPipeline(snap: DashboardSnapshot): void {
   const clientVal = document.getElementById("pipe-client-val");
   const clientSub = document.getElementById("pipe-client-sub");
   if (clientVal) clientVal.textContent = `${reqCount} reqs`;
-  if (clientSub) clientSub.textContent = `${oauthCount} OAuth · ${downstreamCount} downstream`;
+  if (clientSub) clientSub.textContent = `${oauthCount} OAuth`;
 
   const transVal = document.getElementById("pipe-transport-val");
   const transSub = document.getElementById("pipe-transport-sub");
@@ -546,19 +545,18 @@ export function renderBridgeView(
   )
     ? rawExecMode
     : "chat";
-  const modeTag = execMode.toUpperCase();
   const rawSurface = snap.webmcp_tool_surface ?? "implement";
   const toolSurface: McpToolSurface = (["implement", "audit", "core"] as const).includes(
     rawSurface
   )
     ? rawSurface
     : "implement";
-  const surfaceTag = toolSurface.toUpperCase();
   const compactCount = 10 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
+  const modeLabel = execMode.charAt(0).toUpperCase() + execMode.slice(1);
   webmcpBadge.textContent = isCompact
-    ? `COMPACT · ${modeTag} · ${surfaceTag} (${compactCount} TOOLS)`
-    : `FULL · ${modeTag} · ${surfaceTag}`;
-  webmcpBadge.className = `badge ${isCompact ? "badge-ok" : "badge-muted"}`;
+    ? `Compact · ${modeLabel} (${compactCount} tools)`
+    : `Full · ${modeLabel}`;
+  webmcpBadge.className = "bridge-meta-text";
 
   const webmcpProfileSel = $("webmcp-profile-select") as HTMLSelectElement;
   if (document.activeElement !== webmcpProfileSel) {
@@ -609,11 +607,24 @@ export function renderBridgeView(
 
   const btnServer = $("btn-toggle-server");
   btnServer.textContent = snap.server_running ? "Stop Server" : "Start Server";
-  btnServer.className = `btn ${snap.server_running ? "btn-danger" : "btn-primary"}`;
+  btnServer.className = `btn ${snap.server_running ? "btn-danger-subtle" : "btn-mono-primary"}`;
 
   const btnTunnel = $("btn-toggle-tunnel");
   btnTunnel.textContent = snap.tunnel_running ? "Stop Tunnel" : "Start Tunnel";
-  btnTunnel.className = `btn ${snap.tunnel_running ? "btn-danger" : "btn-secondary"}`;
+  btnTunnel.className = `btn ${snap.tunnel_running ? "btn-danger-subtle" : "btn-secondary"} btn-xs`;
+
+  const tunnelStatusPill = document.getElementById("bridge-tunnel-status-pill");
+  const tunnelStatusText = document.getElementById("bridge-tunnel-status-text");
+  if (tunnelStatusPill) {
+    tunnelStatusPill.classList.toggle("is-online", Boolean(snap.tunnel_running && snap.tunnel_url));
+  }
+  if (tunnelStatusText) {
+    tunnelStatusText.textContent = snap.tunnel_running
+      ? snap.tunnel_url
+        ? "Active"
+        : "Starting"
+      : "Inactive";
+  }
 
   const providerSel = $("tunnel-provider-select") as HTMLSelectElement;
   if (snap.tunnel_running || document.activeElement !== providerSel) {
@@ -666,11 +677,11 @@ function renderGeminiDirectConnect(snap: DashboardSnapshot): void {
   if (webBadge) {
     if (tunnelBase) {
       const isQuick = tunnelBase.includes(".trycloudflare.com");
-      webBadge.textContent = isQuick ? "Quick Tunnel" : "Ready · OAuth";
-      webBadge.className = `badge ${isQuick ? "badge-warn" : "badge-ok"}`;
+      webBadge.textContent = isQuick ? "Quick Tunnel" : "OAuth 2.1";
+      webBadge.className = `badge ${isQuick ? "badge-warn" : "badge-neutral"}`;
     } else {
       webBadge.textContent = "Tunnel Needed";
-      webBadge.className = "badge badge-muted";
+      webBadge.className = "badge badge-neutral";
     }
   }
   if (webPreview) {

@@ -95,16 +95,241 @@
   flex-shrink: 0;
 }
 
-/* --- Bridge 2-Column Floating Bento Grid --- */
+/* --- MCP Bridge Graphite Minimalist Layout --- */
+.bridge-view-header {
+  padding-bottom: 12px;
+}
+
+.bridge-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.bridge-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.bridge-status-inline.is-online .bridge-status-dot {
+  background: var(--status-ok);
+}
+
+.bridge-status-inline.is-online {
+  color: var(--text-secondary);
+}
+
+.bridge-meta-sep {
+  color: var(--border-strong);
+  font-size: 11px;
+  user-select: none;
+}
+
+.bridge-meta-text {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.bridge-subtab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  align-self: stretch;
+  width: 100%;
+  max-width: none;
+  margin: 0 0 14px 0;
+  padding: 0 20px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  gap: 16px;
+}
+
+.bridge-subtab-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bridge-subtab-bar .subtab-btn {
+  padding: 9px 10px 10px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.bridge-subtab-bar .subtab-btn:hover {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.bridge-subtab-bar .subtab-btn[aria-selected="true"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.bridge-subtab-bar .subtab-btn[aria-selected="true"]::after {
+  content: "";
+  display: block;
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-primary);
+}
+
+.bridge-inline-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bridge-section-wrap {
+  padding: 0 20px;
+  margin-bottom: 16px;
+}
+
+.bridge-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.bridge-section-bar .bridge-section-label {
+  margin-bottom: 0;
+}
+
+.bridge-section-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.bridge-connect-grid {
+  margin-bottom: 0;
+  gap: 14px;
+}
+
+.badge-neutral {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.bridge-inline-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.btn-link-subtle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) ease;
+}
+
+.btn-link-subtle:hover {
+  color: var(--text-primary);
+}
+
+.btn-mono-primary {
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  border: 1px solid var(--text-primary);
+  font-weight: 600;
+}
+
+.btn-mono-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.btn-danger-subtle {
+  background: transparent;
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.btn-danger-subtle:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger);
+}
+
+.inline-copy-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.inline-copy-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Bridge 2-Column Symmetric Grid --- */
 .bridge-split-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  padding: 12px 20px 20px 20px;
-  align-items: start;
+  gap: 14px;
+  align-items: stretch;
 }
 
 .split-col {
+  display: flex;
+  flex-direction: column;
   padding: 16px 18px;
   min-width: 0;
   border-radius: var(--radius-lg);
@@ -182,6 +407,21 @@
   padding-top: 10px;
 }
 
+.bridge-logs-strip {
+  margin: 0 20px 20px 20px;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.bridge-logs-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
 .tunnel-logs-drawer summary {
   display: flex;
   align-items: center;
@@ -195,18 +435,128 @@
 
 .tunnel-logs-pre {
   margin-top: 8px !important;
-  max-height: 150px;
+  max-height: 112px;
   font-size: 11px !important;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+}
+
+/* --- Linear/Supabase-style Settings Rows (Security & WebMCP) --- */
+.bridge-settings-card {
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-soft);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.32);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.bridge-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 14px 18px;
+}
+
+.bridge-settings-row + .bridge-settings-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.bridge-settings-toggle {
+  cursor: pointer;
+}
+
+.bridge-settings-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bridge-settings-control {
+  flex: 0 0 320px;
+  max-width: 100%;
+}
+
+.bridge-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bridge-vault-input {
+  width: 220px;
+}
+
+.bridge-settings-subbox {
+  padding: 12px 18px 16px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+}
+
+.bridge-tuning-card {
+  padding: 16px 18px;
 }
 
 .webmcp-tuning-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 16px;
+}
+
+.bridge-toggle-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bridge-matrix-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.bridge-matrix-cell:nth-child(odd) {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.bridge-matrix-cell:last-child,
+.bridge-matrix-cell:nth-last-child(2):nth-child(odd) {
+  border-bottom: 0;
+}
+
+@media (max-width: 960px) {
+  .bridge-inline-telemetry {
+    display: none;
+  }
+  .bridge-settings-control-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .bridge-settings-control {
+    flex: 1 1 auto;
+  }
+  .bridge-settings-actions {
+    justify-content: flex-start;
+  }
+  .webmcp-tuning-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bridge-toggle-matrix {
+    grid-template-columns: 1fr;
+  }
+  .bridge-matrix-cell:nth-child(odd) {
+    border-right: 0;
+  }
+  .bridge-matrix-cell:nth-last-child(2):nth-child(odd) {
+    border-bottom: 1px solid var(--border-subtle);
+  }
 }
 
 /* --- Hub & Tools Workbench (Flush Hairline Surfaces & 2-Row Simulator) --- */

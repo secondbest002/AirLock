@@ -133,8 +133,15 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   $("rail-port-pill").textContent = `:${snap.server_port}`;
 
   const bridgePill = $("bridge-server-pill");
-  bridgePill.textContent = snap.server_running ? "ONLINE" : "OFFLINE";
-  bridgePill.className = `badge ${snap.server_running ? "badge-ok" : "badge-muted"}`;
+  const bridgeStatusText = document.getElementById("bridge-server-status-text");
+  bridgePill.classList.toggle("is-online", snap.server_running);
+  if (bridgeStatusText) {
+    bridgeStatusText.textContent = snap.server_running
+      ? `Running · :${snap.server_port}`
+      : "Offline";
+  } else {
+    bridgePill.textContent = snap.server_running ? `Running · :${snap.server_port}` : "Offline";
+  }
 
   const tunnelBadge = $("status-tunnel-badge");
   if (snap.tunnel_running) {
