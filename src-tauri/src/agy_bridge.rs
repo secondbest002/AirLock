@@ -3,6 +3,8 @@ use crate::process_util::{
 };
 use crate::security::ansi_regex;
 use crate::state::AppState;
+use crate::tools::normalize_guardrail_mode;
+use crate::workspace::clean_path_string;
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};

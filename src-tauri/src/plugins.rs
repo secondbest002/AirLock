@@ -3618,7 +3618,7 @@ pub async fn add_pack_workspace(
     if let Some(existing) = entry_state
         .workspaces
         .iter()
-        .find(|w| crate::workspace::paths_equal(Path::new(&w.path), Path::new(&clean_path)))
+        .find(|w| crate::workspace::paths_equal(&w.path, &clean_path))
     {
         entry_state.active_id = Some(existing.id.clone());
     } else {
@@ -3638,7 +3638,7 @@ pub async fn add_pack_workspace(
         let id = format!(
             "pws_{}_{}",
             key,
-            &uuid::Uuid::new_v4().to_string().replace('-', "")[..8]
+            &AppState::generate_token()[..8]
         );
         entry_state.workspaces.push(PackWorkspaceEntry {
             id: id.clone(),

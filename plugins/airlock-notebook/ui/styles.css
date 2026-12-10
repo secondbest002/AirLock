@@ -221,14 +221,14 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-block-end: 1px solid var(--border-subtle);
 }
 
 .nb-tab {
   position: relative;
   padding: 8px 14px;
   border: none;
-  border-bottom: 2px solid transparent;
+  border-block-end: 2px solid transparent;
   margin-bottom: -1px;
   background: transparent;
   color: var(--text-muted);
@@ -245,7 +245,7 @@ body {
 
 .nb-tab[aria-selected="true"] {
   color: var(--text-primary);
-  border-bottom-color: var(--accent);
+  border-block-end-color: var(--accent);
 }
 
 .nb-main {
@@ -308,20 +308,20 @@ body {
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--text-muted);
-  border-bottom: 1px solid var(--border-subtle);
+  border-block-end: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   white-space: nowrap;
 }
 
 .nb-table tbody td {
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-block-end: 1px solid var(--border-subtle);
   color: var(--text-primary);
   vertical-align: middle;
 }
 
 .nb-table tbody tr:last-child td {
-  border-bottom: none;
+  border-block-end: none;
 }
 
 .nb-table tbody tr:hover td {
