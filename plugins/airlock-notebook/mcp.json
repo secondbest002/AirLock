@@ -12,7 +12,7 @@
         "${PLUGIN_DIR}/server/notebook_mcp.py"
       ],
       "lazy": true,
-      "idle_timeout_secs": 600,
+      "idle_timeout_secs": 1800,
       "env": {
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",

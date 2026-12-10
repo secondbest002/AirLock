@@ -476,7 +476,7 @@ async fn process_mcp_post(
             let _ = tx.send(res);
         });
 
-        let wait_fast = tokio::time::sleep(Duration::from_secs(3));
+        let wait_fast = tokio::time::sleep(Duration::from_secs(8));
         tokio::pin!(wait_fast);
         tokio::select! {
             res = &mut rx => res.unwrap_or_default(),

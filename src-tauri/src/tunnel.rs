@@ -140,13 +140,123 @@ pub async fn start_tunnel(state: Arc<AppState>, provider: String) -> Result<(), 
         .await;
 
     match normalized_provider.as_str() {
-        "tailscale" => start_tailscale_funnel(state).await,
+        "tailscale" => start_tailscale_funnel(state, generation).await,
         "cloudflare_named" => start_cloudflare_named(state, generation).await,
-        _ => start_cloudflare_http2(state).await,
+        _ => start_cloudflare_http2(state, generation).await,
     }
 }
 
-async fn start_tailscale_funnel(state: Arc<AppState>) -> Result<(), String> {
+fn is_tunnel_health_status_ok(status: reqwest::StatusCode) -> bool {
+    status.is_success()
+}
+
+fn spawn_tunnel_health_watchdog(state: Arc<AppState>, generation: u64, allow_auto_restart: bool) {
+    tokio::spawn(async move {
+        // Give the tunnel process a brief warmup window to register with edge
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let mut consecutive_failures: u8 = 0;
+        let mut was_degraded = false;
+
+        loop {
+            if !state.tunnel_desired.load(Ordering::SeqCst)
+                || state.tunnel_generation.load(Ordering::SeqCst) != generation
+            {
+                return;
+            }
+
+            let url_opt = state.tunnel_url.read().await.clone();
+            let Some(base_url) = url_opt else {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                continue;
+            };
+
+            let health_url = format!("{}/health", base_url.trim_end_matches('/'));
+            let probe = tokio::time::timeout(
+                Duration::from_secs(8),
+                state.http_client.get(&health_url).send(),
+            )
+            .await;
+
+            let ok = matches!(probe, Ok(Ok(ref resp)) if is_tunnel_health_status_ok(resp.status()));
+            if ok {
+                consecutive_failures = 0;
+                if was_degraded {
+                    was_degraded = false;
+                    let provider = state.tunnel_provider.read().await.clone();
+                    let healthy_label = match provider.as_str() {
+                        "cloudflare_named" => "Connected (Cloudflare Named Tunnel)".to_string(),
+                        "tailscale" => "Connected (Tailscale Funnel — Permanen)".to_string(),
+                        _ => "Connected (Cloudflare HTTP/2)".to_string(),
+                    };
+                    *state.tunnel_status.write().await = healthy_label;
+                    state
+                        .append_tunnel_log("Health-check tunnel pulih (edge 200 OK).".to_string())
+                        .await;
+                    state.emit_dashboard().await;
+                }
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                continue;
+            }
+
+            consecutive_failures = consecutive_failures.saturating_add(1);
+            let reason = match probe {
+                Err(_) => "timeout (>8s)".to_string(),
+                Ok(Err(e)) => format!("network error: {e}"),
+                Ok(Ok(resp)) => format!("HTTP {}", resp.status().as_u16()),
+            };
+
+            if consecutive_failures < 3 {
+                state
+                    .append_tunnel_log(format!(
+                        "Health-check tunnel gagal ({consecutive_failures}/3): {reason}. Mencoba lagi dalam 10s..."
+                    ))
+                    .await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+
+            if !state.tunnel_desired.load(Ordering::SeqCst)
+                || state.tunnel_generation.load(Ordering::SeqCst) != generation
+            {
+                return;
+            }
+
+            if allow_auto_restart {
+                state
+                    .append_tunnel_log(format!(
+                        "Health-check tunnel gagal 3x ({reason}) — terindikasi half-open/zombie. Me-restart cloudflared..."
+                    ))
+                    .await;
+                let stale_child = {
+                    let mut guard = state.tunnel_child.lock().await;
+                    guard.take()
+                };
+                if let Some(mut child) = stale_child {
+                    if let Some(pid) = child.id() {
+                        kill_pid_tree(pid);
+                    }
+                    let _ = child.kill().await;
+                }
+                // Existing stderr EOF supervisor in start_cloudflare_named_attempt will reconnect
+                // with exponential backoff and spawn a fresh watchdog on the next attempt.
+                return;
+            } else {
+                was_degraded = true;
+                *state.tunnel_status.write().await =
+                    format!("Degraded (Edge tidak merespons: {reason})");
+                state
+                    .append_tunnel_log(format!(
+                        "Tunnel terdeteksi degraded ({reason}). Pertimbangkan restart tunnel jika koneksi tetap gagal."
+                    ))
+                    .await;
+                state.emit_dashboard().await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+    });
+}
+
+async fn start_tailscale_funnel(state: Arc<AppState>, generation: u64) -> Result<(), String> {
     let ts_bin = find_tailscale_binary().ok_or_else(|| {
         "Tailscale tidak ditemukan. Instal lewat `winget install Tailscale.Tailscale`, login akun, dan aktifkan Funnel di tailnet Anda."
             .to_string()
@@ -223,6 +333,7 @@ async fn start_tailscale_funnel(state: Arc<AppState>) -> Result<(), String> {
     *state.tunnel_status.write().await = "Connected (Tailscale Funnel — Permanen)".to_string();
     state.touch_activity().await;
     state.emit_dashboard().await;
+    spawn_tunnel_health_watchdog(state, generation, false);
     Ok(())
 }
 
@@ -284,6 +395,7 @@ fn start_cloudflare_named_attempt(
         *state.tunnel_status.write().await = status_label;
         state.touch_activity().await;
         state.emit_dashboard().await;
+        spawn_tunnel_health_watchdog(state.clone(), generation, true);
 
         if let Some(out) = stdout {
             let st = state.clone();
@@ -378,7 +490,7 @@ fn start_cloudflare_named_attempt(
     })
 }
 
-async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
+async fn start_cloudflare_http2(state: Arc<AppState>, generation: u64) -> Result<(), String> {
     let port = state.server_port.load(Ordering::SeqCst);
     let local_url = format!("http://127.0.0.1:{port}");
 
@@ -409,6 +521,7 @@ async fn start_cloudflare_http2(state: Arc<AppState>) -> Result<(), String> {
     }
     state.touch_activity().await;
     state.emit_dashboard().await;
+    spawn_tunnel_health_watchdog(state.clone(), generation, false);
 
     let url_re = trycloudflare_url_regex();
 
@@ -542,5 +655,22 @@ pub async fn sync_existing_tailscale_funnel(state: Arc<AppState>) {
             .append_tunnel_log(format!("Terdeteksi Tailscale Funnel aktif di {}", m.as_str()))
             .await;
         state.emit_dashboard().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tunnel_health_status_ok_predicate() {
+        assert!(is_tunnel_health_status_ok(reqwest::StatusCode::OK));
+        assert!(!is_tunnel_health_status_ok(reqwest::StatusCode::BAD_GATEWAY));
+        assert!(!is_tunnel_health_status_ok(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ));
+        assert!(!is_tunnel_health_status_ok(
+            reqwest::StatusCode::GATEWAY_TIMEOUT
+        ));
     }
 }

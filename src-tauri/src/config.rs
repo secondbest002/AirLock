@@ -184,15 +184,15 @@ fn default_webmcp_tool_surface() -> String {
 }
 
 fn default_webmcp_rpc_timeout_secs() -> u64 {
-    32
-}
-
-fn default_webmcp_auto_promote_secs() -> u64 {
     18
 }
 
+fn default_webmcp_auto_promote_secs() -> u64 {
+    14
+}
+
 fn default_webmcp_poll_wait_secs() -> u64 {
-    22
+    15
 }
 
 fn default_webmcp_max_output_chars() -> usize {
@@ -492,9 +492,9 @@ impl AppConfig {
     }
 
     pub fn effective_webmcp_rpc_timeout_secs(&self) -> u64 {
-        let min_for_poll = self.effective_webmcp_poll_wait_secs().saturating_add(6);
+        let min_for_poll = self.effective_webmcp_poll_wait_secs().saturating_add(3);
         self.webmcp_rpc_timeout_secs
-            .clamp(20, 60)
+            .clamp(12, 60)
             .max(min_for_poll)
             .min(60)
     }
@@ -679,9 +679,9 @@ mod tests {
         }"#;
         let mut cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(cfg.normalized_webmcp_default_profile(), "compact");
-        assert_eq!(cfg.effective_webmcp_rpc_timeout_secs(), 32);
-        assert_eq!(cfg.effective_webmcp_auto_promote_secs(), 18);
-        assert_eq!(cfg.effective_webmcp_poll_wait_secs(), 22);
+        assert_eq!(cfg.effective_webmcp_rpc_timeout_secs(), 18);
+        assert_eq!(cfg.effective_webmcp_auto_promote_secs(), 14);
+        assert_eq!(cfg.effective_webmcp_poll_wait_secs(), 15);
         assert_eq!(cfg.effective_webmcp_max_output_chars(), 6000);
         assert!(!cfg.webmcp_sse_keepalive);
         assert!(!cfg.webmcp_allow_write_delegation);
@@ -691,11 +691,11 @@ mod tests {
         assert!(!cfg.webmcp_auto_verify_on_edit);
         assert!(cfg.webmcp_auto_handoff_dir);
 
-        // Invariant: rpc_timeout is always >= poll_wait + 6
+        // Invariant: rpc_timeout is always >= poll_wait + 3
         cfg.webmcp_poll_wait_secs = 26;
         cfg.webmcp_rpc_timeout_secs = 20;
         assert_eq!(cfg.effective_webmcp_poll_wait_secs(), 26);
-        assert_eq!(cfg.effective_webmcp_rpc_timeout_secs(), 32);
+        assert_eq!(cfg.effective_webmcp_rpc_timeout_secs(), 29);
     }
 
     #[test]

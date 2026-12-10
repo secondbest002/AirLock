@@ -170,6 +170,8 @@ pub const MAX_OAUTH_CLIENTS: usize = 128;
 pub const MAX_REDIRECT_URIS_PER_CLIENT: usize = 10;
 pub const MAX_CLIENT_NAME_CHARS: usize = 128;
 pub const MAX_REDIRECT_URI_CHARS: usize = 512;
+pub const OAUTH_ACCESS_TOKEN_TTL_SECS: u64 = 7 * 86400;
+pub const OAUTH_REFRESH_TOKEN_TTL_SECS: u64 = 90 * 86400;
 
 pub async fn handle_oauth_register(
     State(state): State<Arc<AppState>>,
@@ -692,7 +694,7 @@ pub async fn handle_oauth_token(
         };
         let Some(rec) = rec_opt else {
             return (
-                StatusCode::UNAUTHORIZED,
+                StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "invalid_grant", "error_description": "Unknown refresh token" })),
             )
                 .into_response();
@@ -701,7 +703,7 @@ pub async fn handle_oauth_token(
             state.oauth_refresh_tokens.write().await.remove(&rt_hash);
             state.save_auth_state().await;
             return (
-                StatusCode::UNAUTHORIZED,
+                StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "invalid_grant", "error_description": "Expired refresh token" })),
             )
                 .into_response();
@@ -709,7 +711,7 @@ pub async fn handle_oauth_token(
         let cid = rec.client_id;
         if !client_id.is_empty() && client_id != cid {
             return (
-                StatusCode::UNAUTHORIZED,
+                StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "invalid_grant", "error_description": "client_id mismatch" })),
             )
                 .into_response();
@@ -719,7 +721,7 @@ pub async fn handle_oauth_token(
             if !cid.is_empty() {
                 let Some(client) = clients.get_mut(&cid) else {
                     return (
-                        StatusCode::UNAUTHORIZED,
+                        StatusCode::BAD_REQUEST,
                         Json(json!({ "error": "invalid_grant", "error_description": "Client has been revoked" })),
                     )
                         .into_response();
@@ -738,7 +740,7 @@ pub async fn handle_oauth_token(
             }
         }
         let access = format!("smcp_at_{}{}", AppState::generate_token(), AppState::generate_token());
-        let exp_epoch = now + 86400;
+        let exp_epoch = now + OAUTH_ACCESS_TOKEN_TTL_SECS;
         state.oauth_access_tokens.write().await.insert(
             hash_oauth_token(&access),
             OAuthTokenRecord {
@@ -765,7 +767,7 @@ pub async fn handle_oauth_token(
         let mut refresh_body = json!({
             "access_token": access,
             "token_type": "Bearer",
-            "expires_in": 86400,
+            "expires_in": OAUTH_ACCESS_TOKEN_TTL_SECS,
             "refresh_token": rt,
             "scope": "mcp"
         });
@@ -875,8 +877,8 @@ pub async fn handle_oauth_token(
 
     let access = format!("smcp_at_{}{}", AppState::generate_token(), AppState::generate_token());
     let refresh = format!("smcp_rt_{}{}", AppState::generate_token(), AppState::generate_token());
-    let exp_epoch = now + 86400;
-    let refresh_exp_epoch = now + 30 * 86400;
+    let exp_epoch = now + OAUTH_ACCESS_TOKEN_TTL_SECS;
+    let refresh_exp_epoch = now + OAUTH_REFRESH_TOKEN_TTL_SECS;
 
     state.oauth_access_tokens.write().await.insert(
         hash_oauth_token(&access),
@@ -913,7 +915,7 @@ pub async fn handle_oauth_token(
     let mut token_body = json!({
         "access_token": access,
         "token_type": "Bearer",
-        "expires_in": 86400,
+        "expires_in": OAUTH_ACCESS_TOKEN_TTL_SECS,
         "refresh_token": refresh,
         "scope": "mcp"
     });
@@ -1171,6 +1173,24 @@ mod tests {
         )
         .await;
         assert_eq!(resp_full.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_oauth_refresh_invalid_grant_returns_400_rfc6749() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_refresh_400_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+
+        let resp = handle_oauth_token(
+            State(state),
+            HeaderMap::new(),
+            "grant_type=refresh_token&refresh_token=smcp_rt_unknown".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
