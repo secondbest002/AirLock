@@ -249,42 +249,34 @@ function buildAuditItem(
   const top = document.createElement("div");
   top.className = "audit-item-top";
 
+  const baseFile = entry.target_path
+    ? entry.target_path.split(/[\\/]/).pop() || entry.target_path
+    : "";
   const nameSpan = document.createElement("span");
   nameSpan.className = "audit-tool-name";
-  nameSpan.textContent = `${entry.tool_name} [${entry.source}]`;
+  nameSpan.textContent = baseFile || entry.tool_name;
+  nameSpan.title = entry.target_path || `${entry.tool_name} [${entry.source}]`;
 
   const timeSpan = document.createElement("span");
+  timeSpan.className = "audit-item-time";
   timeSpan.textContent = entry.reverted ? "REVERTED" : entry.timestamp;
 
   top.append(nameSpan, timeSpan);
 
   const summary = document.createElement("div");
   summary.className = "audit-summary";
-  summary.textContent = entry.target_path ? `${entry.target_path} — ${entry.summary}` : entry.summary;
+  summary.textContent = baseFile ? `${entry.tool_name} · ${entry.summary}` : entry.summary;
 
   btn.append(top, summary);
-  if (entry.workspace_alias || entry.group_id || entry.tokens_saved > 0) {
-    const pillsRow = document.createElement("div");
-    pillsRow.className = "audit-pills-row";
-    if (entry.workspace_alias) {
-      const wsPill = document.createElement("span");
-      wsPill.className = "audit-ws-pill";
-      wsPill.textContent = `@${entry.workspace_alias}`;
-      pillsRow.appendChild(wsPill);
-    }
-    if (entry.group_id) {
-      const pill = document.createElement("span");
-      pill.className = "group-pill";
-      pill.textContent = entry.group_id;
-      pillsRow.appendChild(pill);
-    }
-    if (entry.tokens_saved > 0) {
-      const tokPill = document.createElement("span");
-      tokPill.className = "audit-tok-pill";
-      tokPill.textContent = `-${entry.tokens_saved} tok`;
-      pillsRow.appendChild(tokPill);
-    }
-    btn.appendChild(pillsRow);
+  const metaParts: string[] = [];
+  if (entry.workspace_alias) metaParts.push(`@${entry.workspace_alias}`);
+  if (entry.group_id) metaParts.push(entry.group_id);
+  if (entry.tokens_saved > 0) metaParts.push(`-${entry.tokens_saved.toLocaleString()} tok`);
+  if (metaParts.length > 0) {
+    const metaRow = document.createElement("div");
+    metaRow.className = "audit-meta-inline";
+    metaRow.textContent = metaParts.join(" · ");
+    btn.appendChild(metaRow);
   }
   return btn;
 }

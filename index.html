@@ -1391,20 +1391,20 @@
                 <div id="monitor-signal-strip" class="monitor-signal-strip">
                   <div class="monitor-strip-metrics">
                     <div class="monitor-kv">
-                      <span class="kv-label"><span id="monitor-pulse-dot" class="live-dot offline" aria-hidden="true" style="display:inline-block;margin-right:5px"></span>Server</span>
-                      <code id="mon-pipe-server" class="monitor-kv-val">OFFLINE</code>
+                      <span class="kv-label">REQUESTS</span>
+                      <code id="mon-kpi-requests" class="monitor-kv-val">0</code>
                     </div>
                     <div class="monitor-kv">
-                      <span class="kv-label">Tunnel</span>
-                      <code id="mon-pipe-tunnel" class="monitor-kv-val">Local Only</code>
+                      <span class="kv-label">AVG LATENCY</span>
+                      <code id="mon-kpi-latency" class="monitor-kv-val">0 ms</code>
                     </div>
                     <div class="monitor-kv">
-                      <span class="kv-label">Seal</span>
-                      <code id="mon-pipe-seal" class="monitor-kv-val">AUTONOMOUS</code>
+                      <span class="kv-label">ERROR RATE</span>
+                      <code id="mon-kpi-err-rate" class="monitor-kv-val">0.0%</code>
                     </div>
                     <div class="monitor-kv">
-                      <span class="kv-label">Workspace</span>
-                      <code id="mon-pipe-ws" class="monitor-kv-val">@workspace</code>
+                      <span class="kv-label">ACTIVE JOBS</span>
+                      <code id="mon-kpi-active-jobs" class="monitor-kv-val">0</code>
                     </div>
                   </div>
                 </div>
@@ -1482,12 +1482,12 @@
           <section id="panel-audit" role="tabpanel" aria-labelledby="tab-btn-audit" class="view-panel">
             <div class="audit-layout">
               <div class="audit-list-pane">
-                <div class="pane-header">
-                  <div>
+                <div class="pane-header audit-pane-header">
+                  <div class="audit-pane-title-group">
                     <h1 id="heading-audit" class="card-heading" tabindex="-1">Audit Trail</h1>
                     <p class="card-desc">SHA-256 snapshot rollback</p>
                   </div>
-                  <div class="btn-row">
+                  <div class="btn-row audit-pane-actions">
                     <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs" popovertarget="rp-popover" title="Manage named restore points">+ Point</button>
                     <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs">Refresh</button>
                   </div>

@@ -56,7 +56,7 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
     }
     if (job.workspace_alias) {
       const wsPill = document.createElement("span");
-      wsPill.className = "audit-ws-pill";
+      wsPill.className = "job-ws-pill";
       wsPill.textContent = `@${job.workspace_alias}`;
       cmdHeader.appendChild(wsPill);
     }
@@ -82,10 +82,14 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
   const badge = card.querySelector<HTMLElement>('[data-role="job-status-badge"]');
   const idleHint = card.querySelector<HTMLElement>('[data-role="job-idle-hint"]');
   if (badge) {
-    badge.className = `status-dot ${
-      isRunning ? "status-warn" : job.status === "completed" ? "status-online" : "status-offline"
-    }`;
-    badge.textContent = job.exit_code !== null ? `${job.status} (${job.exit_code})` : job.status;
+    const statusCls = isRunning
+      ? "is-running"
+      : job.status === "completed"
+        ? "is-ok"
+        : "is-err";
+    const statusWord = job.status.charAt(0).toUpperCase() + job.status.slice(1);
+    badge.className = `job-status-pill ${statusCls}`;
+    badge.textContent = job.exit_code !== null ? `${statusWord} (${job.exit_code})` : statusWord;
   }
   if (idleHint) {
     if (isRunning) {
@@ -289,6 +293,10 @@ export function renderBackgroundJobs(
     latestJobsById.set(job.job_id, job);
   }
   renderStatusbarJobs(jobs);
+  const monActiveJobs = document.getElementById("mon-kpi-active-jobs");
+  if (monActiveJobs) {
+    monActiveJobs.textContent = String(jobs.filter((j) => j.status === "running").length);
+  }
 
   const host = $("jobs-body");
   if (jobs.length === 0) {

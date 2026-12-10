@@ -99,17 +99,10 @@ function renderSignalPipeline(snap: DashboardSnapshot): void {
   if (wsVal) wsVal.textContent = `@${defAlias}`;
   if (wsSub) wsSub.textContent = `${enabledWs.length || 1} mounted · ${lspCount} LSP`;
 
-  const monSrv = document.getElementById("mon-pipe-server");
-  const monTun = document.getElementById("mon-pipe-tunnel");
-  const monSeal = document.getElementById("mon-pipe-seal");
-  const monWs = document.getElementById("mon-pipe-ws");
-  const monDot = document.getElementById("monitor-pulse-dot");
-  if (monSrv) monSrv.textContent = snap.server_running ? `:${snap.server_port} ONLINE` : "OFFLINE";
-  if (monTun) monTun.textContent = tunnelLabel;
-  if (monSeal) monSeal.textContent = snap.guardrail_mode.toUpperCase();
-  if (monWs) monWs.textContent = `@${defAlias} (${enabledWs.length || 1})`;
-  if (monDot) {
-    monDot.className = `live-dot ${snap.server_running ? "online" : "offline"}`;
+  const monActiveJobs = document.getElementById("mon-kpi-active-jobs");
+  if (monActiveJobs) {
+    const runningCount = (snap.background_jobs ?? []).filter((j) => j.status === "running").length;
+    monActiveJobs.textContent = String(runningCount);
   }
 }
 
@@ -147,6 +140,16 @@ function renderTrafficSparkline(traffic: HttpTrafficEntry[]): void {
   if (avgEl) avgEl.textContent = `Avg ${avgMs}ms`;
   if (errEl) errEl.textContent = `${errCount} err`;
 
+  const kpiReq = document.getElementById("mon-kpi-requests");
+  const kpiLat = document.getElementById("mon-kpi-latency");
+  const kpiErr = document.getElementById("mon-kpi-err-rate");
+  if (kpiReq) kpiReq.textContent = String(traffic.length);
+  if (kpiLat) kpiLat.textContent = `${avgMs} ms`;
+  if (kpiErr) {
+    const pct = recent.length > 0 ? ((errCount / recent.length) * 100).toFixed(1) : "0.0";
+    kpiErr.textContent = `${pct}%`;
+  }
+
   const svgNs = "http://www.w3.org/2000/svg";
   const width = 240;
   const height = 36;
@@ -172,12 +175,13 @@ function renderTrafficSparkline(traffic: HttpTrafficEntry[]): void {
     rect.setAttribute("rx", "1.5");
     if (val === 0) {
       rect.setAttribute("fill", "var(--border-default)");
-      rect.setAttribute("opacity", "0.55");
-    } else if (idx >= bucketCount - 4) {
-      rect.setAttribute("fill", errCount > 0 && idx === bucketCount - 1 ? "var(--status-danger)" : "var(--accent)");
+      rect.setAttribute("opacity", "0.4");
+    } else if (errCount > 0 && idx === bucketCount - 1) {
+      rect.setAttribute("fill", "var(--status-danger)");
+      rect.setAttribute("opacity", "0.9");
     } else {
       rect.setAttribute("fill", "var(--status-ok)");
-      rect.setAttribute("opacity", "0.85");
+      rect.setAttribute("opacity", idx >= bucketCount - 4 ? "0.95" : "0.78");
     }
     nodes.push(rect);
   });

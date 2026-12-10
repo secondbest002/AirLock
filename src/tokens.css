@@ -43,14 +43,16 @@
   --raw-text-muted-light: #5B6472;
   --raw-text-muted-dark: #787C84;
 
-  --raw-accent-light: #1F5FD6;
-  --raw-accent-dark: #2964DC;
-  --raw-accent-hover-light: #184EB5;
-  --raw-accent-hover-dark: #3872E8;
-  --raw-accent-fg-light: #1B54C0;
-  --raw-accent-fg-dark: #689BF8;
-  --raw-accent-2-light: #2563EB;
-  --raw-accent-2-dark: #528BFF;
+  --raw-accent-light: #18181B;
+  --raw-accent-dark: #F4F4F5;
+  --raw-accent-hover-light: #27272A;
+  --raw-accent-hover-dark: #E4E4E7;
+  --raw-accent-fg-light: #18181B;
+  --raw-accent-fg-dark: #F4F4F5;
+  --raw-accent-2-light: #3F3F46;
+  --raw-accent-2-dark: #D4D4D8;
+  --raw-on-accent-light: #FFFFFF;
+  --raw-on-accent-dark: #0B0B0D;
 
   --raw-status-ok-light: #057A55;
   --raw-status-ok-dark: #34D399;
@@ -147,6 +149,7 @@
     --accent-hover: var(--raw-accent-hover-dark);
     --accent-fg: var(--raw-accent-fg-dark);
     --accent-2: var(--raw-accent-2-dark);
+    --on-accent: var(--raw-on-accent-dark);
 
     --status-ok: var(--raw-status-ok-dark);
     --status-warn: var(--raw-status-warn-dark);
@@ -190,6 +193,7 @@
     --accent-hover: light-dark(var(--raw-accent-hover-light), var(--raw-accent-hover-dark));
     --accent-fg: light-dark(var(--raw-accent-fg-light), var(--raw-accent-fg-dark));
     --accent-2: light-dark(var(--raw-accent-2-light), var(--raw-accent-2-dark));
+    --on-accent: light-dark(var(--raw-on-accent-light), var(--raw-on-accent-dark));
 
     --status-ok: light-dark(var(--raw-status-ok-light), var(--raw-status-ok-dark));
     --status-warn: light-dark(var(--raw-status-warn-light), var(--raw-status-warn-dark));
@@ -231,8 +235,8 @@
   --seal-bg: var(--status-ok-bg);
   --seal-border: var(--status-ok-border);
 
-  /* --- Typography --- */
-  --font-display: "Space Grotesk Variable", "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  /* --- Typography (Geist UI + JetBrains Mono for code/numbers) --- */
+  --font-display: "Geist Variable", "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-ui: "Geist Variable", "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 

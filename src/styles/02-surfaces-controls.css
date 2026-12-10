@@ -208,6 +208,11 @@
     box-shadow var(--dur-fast) ease;
 }
 
+.mono-select,
+input[type="search"].mono-input {
+  font-family: var(--font-ui);
+}
+
 .mono-input:hover,
 .mono-select:hover,
 .mono-textarea:hover {
