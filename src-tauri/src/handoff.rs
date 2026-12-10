@@ -865,11 +865,11 @@ fn render_handoff_md(
     }
     if let Some(del) = delegated {
         cmd_sec.push_str(&format!(
-            "\n- **Delegated Run `{}`** ({:?}, {}s): {}\n",
+            "\n- **Delegated Run `{}`** ({}, {}s): {}\n",
             del.run_id,
             del.status,
             del.elapsed_secs,
-            clip_chars(&redact_secrets(secrets, &del.summary_text), 220)
+            clip_chars(&redact_secrets(secrets, &del.summary), 220)
         ));
     }
     sections.push(cmd_sec.trim_end().to_string());
@@ -1091,14 +1091,12 @@ fn render_progress_md(
             del.touched_files.join(", ")
         };
         out.push(format!(
-            "## Latest Delegated Local Agent Run\n\n- Run ID: `{}`\n- Mode: `{}` · Status: `{:?}` · Steps: `{}` · Elapsed: `{}s`\n- Touched Files: {}\n\n### Summary\n{}",
+            "## Latest Delegated Local Agent Run\n\n- Run ID: `{}`\n- Status: `{}` · Elapsed: `{}s`\n- Touched Files: {}\n\n### Summary\n{}",
             del.run_id,
-            del.mode,
             del.status,
-            del.step_count,
             del.elapsed_secs,
             touched,
-            redact_secrets(secrets, &del.summary_text)
+            redact_secrets(secrets, &del.summary)
         ));
     }
 
@@ -1785,7 +1783,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_auto_handoff_strict_webmcp_only_ignores_other_sources() {
-        let (base, ws_dir, state, ws) = setup_isolated_state("strict_webmcp_only", false).await;
+        let (base, ws_dir, state, _ws) = setup_isolated_state("strict_webmcp_only", false).await;
 
         for src in ["LocalAgent", "ACP", "MCP-Stdio", "Simulator", "Test"] {
             let w = execute_tool(

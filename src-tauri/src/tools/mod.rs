@@ -23,7 +23,7 @@ pub use schemas::{is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile}
 pub(crate) use fs_tools::overview_text_for_resource;
 pub(crate) use guardrail::{
     check_sensitive_guard_for_workspace, check_sensitive_guard_parts, current_turn_group_id,
-    enforce_run_mode_gate, normalize_guardrail_mode, protected_internal_files, sha256_hex,
+    normalize_guardrail_mode, protected_internal_files, sha256_hex,
 };
 pub(crate) use schemas::is_known_builtin_tool;
 #[allow(unused_imports)]
@@ -169,7 +169,6 @@ pub async fn execute_tool_with_context(
         tool_name,
         args,
         pinned_ws,
-        None,
         None,
         crate::config::WebMcpExecutionMode::Chat,
         None,
@@ -792,10 +791,7 @@ async fn execute_tool_core(
 
     if source == "WebMCP" && session_id.is_some() {
         if let Some(ref args_ref) = args_snapshot {
-            let req_ws = args_ref
-                .get("workspace")
-                .and_then(|v| v.as_str())
-                .or_else(|| run_ctx.map(|c| c.workspace_alias.as_str()));
+            let req_ws = args_ref.get("workspace").and_then(|v| v.as_str());
             let is_multi_ws = state
                 .config
                 .read()
