@@ -8,7 +8,12 @@
     nonce: "",
     namespace: "notebook",
     workspace: "",
-    workspaces: [],
+    workspaceId: "",
+    packWorkspaces: {
+      pack_id: "notebook",
+      active_id: null,
+      workspaces: [],
+    },
     activeTabId: "tab-corpus",
     requestSeq: 0,
     syncPollTimer: null,
@@ -83,11 +88,7 @@
 
   async function invokeTool(tool, args) {
     const toolName = state.namespace + "__" + tool;
-    const wsArg = state.workspace
-      ? state.workspace.startsWith("@")
-        ? state.workspace
-        : "@" + state.workspace
-      : undefined;
+    const wsArg = state.workspace || undefined;
     const result = await callHost("airlock:invoke_pack_tool", {
       toolName,
       args: Object.assign({ workspace: wsArg }, args || {}),
@@ -191,39 +192,118 @@
     });
   }
 
-  function populateWorkspaces(meta) {
+  function applyPackWorkspaces(pwState) {
     const select = byId("ws-select");
+    const pathHint = byId("ws-path-hint");
+    const removeBtn = byId("btn-remove-ws");
+    const syncBtn = byId("btn-sync-corpus");
     if (!select) return;
-    const list = Array.isArray(meta.workspaces) ? meta.workspaces : [];
-    state.workspaces = list;
+
+    const normalized =
+      pwState && Array.isArray(pwState.workspaces)
+        ? pwState
+        : { pack_id: "notebook", active_id: null, workspaces: [] };
+    state.packWorkspaces = normalized;
+
+    const list = normalized.workspaces;
     const nodes = [];
 
     if (list.length === 0) {
       const opt = document.createElement("option");
-      opt.value = meta.defaultWorkspace || "";
-      opt.textContent = meta.defaultWorkspace ? "Default workspace" : "No workspace bound";
+      opt.value = "";
+      opt.textContent = "No notebook folder added";
       nodes.push(opt);
-      state.workspace = opt.value;
+      state.workspaceId = "";
+      state.workspace = "";
+      if (pathHint) {
+        pathHint.textContent = "Click + Add Folder to bind a research directory";
+        pathHint.title = "";
+      }
+      if (removeBtn) removeBtn.setAttribute("hidden", "");
+      if (syncBtn) syncBtn.disabled = true;
     } else {
-      let chosen = "";
+      const activeEntry =
+        list.find((w) => w.id === normalized.active_id) || list[0];
       list.forEach((ws) => {
         const opt = document.createElement("option");
-        opt.value = ws.alias || ws.id || "";
-        opt.textContent = (ws.alias || ws.id || "Workspace") + (ws.isDefault ? " (default)" : "");
-        if (
-          ws.isDefault ||
-          (meta.defaultWorkspace &&
-            (ws.alias === meta.defaultWorkspace || ws.id === meta.defaultWorkspace))
-        ) {
-          chosen = opt.value;
-        }
+        opt.value = ws.id;
+        opt.textContent = ws.name + (ws.exists === false ? " (missing)" : "");
         nodes.push(opt);
       });
-      state.workspace = chosen || list[0].alias || list[0].id || "";
+      state.workspaceId = activeEntry.id;
+      state.workspace = activeEntry.path;
+      if (pathHint) {
+        pathHint.textContent = activeEntry.path;
+        pathHint.title = activeEntry.path;
+      }
+      if (removeBtn) removeBtn.removeAttribute("hidden");
+      if (syncBtn) syncBtn.disabled = activeEntry.exists === false;
     }
 
     select.replaceChildren(...nodes);
-    select.value = state.workspace;
+    select.value = state.workspaceId;
+  }
+
+  async function handleAddWorkspaceFolder() {
+    const btn = byId("btn-add-ws");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callHost("airlock:pick_pack_workspace_folder", {}, 120000);
+      if (res && !res.cancelled && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        setStatus("Notebook workspace added.");
+        await loadAllData();
+      }
+    } catch (err) {
+      setStatus("Failed to add folder: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleSelectWorkspace(workspaceId) {
+    if (!workspaceId) return;
+    try {
+      const res = await callHost("airlock:set_active_pack_workspace", { workspaceId });
+      if (res && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        await loadAllData();
+      }
+    } catch (err) {
+      setStatus("Failed to switch workspace: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  async function handleRemoveWorkspace() {
+    if (!state.workspaceId) return;
+    const btn = byId("btn-remove-ws");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callHost("airlock:remove_pack_workspace", {
+        workspaceId: state.workspaceId,
+      });
+      if (res && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        if (state.workspace) {
+          await loadAllData();
+        } else {
+          const tbody = byId("corpus-body");
+          if (tbody) {
+            tbody.replaceChildren(
+              makeEmptyRow(
+                6,
+                "No Notebook Workspace configured. Click + Add Folder to select a research or PDF directory."
+              )
+            );
+          }
+          setStatus("Workspace removed. Add a folder to begin.");
+        }
+      }
+    } catch (err) {
+      setStatus("Failed to remove workspace: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function renderCorpus(data) {
@@ -473,7 +553,16 @@
   async function loadAllData() {
     if (!state.nonce) return;
     if (!state.workspace) {
-      setStatus("Select a workspace mapped to this pack to load corpus and evidence.");
+      const tbody = byId("corpus-body");
+      if (tbody) {
+        tbody.replaceChildren(
+          makeEmptyRow(
+            6,
+            "No Notebook Workspace configured. Click + Add Folder to select a research or PDF directory."
+          )
+        );
+      }
+      setStatus("Add a Notebook Workspace folder to index PDFs and evidence.");
       return;
     }
 
@@ -605,11 +694,7 @@
       if (Array.isArray(meta.namespaces) && meta.namespaces.length > 0) {
         state.namespace = meta.namespaces[0];
       }
-      const titleEl = byId("pack-title");
-      const versionEl = byId("pack-version");
-      if (titleEl && meta.title) titleEl.textContent = meta.title;
-      if (versionEl && meta.version) versionEl.textContent = "v" + meta.version;
-      populateWorkspaces(meta);
+      applyPackWorkspaces(meta.packWorkspaces);
       if (!isSameHandshake) {
         loadAllData();
       }
@@ -617,6 +702,12 @@
     }
 
     if (!state.nonce || data.nonce !== state.nonce) {
+      return;
+    }
+
+    if (data.type === "airlock:pack_workspaces") {
+      applyPackWorkspaces(data.packWorkspaces);
+      loadAllData();
       return;
     }
 
@@ -645,16 +736,20 @@
     const wsSelect = byId("ws-select");
     if (wsSelect) {
       wsSelect.addEventListener("change", () => {
-        state.workspace = wsSelect.value || "";
-        loadAllData();
+        if (wsSelect.value) {
+          handleSelectWorkspace(wsSelect.value);
+        }
       });
     }
 
+    const addWsBtn = byId("btn-add-ws");
+    if (addWsBtn) addWsBtn.addEventListener("click", handleAddWorkspaceFolder);
+
+    const removeWsBtn = byId("btn-remove-ws");
+    if (removeWsBtn) removeWsBtn.addEventListener("click", handleRemoveWorkspace);
+
     const syncBtn = byId("btn-sync-corpus");
     if (syncBtn) syncBtn.addEventListener("click", handleSyncCorpus);
-
-    const copyBtn = byId("btn-copy-webmcp");
-    if (copyBtn) copyBtn.addEventListener("click", handleCopyWebmcpUrl);
 
     const refreshBtn = byId("btn-refresh");
     if (refreshBtn) refreshBtn.addEventListener("click", loadAllData);

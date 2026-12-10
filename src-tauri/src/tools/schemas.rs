@@ -674,30 +674,6 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "spawn_subagent",
-            "description": "Spawns a focused read-only subagent to investigate a question, audit files, or inspect another workspace in parallel without polluting the main context window. Returns a concise structured report.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "goal": { "type": "string", "description": "Specific research, audit, or verification goal" },
-                    "workspace": { "type": "string", "description": "Optional target workspace alias" },
-                    "focus_paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional relative paths to inspect first"
-                    },
-                    "max_steps": { "type": "integer", "description": "Max tool steps for subagent (default 6, max 10)" }
-                },
-                "required": ["goal"]
-            },
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            }
-        },
-        {
             "name": "run_command",
             "description": "Unified shell execution & job manager: action='run' (auto-promotes after 18s on WebMCP), 'start' (immediate background job), 'poll' (long-polls up to 22s automatically; NEVER use sleep), or 'stop'. Supports single 'command' or sequential 1-5 step 'commands' pipeline.",
             "inputSchema": {
@@ -814,54 +790,6 @@ pub fn mcp_tools_list() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": false
-            }
-        },
-        {
-            "name": "delegate_local_agent",
-            "description": "Delegates multi-step research (mode='read_only'), multimodal image/screenshot inspection (via image_paths), or opt-in code edits (mode='execute') to Airlock's configured Local Agent with a bounded step budget. action='list_models' discovers models available to the configured API key (cached 10m); action='start' auto-selects the best available (and vision-capable when image_paths is provided) model for the task (or honors model/model_tier) and waits up to 18s on WebMCP before handing off to run_id; action='poll' long-polls up to 22s (never run sleep); action='cancel' aborts.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
-                    "action": {
-                        "type": "string",
-                        "enum": ["start", "poll", "cancel", "list_models"],
-                        "description": "Delegation action (default 'start')"
-                    },
-                    "goal": { "type": "string", "description": "Specific research or implementation goal (required for action='start')" },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["read_only", "execute"],
-                        "description": "Sandbox mode: 'read_only' (default) or 'execute' (requires UI opt-in + non-read_only workspace)"
-                    },
-                    "model": { "type": "string", "description": "Optional explicit model ID override for this delegated run (does not modify global UI config)" },
-                    "model_tier": {
-                        "type": "string",
-                        "enum": ["auto", "fast", "balanced", "reasoning"],
-                        "description": "Optional capability tier hint when auto-selecting from the API key's available models (default 'auto')"
-                    },
-                    "refresh": { "type": "boolean", "description": "Optional cache bypass when action='list_models'" },
-                    "focus_paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional relative file paths to inspect first"
-                    },
-                    "image_paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "maxItems": 6,
-                        "description": "Optional relative workspace image paths (max 6, PNG/JPEG/WebP, <=4MB each, <=16MB total) for vision inspection by the Local Agent"
-                    },
-                    "max_steps": { "type": "integer", "description": "Bounded step limit (1-20, default 12)" },
-                    "wait_secs": { "type": "integer", "description": "Sync wait window for start/poll (seconds)" },
-                    "run_id": { "type": "string", "description": "Delegated run ID (required for action='poll' or 'cancel')" }
-                }
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": true
             }
         },
         {
@@ -1001,8 +929,6 @@ pub(crate) fn is_known_builtin_tool(tool_name: &str) -> bool {
             | "read_skill_resource"
             | "upsert_artifact"
             | "request_plan_approval"
-            | "spawn_subagent"
-            | "delegate_local_agent"
     )
 }
 
@@ -1033,15 +959,7 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
         | "poll_command_job"
         | "list_skills"
         | "load_skill"
-        | "read_skill_resource"
-        | "spawn_subagent" => true,
-        "delegate_local_agent" => {
-            let action = normalized_arg_str(args, "action", "start");
-            let mode = normalized_arg_str(args, "mode", "read_only");
-            action == "poll"
-                || action == "list_models"
-                || (action == "start" && mode == "read_only")
-        }
+        | "read_skill_resource" => true,
         "run_command" => normalized_arg_str(args, "action", "run") == "poll",
         "session_checkpoint" => normalized_arg_str(args, "op", "load") == "load",
         "memory_ops" => {

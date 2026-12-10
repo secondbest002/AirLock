@@ -1,4 +1,3 @@
-use crate::chat_store::ChatStore;
 use crate::config::AppConfig;
 use crate::jobs::{JobManager, JobSummary};
 use crate::mcp_hub::McpHubManager;
@@ -348,7 +347,6 @@ pub struct DashboardSnapshot {
     pub external_skill_dirs: Vec<String>,
     pub require_workspace_skill_trust: bool,
     pub plugins: Vec<crate::plugins::PluginSummary>,
-    pub active_runs: Vec<crate::agent_manager::AgentRunSummary>,
     pub hooks_status: crate::hooks::HooksStatusSummary,
     pub active_lsp_servers: Vec<crate::lsp_bridge::LspServerSummary>,
     pub webmcp_default_profile: String,
@@ -374,13 +372,6 @@ pub struct DashboardSnapshot {
     pub usage_summary: crate::usage_ledger::UsageLedgerSummary,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModelCatalogCacheEntry {
-    pub cache_key: String,
-    pub fetched_at: Instant,
-    pub models: Vec<crate::local_agent::GeminiModelInfo>,
-}
-
 pub struct AppState {
     pub workspace_root: RwLock<PathBuf>,
     pub default_workspace_id: RwLock<String>,
@@ -391,13 +382,11 @@ pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub snapshot_store: SnapshotStore,
     pub secrets_store: SecretsStore,
-    pub chat_store: ChatStore,
     pub artifact_store: crate::artifacts::ArtifactStore,
-    pub agent_manager: crate::agent_manager::AgentRunManager,
+    pub workspace_write_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     pub usage_ledger: crate::usage_ledger::UsageLedger,
     pub resource_subscriptions: crate::resource_watcher::ResourceSubscriptionManager,
     pub provider_secrets: RwLock<ProviderSecrets>,
-    pub model_catalog_cache: RwLock<Option<ModelCatalogCacheEntry>>,
     pub skills_cache: RwLock<Vec<crate::skills::SkillEntry>>,
     pub plugin_staging: RwLock<HashMap<String, crate::plugins::PluginStagingEntry>>,
     pub plugin_disk_usage_cache: RwLock<HashMap<String, crate::plugins::PluginDiskUsage>>,
@@ -407,8 +396,6 @@ pub struct AppState {
     pub lsp_manager: crate::lsp_bridge::LspManager,
     pub webmcp_harness: crate::webmcp_harness::WebMcpHarnessManager,
     pub handoff_manager: crate::handoff::WorkspaceHandoffManager,
-    pub acp_bridge: crate::acp_server::AcpBridgeHandle,
-    pub agy_acp: crate::agy_bridge::AgyAcpClientManager,
     pub automations: crate::automations::AutomationManager,
     pub http_client: reqwest::Client,
     pub server_port: AtomicU16,
@@ -484,18 +471,15 @@ impl AppState {
                     .and_then(|p| p.parent().map(|dir| dir.to_path_buf()))
             });
 
-        let (snapshot_store, secrets_store, chat_store, artifact_store) = match data_dir_opt.clone()
-        {
+        let (snapshot_store, secrets_store, artifact_store) = match data_dir_opt.clone() {
             Some(dir) => (
                 SnapshotStore::new_persistent(dir.clone()),
                 SecretsStore::new_persistent(dir.clone()),
-                ChatStore::new_persistent(dir.clone()),
                 crate::artifacts::ArtifactStore::new_persistent(dir),
             ),
             None => (
                 SnapshotStore::new_none(),
                 SecretsStore::new_none(),
-                ChatStore::new_none(),
                 crate::artifacts::ArtifactStore::new_none(),
             ),
         };
@@ -783,13 +767,11 @@ impl AppState {
             config: RwLock::new(config),
             snapshot_store,
             secrets_store,
-            chat_store,
             artifact_store,
-            agent_manager: crate::agent_manager::AgentRunManager::default(),
+            workspace_write_locks: RwLock::new(HashMap::new()),
             usage_ledger,
             resource_subscriptions: crate::resource_watcher::ResourceSubscriptionManager::new(),
             provider_secrets: RwLock::new(provider_secrets),
-            model_catalog_cache: RwLock::new(None),
             skills_cache: RwLock::new(Vec::new()),
             plugin_staging: RwLock::new(HashMap::new()),
             plugin_disk_usage_cache: RwLock::new(HashMap::new()),
@@ -799,8 +781,6 @@ impl AppState {
             lsp_manager: crate::lsp_bridge::LspManager::default(),
             webmcp_harness: crate::webmcp_harness::WebMcpHarnessManager::default(),
             handoff_manager: crate::handoff::WorkspaceHandoffManager::default(),
-            acp_bridge: crate::acp_server::AcpBridgeHandle::default(),
-            agy_acp: crate::agy_bridge::AgyAcpClientManager::default(),
             automations,
             http_client,
             server_port: AtomicU16::new(server_port),
@@ -842,8 +822,19 @@ impl AppState {
         }
     }
 
-    pub async fn invalidate_model_catalog_cache(&self) {
-        *self.model_catalog_cache.write().await = None;
+    pub async fn workspace_write_lock(&self, workspace_id: &str) -> Arc<Mutex<()>> {
+        let key = workspace_id.trim().to_string();
+        {
+            let guard = self.workspace_write_locks.read().await;
+            if let Some(lock) = guard.get(&key) {
+                return lock.clone();
+            }
+        }
+        let mut guard = self.workspace_write_locks.write().await;
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     fn write_persisted_auth_file(path: &Path, payload: &PersistedAuth) {
@@ -1586,11 +1577,7 @@ impl AppState {
                 cfg.require_workspace_skill_trust,
             )
         };
-        let active_runs = self.agent_manager.list_runs().await;
         let active_lsp_servers = self.lsp_manager.list_summaries().await;
-        let has_active_runs = active_runs
-            .iter()
-            .any(|r| r.status == crate::agent_manager::AgentRunStatus::Running);
         let hooks_status = match crate::workspace::resolve_workspace(self, None, None).await {
             Ok(ws) => crate::hooks::get_hooks_status(self, &ws).await,
             Err(_) => crate::hooks::HooksStatusSummary {
@@ -1634,7 +1621,7 @@ impl AppState {
             has_cloudflare_token,
             cloudflare_public_url,
             tunnel_logs,
-            agent_running: self.agent_running.load(Ordering::SeqCst) || has_active_runs,
+            agent_running: false,
             agent_provider,
             openai_base_url,
             openai_model,
@@ -1664,7 +1651,6 @@ impl AppState {
             external_skill_dirs,
             require_workspace_skill_trust,
             plugins,
-            active_runs,
             hooks_status,
             active_lsp_servers,
             webmcp_default_profile,

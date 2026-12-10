@@ -1,11 +1,8 @@
-pub mod acp_server;
-pub mod agent_manager;
 pub mod agy_bridge;
 pub mod approval_channel;
 pub mod artifacts;
 pub mod ast_rewrite;
 pub mod automations;
-pub mod chat_store;
 pub mod checkpoints;
 pub mod command_filters;
 #[cfg(feature = "desktop")]
@@ -14,7 +11,6 @@ pub mod config;
 pub mod handoff;
 pub mod hooks;
 pub mod jobs;
-pub mod local_agent;
 pub mod lsp_bridge;
 pub mod mcp_hub;
 pub mod mcp_resources;
@@ -28,7 +24,6 @@ pub mod plugin_scanner;
 pub mod plugins;
 pub mod probe_search;
 pub mod process_util;
-pub mod providers;
 pub mod repo_map;
 pub mod resource_watcher;
 pub mod secrets;

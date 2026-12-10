@@ -390,9 +390,8 @@ pub async fn run_self_diagnostic(state: &AppState) -> DiagnosticReport {
 
     let latency_ms = started.elapsed().as_millis() as u64;
 
-    let enable_delegation = crate::local_agent::has_delegation_provider_ready(&state).await;
     let expected_builtin =
-        mcp_tools_list_for_profile(McpToolProfile::Full, enable_delegation, true, true)
+        mcp_tools_list_for_profile(McpToolProfile::Full, false, true, true)
             .as_array()
             .map(|a| a.len())
             .unwrap_or(27);

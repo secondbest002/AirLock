@@ -77,3 +77,24 @@ pub async fn list_automation_runs(
         .automations
         .list_runs(automation_id.as_deref(), limit.unwrap_or(50)))
 }
+
+#[tauri::command]
+pub async fn get_agy_status(
+    state: State<'_, Arc<AppState>>,
+    include_usage: Option<bool>,
+) -> Result<crate::agy_bridge::AgyStatusSummary, String> {
+    let custom_bin = state.config.read().await.agy_binary_path.clone();
+    Ok(crate::agy_bridge::probe_agy_status(
+        Some(&custom_bin),
+        include_usage.unwrap_or(false),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn register_airlock_mcp_in_agy(
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let custom_bin = state.config.read().await.agy_binary_path.clone();
+    crate::agy_bridge::register_airlock_mcp_in_agy(&state, Some(&custom_bin)).await
+}

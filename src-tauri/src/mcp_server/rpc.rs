@@ -42,11 +42,6 @@ async fn is_mutating_tool_call(
             .and_then(|v| v.as_str())
             .map(|op| matches!(op, "add" | "commit"))
             .unwrap_or(false),
-        "delegate_local_agent" => args
-            .and_then(|a| a.get("mode"))
-            .and_then(|v| v.as_str())
-            .map(|m| m.eq_ignore_ascii_case("execute"))
-            .unwrap_or(false),
         _ => false,
     }
 }
@@ -54,7 +49,7 @@ async fn is_mutating_tool_call(
 fn is_builtin_tool_allowed_in_audit_surface_list(name: &str) -> bool {
     matches!(
         name,
-        "git_ops" | "session_checkpoint" | "delegate_local_agent" | "memory_ops"
+        "git_ops" | "session_checkpoint" | "memory_ops"
     ) || crate::tools::is_tool_read_only(name, &Value::Null)
 }
 
@@ -64,11 +59,9 @@ async fn build_effective_tools_list(
 ) -> (Vec<Value>, usize) {
     let expose_skills = state.config.read().await.webmcp_expose_skills;
     let is_webmcp = ctx.source == "WebMCP";
-    let enable_delegation =
-        is_webmcp && crate::local_agent::has_delegation_provider_ready(state).await;
     let mut merged_tools = mcp_tools_list_for_profile(
         ctx.tool_profile,
-        enable_delegation,
+        false,
         expose_skills,
         is_webmcp,
     )
@@ -222,7 +215,7 @@ async fn build_mcp_initialize_instructions(
             "ACCURACY MODE (Zero-Assumption): Verify symbols/callers via `lsp_query` before editing, always use `post_check_lsp: true` & targeted `verify_command`, and never claim success without observed test/typecheck output."
         }
         WebMcpExecutionMode::Hardcore => {
-            "HARDCORE MODE (Deep Architecture/Debugging): Run impact analysis (`lsp_query`), atomic `multi_surgical_edit` with full verify pipeline, adversarial self-review via `delegate_local_agent(mode='read_only')`, and mandatory `session_checkpoint(op='save')` per phase."
+            "HARDCORE MODE (Deep Architecture/Debugging): Run impact analysis (`lsp_query`), atomic `multi_surgical_edit` with full verify pipeline, and mandatory `session_checkpoint(op='save')` per phase."
         }
     };
     let mode_tag = match execution_mode {
@@ -423,15 +416,13 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 .and_then(|v| v.as_str())
                 .unwrap_or("2025-03-26");
             let expose_skills = state.config.read().await.webmcp_expose_skills;
-            let enable_delegation = ctx.source == "WebMCP"
-                && crate::local_agent::has_delegation_provider_ready(state).await;
             let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
             let instructions = build_mcp_initialize_instructions(
                 state,
                 ctx.tool_profile,
                 ctx.execution_mode,
                 pinned_ws,
-                enable_delegation,
+                false,
                 expose_skills,
                 &pack_policy,
             )

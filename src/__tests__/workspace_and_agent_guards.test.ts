@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { shouldDeferWorkspaceDropdownRender } from "../views/workspace";
-import { shouldAcceptStreamEvent } from "../views/agent";
 
-describe("Blueprint 16 Batch 3 — Workspace focus & Agent stream isolation guards", () => {
+describe("Blueprint 16 Batch 3 — Workspace focus guards", () => {
   it("defers workspace dropdown re-render when INPUT, SELECT, or TEXTAREA inside dropdown is focused", () => {
     const dropdown = document.createElement("div");
     const aliasInput = document.createElement("input");
@@ -23,12 +22,5 @@ describe("Blueprint 16 Batch 3 — Workspace focus & Agent stream isolation guar
 
     dropdown.remove();
     outsideInput.remove();
-  });
-
-  it("ignores background stream events whose session_id does not match the active workspace view", () => {
-    expect(shouldAcceptStreamEvent("sess-ws1", "sess-ws1", "sess-ws1")).toBe(true);
-    expect(shouldAcceptStreamEvent("sess-ws1", "sess-ws2", "sess-ws2")).toBe(false);
-    expect(shouldAcceptStreamEvent("sess-ws2", "sess-ws2", "sess-ws1")).toBe(false);
-    expect(shouldAcceptStreamEvent("sess-ws2", "sess-ws2", null)).toBe(false);
   });
 });

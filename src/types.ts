@@ -584,8 +584,7 @@ export type AutomationActionKind =
   | "shell"
   | "mcp_tool"
   | "agent_agy"
-  | "preflight_then_agent"
-  | "agent_local";
+  | "preflight_then_agent";
 
 export interface AutomationSummary {
   id: string;

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   activateSubTab,
   copyToClipboard,
@@ -26,6 +27,19 @@ interface GlobalOriginConstructor {
   from(value: unknown): OpaqueOriginInstance;
 }
 
+export interface PackWorkspaceEntry {
+  id: string;
+  name: string;
+  path: string;
+  exists: boolean;
+}
+
+export interface PackWorkspaceState {
+  pack_id: string;
+  active_id: string | null;
+  workspaces: PackWorkspaceEntry[];
+}
+
 export interface PackHostMeta {
   pluginId: string;
   packId: string | null;
@@ -34,6 +48,7 @@ export interface PackHostMeta {
   webmcpUrl: string | null;
   defaultWorkspace: string | null;
   workspaces: Array<{ id: string; alias: string; isDefault: boolean }>;
+  packWorkspaces: PackWorkspaceState;
   namespaces: string[];
 }
 
@@ -226,7 +241,33 @@ function resolvePluginTitle(plugin: PluginSummary): string {
   return plugin.ui_title ?? plugin.pack_display_name ?? plugin.name;
 }
 
-function buildPackMeta(snap: DashboardSnapshot | null, plugin: PluginSummary): PackHostMeta {
+function emptyPackWorkspaceState(packId: string | null): PackWorkspaceState {
+  return {
+    pack_id: packId ?? "",
+    active_id: null,
+    workspaces: [],
+  };
+}
+
+async function fetchPackWorkspaceState(packId: string | null): Promise<PackWorkspaceState> {
+  const clean = (packId ?? "").trim();
+  if (!clean) return emptyPackWorkspaceState(null);
+  try {
+    const res = await invoke<PackWorkspaceState>("list_pack_workspaces", { packId: clean });
+    if (res && Array.isArray(res.workspaces)) {
+      return res;
+    }
+  } catch {
+    // Graceful fallback in unit tests or hosts without pack_workspaces support
+  }
+  return emptyPackWorkspaceState(clean);
+}
+
+function buildPackMeta(
+  snap: DashboardSnapshot | null,
+  plugin: PluginSummary,
+  packWorkspaces?: PackWorkspaceState
+): PackHostMeta {
   const enabledWorkspaces = (snap?.workspaces ?? []).filter((w) => w.enabled);
   const defaultWs = enabledWorkspaces.find((w) => w.is_default) ?? enabledWorkspaces[0];
   const namespaces = (snap?.downstream_mcps ?? [])
@@ -245,6 +286,7 @@ function buildPackMeta(snap: DashboardSnapshot | null, plugin: PluginSummary): P
       alias: w.alias,
       isDefault: w.is_default,
     })),
+    packWorkspaces: packWorkspaces ?? emptyPackWorkspaceState(plugin.pack_id ?? null),
     namespaces,
   };
 }
@@ -294,6 +336,7 @@ function syncPackHostRuntimeBanner(plugin: PluginSummary | null): void {
 
 function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummary | null): void {
   const heading = document.getElementById("heading-pack-host");
+  const versionBadge = document.getElementById("pack-host-version");
   const badge = document.getElementById("pack-host-badge");
   const subtitle = document.getElementById("pack-host-subtitle");
   const copyBtn = document.getElementById("btn-pack-copy-webmcp") as HTMLButtonElement | null;
@@ -301,6 +344,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
 
   if (!plugin) {
     if (heading) heading.textContent = "Pack App";
+    if (versionBadge) versionBadge.hidden = true;
     if (badge) {
       badge.textContent = "Sandboxed";
       badge.className = "badge badge-muted";
@@ -317,9 +361,13 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
   const title = resolvePluginTitle(plugin);
   const webmcpUrl = buildPackWebMcpUrl(snap, plugin.pack_id);
   if (heading) heading.textContent = title;
+  if (versionBadge) {
+    versionBadge.textContent = `v${plugin.version}`;
+    versionBadge.hidden = !plugin.version;
+  }
   if (badge) {
     badge.textContent = plugin.pack_id ? `Pack: ${plugin.pack_id}` : "Sandboxed";
-    badge.className = "badge badge-info";
+    badge.className = "badge badge-muted";
   }
   if (subtitle) {
     subtitle.textContent =
@@ -347,16 +395,40 @@ function postThemeToActiveIframe(payload: ResolvedAppearancePayload): void {
 
 function postInitAndTheme(plugin: PluginSummary): void {
   if (!activeIframe?.contentWindow || !activeNonce || activePluginId !== plugin.id) return;
+  const targetWin = activeIframe.contentWindow;
+  const expectedNonce = activeNonce;
+  const pinnedId = plugin.id;
   const snap = getSnapRef();
-  activeIframe.contentWindow.postMessage(
+  const initialMeta = buildPackMeta(snap, plugin);
+  targetWin.postMessage(
     {
       type: "airlock:init",
-      nonce: activeNonce,
-      meta: buildPackMeta(snap, plugin),
+      nonce: expectedNonce,
+      meta: initialMeta,
     },
     "*"
   );
   postThemeToActiveIframe(collectAppearancePayload());
+
+  if (plugin.pack_id) {
+    void fetchPackWorkspaceState(plugin.pack_id).then((packWorkspaces) => {
+      if (
+        activeNonce !== expectedNonce ||
+        activePluginId !== pinnedId ||
+        activeIframe?.contentWindow !== targetWin
+      ) {
+        return;
+      }
+      targetWin.postMessage(
+        {
+          type: "airlock:pack_workspaces",
+          nonce: expectedNonce,
+          packWorkspaces,
+        },
+        "*"
+      );
+    });
+  }
 }
 
 function ensureEmptyPlaceholder(): HTMLElement | null {
@@ -517,6 +589,111 @@ function handlePackBridgeMessage(event: MessageEvent): void {
     return;
   }
 
+  if (msgType === "airlock:pick_pack_workspace_folder") {
+    const snap = getSnapRef();
+    const activePlg = getUiCapablePlugins(snap).find((p) => p.id === pinnedPluginId);
+    const packId = activePlg?.pack_id ?? "";
+    if (!packId) {
+      replyToBridge(targetWin, expectedNonce, requestId, false, {
+        error: "Pack ini tidak memiliki pack_id untuk workspace independen.",
+      });
+      return;
+    }
+    void open({
+      directory: true,
+      multiple: false,
+      title: `Select ${resolvePluginTitle(activePlg!)} Workspace Folder`,
+    })
+      .then(async (selected) => {
+        if (!selected || Array.isArray(selected)) {
+          if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+            replyToBridge(targetWin, expectedNonce, requestId, true, {
+              result: { cancelled: true },
+            });
+          }
+          return;
+        }
+        const packWorkspaces = await invoke<PackWorkspaceState>("add_pack_workspace", {
+          packId,
+          path: selected,
+          name: null,
+        });
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, true, {
+            result: { cancelled: false, packWorkspaces },
+          });
+        }
+      })
+      .catch((err) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, false, {
+            error: String(err),
+          });
+        }
+      });
+    return;
+  }
+
+  if (msgType === "airlock:set_active_pack_workspace") {
+    const snap = getSnapRef();
+    const activePlg = getUiCapablePlugins(snap).find((p) => p.id === pinnedPluginId);
+    const packId = activePlg?.pack_id ?? "";
+    const workspaceId =
+      typeof event.data.workspaceId === "string" ? event.data.workspaceId.trim() : "";
+    if (!packId || !workspaceId) {
+      replyToBridge(targetWin, expectedNonce, requestId, false, {
+        error: "Parameter packId atau workspaceId tidak valid.",
+      });
+      return;
+    }
+    void invoke<PackWorkspaceState>("set_active_pack_workspace", { packId, workspaceId })
+      .then((packWorkspaces) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, true, {
+            result: { packWorkspaces },
+          });
+        }
+      })
+      .catch((err) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, false, {
+            error: String(err),
+          });
+        }
+      });
+    return;
+  }
+
+  if (msgType === "airlock:remove_pack_workspace") {
+    const snap = getSnapRef();
+    const activePlg = getUiCapablePlugins(snap).find((p) => p.id === pinnedPluginId);
+    const packId = activePlg?.pack_id ?? "";
+    const workspaceId =
+      typeof event.data.workspaceId === "string" ? event.data.workspaceId.trim() : "";
+    if (!packId || !workspaceId) {
+      replyToBridge(targetWin, expectedNonce, requestId, false, {
+        error: "Parameter packId atau workspaceId tidak valid.",
+      });
+      return;
+    }
+    void invoke<PackWorkspaceState>("remove_pack_workspace", { packId, workspaceId })
+      .then((packWorkspaces) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, true, {
+            result: { packWorkspaces },
+          });
+        }
+      })
+      .catch((err) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, false, {
+            error: String(err),
+          });
+        }
+      });
+    return;
+  }
+
   if (msgType === "airlock:invoke_pack_tool") {
     const toolName =
       typeof event.data.toolName === "string" ? event.data.toolName.trim() : "";
@@ -562,7 +739,7 @@ function handleTabActivated(tabName: string): void {
   const plugin = getUiCapablePlugins(getSnapRef()).find((p) => p.id === pluginId);
   if (!plugin) {
     unmountActivePack();
-    switchTab("agent");
+    switchTab("bridge");
     return;
   }
   mountPackPlugin(plugin, false);
@@ -621,7 +798,7 @@ export function renderPackHostView(snap: DashboardSnapshot): void {
       const closedTabKey = `pack:${activePluginId}`;
       unmountActivePack();
       if (getActiveTab() === closedTabKey) {
-        switchTab("agent");
+        switchTab("bridge");
         setToast("Pack app closed because the plugin was disabled or uninstalled.");
       }
     } else if (getActiveTab() === `pack:${stillEnabled.id}`) {

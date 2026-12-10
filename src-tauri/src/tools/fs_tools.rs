@@ -1091,7 +1091,6 @@ async fn acquire_ws_write_lock(
     ws: &ResolvedWorkspace,
 ) -> tokio::sync::OwnedMutexGuard<()> {
     state
-        .agent_manager
         .workspace_write_lock(&ws.id)
         .await
         .lock_owned()
@@ -1903,7 +1902,7 @@ pub(crate) async fn exec_batch_inspect_with_mode(
 
     let mut sections = Vec::new();
     if include_instructions {
-        let instr_txt = crate::providers::load_combined_rules_snippet(
+        let instr_txt = crate::workspace::load_combined_rules_snippet(
             state.data_dir.as_deref(),
             &ws.canon_root,
         )
@@ -2308,7 +2307,6 @@ pub(crate) async fn exec_upsert_artifact(
     state: &AppState,
     source: &str,
     ws: &ResolvedWorkspace,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
     args: &Value,
 ) -> Result<String, String> {
     let kind_raw = args
@@ -2325,13 +2323,11 @@ pub(crate) async fn exec_upsert_artifact(
         .ok_or("Argumen 'content_md' wajib diisi.")?;
 
     let kind = crate::artifacts::ArtifactKind::parse(kind_raw)?;
-    let session_id = run_ctx
-        .map(|c| c.session_id.as_str())
-        .unwrap_or(if source == "WebMCP" {
-            "webmcp-latest"
-        } else {
-            "default"
-        });
+    let session_id = if source == "WebMCP" {
+        "webmcp-latest"
+    } else {
+        "default"
+    };
 
     let doc = state
         .artifact_store
@@ -2385,7 +2381,6 @@ pub(crate) async fn exec_request_plan_approval(
     state: &AppState,
     source: &str,
     ws: &ResolvedWorkspace,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
     args: &Value,
 ) -> Result<String, String> {
     let summary = args
@@ -2393,13 +2388,11 @@ pub(crate) async fn exec_request_plan_approval(
         .and_then(|v| v.as_str())
         .unwrap_or("Implementation Plan siap ditinjau.");
     let artifact_id = args.get("artifact_id").and_then(|v| v.as_str());
-    let session_id = run_ctx
-        .map(|c| c.session_id.as_str())
-        .unwrap_or(if source == "WebMCP" {
-            "webmcp-latest"
-        } else {
-            "default"
-        });
+    let session_id = if source == "WebMCP" {
+        "webmcp-latest"
+    } else {
+        "default"
+    };
 
     let doc = state
         .artifact_store

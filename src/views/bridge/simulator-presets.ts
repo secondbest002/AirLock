@@ -102,9 +102,4 @@ export const SIM_DEFAULTS: Record<string, string> = {
     null,
     2
   ),
-  delegate_local_agent: JSON.stringify(
-    { action: "start", goal: "Inspect repository architecture", mode: "read_only", max_steps: 6 },
-    null,
-    2
-  ),
 };

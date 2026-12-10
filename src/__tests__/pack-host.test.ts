@@ -195,7 +195,7 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
     renderPackHostView(latestSnap);
     expect(section.hidden).toBe(true);
     expect(document.querySelector("#pack-host-stage iframe")).toBeNull();
-    expect(getActiveTab()).toBe("agent");
+    expect(getActiveTab()).toBe("bridge");
   });
 
   it("enforces postMessage nonce & source validation and pins pluginId on invoke_pack_tool", async () => {
@@ -224,6 +224,9 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
     const activeNonce = initCall![0].nonce as string;
     expect(activeNonce.length).toBeGreaterThanOrEqual(16);
     expect(initCall![0].meta.packId).toBe("notebook");
+
+    // Clear initial pack workspace fetch call so we can assert invoke_pack_tool guards cleanly
+    invokeMock.mockClear();
 
     // 1. Reject message with wrong nonce
     window.dispatchEvent(

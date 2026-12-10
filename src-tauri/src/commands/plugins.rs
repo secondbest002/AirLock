@@ -1,19 +1,14 @@
 #![allow(unused_imports)]
 use crate::config::{AppConfig, DownstreamMcpConfig};
-use crate::local_agent::{
-    fetch_gemini_models as agent_fetch_models, resume_agent_turn_for_session,
-    run_agent_turn_with_options, AgentTurnResponse, GeminiModelInfo,
-};
 use crate::mcp_server::DiagnosticReport;
-use crate::providers::AgentAttachment;
 use crate::state::{AppState, DashboardSnapshot, OAuthDecision, ToolApprovalDecision};
 use crate::workspace::{
     default_alias_for_path, ensure_unique_alias, normalize_clean_path, paths_equal,
     resolve_workspace, valid_guardrail_value, WorkspaceProfile,
 };
 use crate::{
-    agent_manager, artifacts, chat_store, checkpoints, handoff, hooks, jobs, local_agent,
-    mcp_hub, mcp_server, oauth, plugins, providers, secrets, skills, tools, tunnel, updater,
+    artifacts, checkpoints, handoff, hooks, jobs, mcp_hub, mcp_server, oauth, plugins, secrets,
+    skills, tools, tunnel, updater,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -348,4 +343,40 @@ pub async fn list_bundled_plugins(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<plugins::BundledPluginCandidate>, String> {
     Ok(plugins::list_bundled_plugins(&state).await)
+}
+
+#[tauri::command]
+pub async fn list_pack_workspaces(
+    state: State<'_, Arc<AppState>>,
+    pack_id: String,
+) -> Result<plugins::PackWorkspaceState, String> {
+    plugins::list_pack_workspaces(&state, &pack_id).await
+}
+
+#[tauri::command]
+pub async fn add_pack_workspace(
+    state: State<'_, Arc<AppState>>,
+    pack_id: String,
+    path: String,
+    name: Option<String>,
+) -> Result<plugins::PackWorkspaceState, String> {
+    plugins::add_pack_workspace(&state, &pack_id, &path, name.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn set_active_pack_workspace(
+    state: State<'_, Arc<AppState>>,
+    pack_id: String,
+    workspace_id: String,
+) -> Result<plugins::PackWorkspaceState, String> {
+    plugins::set_active_pack_workspace(&state, &pack_id, &workspace_id).await
+}
+
+#[tauri::command]
+pub async fn remove_pack_workspace(
+    state: State<'_, Arc<AppState>>,
+    pack_id: String,
+    workspace_id: String,
+) -> Result<plugins::PackWorkspaceState, String> {
+    plugins::remove_pack_workspace(&state, &pack_id, &workspace_id).await
 }

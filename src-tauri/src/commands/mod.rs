@@ -1,4 +1,3 @@
-pub mod agent;
 pub mod automations;
 pub mod bridge;
 pub mod memory;

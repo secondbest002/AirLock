@@ -350,7 +350,7 @@ pub async fn read_resource_with_context(
         }
         "airlock://instructions" => {
             let ws = resolve_workspace(state, None, pinned_ws).await?;
-            let text = crate::providers::load_combined_rules_snippet(
+            let text = crate::workspace::load_combined_rules_snippet(
                 state.data_dir.as_deref(),
                 &ws.canon_root,
             )
@@ -597,7 +597,7 @@ pub async fn read_resource_with_context(
                         }]
                     }))
                 } else if rest == "instructions" {
-                    let text = crate::providers::load_combined_rules_snippet(
+                    let text = crate::workspace::load_combined_rules_snippet(
                         state.data_dir.as_deref(),
                         &ws.canon_root,
                     )

@@ -3,6 +3,5 @@
 @import "./tokens.css" layer(tokens);
 @import "./styles/01-base-shell.css" layer(shell);
 @import "./styles/02-surfaces-controls.css" layer(components);
-@import "./styles/03-agent-studio.css" layer(views);
 @import "./styles/04-telemetry-views.css" layer(views);
 @import "./styles/05-overlays-modals.css" layer(overlays);

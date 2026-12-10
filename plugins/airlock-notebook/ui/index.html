@@ -3,34 +3,30 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NotebookAir Reference Workspace</title>
+    <title>NotebookAir Workspace</title>
     <link rel="stylesheet" href="./styles.css" />
     <script src="./app.js" defer></script>
   </head>
   <body>
     <div class="nb-shell">
-      <header class="nb-header">
-        <div class="nb-brand">
-          <div class="nb-title-row">
-            <h1 id="pack-title" class="nb-title">NotebookAir</h1>
-            <span id="pack-version" class="nb-badge nb-badge-muted">v0.2.0</span>
-          </div>
-          <p class="nb-subtitle">Provenance-first academic corpus and claim evidence ledger</p>
+      <section class="nb-ws-bar" aria-label="Notebook workspace selector">
+        <div class="nb-ws-left">
+          <span class="nb-ws-label">Notebook Workspace</span>
+          <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
+          <span id="ws-path-hint" class="nb-ws-path" title=""></span>
         </div>
-
-        <div class="nb-controls">
-          <label class="nb-field">
-            <span class="nb-field-label">Workspace</span>
-            <select id="ws-select" class="nb-select" aria-label="Select workspace"></select>
-          </label>
-          <button type="button" id="btn-copy-webmcp" class="nb-btn nb-btn-secondary">
-            Copy WebMCP URL
+        <div class="nb-ws-actions">
+          <button type="button" id="btn-add-ws" class="nb-btn nb-btn-secondary">
+            + Add Folder
+          </button>
+          <button type="button" id="btn-remove-ws" class="nb-btn nb-btn-ghost" hidden title="Remove selected notebook folder">
+            Remove
           </button>
           <button type="button" id="btn-refresh" class="nb-btn nb-btn-secondary">
             Refresh
           </button>
         </div>
-      </header>
+      </section>
 
       <div id="global-status" class="nb-status-bar" role="status" aria-live="polite">
         Waiting for AirLock host handshake...

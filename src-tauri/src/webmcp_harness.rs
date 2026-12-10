@@ -388,7 +388,7 @@ impl WebMcpHarnessManager {
         };
         let workspace_rules_banner = if need_instructions {
             ws.and_then(|w| {
-                crate::providers::load_combined_rules_snippet(
+                crate::workspace::load_combined_rules_snippet(
                     state.data_dir.as_deref(),
                     &w.canon_root,
                 )

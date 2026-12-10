@@ -91,8 +91,6 @@ export function formatActionLabel(kind: AutomationActionKind): string {
       return "Shell (0 token)";
     case "mcp_tool":
       return "MCP Tool (0 token)";
-    case "agent_local":
-      return "Local API Agent";
   }
 }
 
@@ -447,8 +445,7 @@ function syncEditorFieldVisibility(): void {
   $("auto-mcp-group").hidden = actionKind !== "mcp_tool";
   $("auto-prompt-group").hidden =
     actionKind !== "agent_agy" &&
-    actionKind !== "preflight_then_agent" &&
-    actionKind !== "agent_local";
+    actionKind !== "preflight_then_agent";
 }
 
 function populateWorkspaceDropdown(selectedAlias: string): void {
@@ -615,9 +612,7 @@ export function initAutomationsView(
       }
     }
     if (
-      (actionKind === "agent_agy" ||
-        actionKind === "preflight_then_agent" ||
-        actionKind === "agent_local") &&
+      (actionKind === "agent_agy" || actionKind === "preflight_then_agent") &&
       !promptEl.value.trim()
     ) {
       setFormError("Agent prompt is required.", promptEl);

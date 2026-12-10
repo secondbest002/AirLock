@@ -181,23 +181,6 @@
               <div id="rail-indicator" class="rail-indicator" aria-hidden="true"></div>
 
               <button
-                id="tab-btn-agent"
-                type="button"
-                role="tab"
-                aria-selected="false"
-                aria-controls="panel-agent"
-                class="rail-btn"
-                data-tab="agent"
-                data-full-mode-only="true"
-                title="Local Agent (Full Mode)"
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-                </svg>
-                <span class="rail-label">Local Agent</span>
-              </button>
-
-              <button
                 id="tab-btn-bridge"
                 type="button"
                 role="tab"
@@ -303,26 +286,6 @@
               </div>
               <div id="rail-apps-list" class="rail-apps-list" role="tablist" aria-label="Installed pack apps"></div>
             </div>
-
-            <!-- Integrated Recent Sessions List (Full Mode only) -->
-            <div id="rail-sessions-section" class="rail-sessions telemetry-full" data-full-mode-only="true">
-              <div class="rail-section-hdr-row">
-                <span class="rail-section-hdr">Recent sessions</span>
-                <button
-                  id="btn-rail-new-chat"
-                  type="button"
-                  class="icon-btn rail-new-chat-icon"
-                  aria-label="New chat session"
-                  title="New chat session"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <line x1="12" y1="5" x2="12" y2="19"></line>
-                    <line x1="5" y1="12" x2="19" y2="12"></line>
-                  </svg>
-                </button>
-              </div>
-              <div id="rail-sessions-list" class="rail-sessions-list" aria-label="Recent chat sessions"></div>
-            </div>
           </div>
 
           <!-- Rail Telemetry Footer -->
@@ -382,205 +345,6 @@
 
         <!-- MAIN VIEWPORT CANVAS -->
         <main class="main-canvas">
-          <!-- VIEW 1: LOCAL AGENT (Linear Split + Collapsible Zed Inspector) -->
-          <section id="panel-agent" role="tabpanel" aria-labelledby="tab-btn-agent" class="view-panel">
-            <div class="agent-subheader">
-              <div class="agent-subheader-left">
-                <h1 id="heading-agent" class="agent-session-title" tabindex="-1">Local Agent</h1>
-                <span id="agent-session-meta" class="agent-session-meta mono-muted">New session</span>
-              </div>
-              <div class="btn-row">
-                <label for="chat-session-select" class="sr-only">Select chat session</label>
-                <select id="chat-session-select" class="sr-only" tabindex="-1" aria-hidden="true">
-                  <option value="">New session</option>
-                </select>
-                <button id="btn-clear-chat" type="button" class="btn btn-ghost btn-xs" title="Clear transcript">Clear</button>
-                <button id="btn-delete-session" type="button" class="btn btn-ghost btn-xs" disabled title="Delete active session">Delete</button>
-                <span class="subhdr-divider" aria-hidden="true"></span>
-                <button id="btn-hooks-trust" type="button" class="btn btn-secondary btn-xs badge-warn" hidden>
-                  Hooks: Untrusted
-                </button>
-                <button
-                  id="btn-toggle-drawer"
-                  type="button"
-                  class="provider-pill-btn"
-                  aria-haspopup="dialog"
-                  aria-controls="agent-settings-dialog"
-                  title="Configure AI provider &amp; model"
-                >
-                  <span id="provider-pill-dot" class="live-dot warn" aria-hidden="true"></span>
-                  <span id="provider-pill-label">Gemini · gemini-2.5-flash</span>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <line x1="4" y1="21" x2="4" y2="14"></line>
-                    <line x1="4" y1="10" x2="4" y2="3"></line>
-                    <line x1="12" y1="21" x2="12" y2="12"></line>
-                    <line x1="12" y1="8" x2="12" y2="3"></line>
-                    <line x1="20" y1="21" x2="20" y2="16"></line>
-                    <line x1="20" y1="12" x2="20" y2="3"></line>
-                    <line x1="1" y1="14" x2="7" y2="14"></line>
-                    <line x1="9" y1="8" x2="15" y2="8"></line>
-                    <line x1="17" y1="16" x2="23" y2="16"></line>
-                  </svg>
-                </button>
-                <button
-                  id="btn-toggle-artifacts"
-                  type="button"
-                  class="btn btn-secondary btn-xs"
-                  aria-expanded="false"
-                  aria-controls="artifacts-panel"
-                >
-                  Artifacts
-                  <span id="artifacts-count-badge" class="badge badge-muted">0</span>
-                </button>
-              </div>
-            </div>
-
-            <div id="agent-shell" class="agent-shell">
-              <div class="chat-surface">
-                <div id="agent-runs-strip" class="runs-strip" hidden aria-label="Active Agent Runs"></div>
-
-                <div id="chat-messages" class="chat-transcript" aria-live="polite">
-                  <div class="chat-empty">
-                    Configure an AI provider via the model selector in the top-right, then enter a coding task for the active workspace.
-                  </div>
-                </div>
-
-                <div id="agent-checkpoint-banner" class="checkpoint-banner" role="status" aria-live="polite" hidden>
-                  <span id="checkpoint-banner-text" class="checkpoint-text"></span>
-                  <div class="btn-row">
-                    <button id="btn-resume-checkpoint" type="button" class="btn btn-primary btn-xs">Resume Turn</button>
-                    <button id="btn-discard-checkpoint" type="button" class="btn btn-secondary btn-xs">Discard</button>
-                  </div>
-                </div>
-
-                <div id="composer-shell" class="composer-shell">
-                <form id="chat-form" class="chat-composer">
-                  <div id="attachment-chips" class="attachment-chips" hidden></div>
-
-                  <div class="composer-input-wrap">
-                    <div id="slash-popover" class="slash-popover" role="listbox" aria-label="Slash Workflows" hidden></div>
-                    <label for="chat-input" class="sr-only">Prompt for Local Agent</label>
-                    <textarea
-                      id="chat-input"
-                      rows="2"
-                      placeholder="Ask Airlock to inspect, edit, or run tools... Type / for workflows (Ctrl+Enter)"
-                    ></textarea>
-                  </div>
-
-                  <div class="composer-toolbar">
-                    <div class="composer-tools-left">
-                      <div class="attach-popover-anchor">
-                        <button
-                          id="btn-toggle-attach-file"
-                          type="button"
-                          class="composer-tool-btn"
-                          aria-expanded="false"
-                          aria-controls="attach-file-popover"
-                          title="Attach workspace file (@file)"
-                        >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-                          </svg>
-                          @File
-                        </button>
-                        <div id="attach-file-popover" class="attach-file-popover" hidden>
-                          <label for="attach-file-path" class="sr-only">Workspace file path to attach</label>
-                          <input
-                            id="attach-file-path"
-                            type="text"
-                            class="mono-input attach-input"
-                            placeholder="@alias:src/main.rs or src/main.rs"
-                            autocomplete="off"
-                            autocorrect="off"
-                            autocapitalize="none"
-                            spellcheck="false"
-                          />
-                          <button id="btn-attach-file" type="button" class="btn btn-primary btn-xs">Attach</button>
-                        </div>
-                      </div>
-
-                      <input id="attach-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
-                      <button id="btn-attach-image" type="button" class="composer-tool-btn" title="Attach image or paste with Ctrl+V">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                          <polyline points="21 15 16 10 5 21"></polyline>
-                        </svg>
-                        Image
-                      </button>
-
-                      <button id="btn-insert-slash" type="button" class="composer-tool-btn" title="Insert Slash Workflow (/)">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                          <line x1="7" y1="20" x2="17" y2="4"></line>
-                        </svg>
-                        Workflow
-                      </button>
-
-                      <span class="toolbar-sep" aria-hidden="true"></span>
-
-                      <div class="mode-pill-group" role="group" aria-label="Execution Mode">
-                        <button id="btn-mode-direct" type="button" class="mode-pill-btn active" data-exec-mode="direct" aria-pressed="true">
-                          Direct
-                        </button>
-                        <button id="btn-mode-plan" type="button" class="mode-pill-btn" data-exec-mode="plan_first" aria-pressed="false">
-                          Plan
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="composer-tools-right">
-                      <span id="agent-run-status" class="mono-status" aria-live="off">Ready</span>
-                      <button id="btn-stop-agent" type="button" class="btn btn-danger btn-xs" hidden>Stop</button>
-                      <button id="btn-send-chat" type="submit" class="btn btn-primary btn-xs">Run</button>
-                    </div>
-                  </div>
-                </form>
-                </div>
-              </div>
-
-              <!-- Docked Zed-Style Inspector Panel: Session Artifacts & Concurrent Runs -->
-              <aside id="artifacts-panel" class="artifacts-panel" inert aria-label="Artifacts Review Panel">
-                <div class="artifacts-header">
-                  <div>
-                    <h2 class="card-heading">Artifacts &amp; Plan Inspector</h2>
-                    <p id="artifacts-session-label" class="mono-muted" style="font-size: 11px">Session: -</p>
-                  </div>
-                  <button id="btn-close-artifacts" type="button" class="icon-btn" aria-label="Close Artifacts panel" title="Close Inspector">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                      <line x1="18" y1="6" x2="6" y2="18"></line>
-                      <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
-                  </button>
-                </div>
-
-                <div class="art-tablist" role="tablist" aria-label="Artifacts sections">
-                  <button id="tab-art-plan" type="button" role="tab" class="art-tab" aria-selected="true" tabindex="0" data-art-tab="plan">Plan</button>
-                  <button id="tab-art-tasks" type="button" role="tab" class="art-tab" aria-selected="false" tabindex="-1" data-art-tab="tasks">Tasks</button>
-                  <button id="tab-art-walkthrough" type="button" role="tab" class="art-tab" aria-selected="false" tabindex="-1" data-art-tab="walkthrough">Walkthrough</button>
-                  <button id="tab-art-runs" type="button" role="tab" class="art-tab" aria-selected="false" tabindex="-1" data-art-tab="runs">Runs</button>
-                </div>
-
-                <div class="artifacts-body">
-                  <section id="panel-art-plan" role="tabpanel" aria-labelledby="tab-art-plan" class="art-tabpanel"></section>
-                  <section id="panel-art-tasks" role="tabpanel" aria-labelledby="tab-art-tasks" class="art-tabpanel" hidden></section>
-                  <section id="panel-art-walkthrough" role="tabpanel" aria-labelledby="tab-art-walkthrough" class="art-tabpanel" hidden></section>
-                  <section id="panel-art-runs" role="tabpanel" aria-labelledby="tab-art-runs" class="art-tabpanel" hidden></section>
-                </div>
-
-                <div id="artifacts-footer" class="art-approval-bar" hidden>
-                  <div class="btn-row">
-                    <button id="btn-art-copy" type="button" class="btn btn-secondary btn-xs">Copy MD</button>
-                    <button id="btn-art-export" type="button" class="btn btn-secondary btn-xs">Export</button>
-                  </div>
-                  <div class="btn-row">
-                    <button id="btn-art-request-changes" type="button" class="btn btn-secondary btn-xs" hidden>Request Changes</button>
-                    <button id="btn-art-approve" type="button" class="btn btn-primary btn-xs" hidden>Approve &amp; Execute</button>
-                  </div>
-                </div>
-              </aside>
-            </div>
-          </section>
-
           <!-- VIEW 2: MCP BRIDGE & SECURITY -->
           <section id="panel-bridge" role="tabpanel" aria-labelledby="tab-btn-bridge" class="view-panel active">
             <div class="view-header bridge-view-header">
@@ -1126,7 +890,6 @@
                           <option value="run_command">run_command</option>
                           <option value="lsp_query">lsp_query</option>
                           <option value="session_checkpoint">session_checkpoint</option>
-                          <option value="delegate_local_agent">delegate_local_agent</option>
                         </select>
                       </div>
                       <div class="sim-actions">
@@ -1614,6 +1377,7 @@
               <div class="pack-host-title-block">
                 <div class="title-pill-row">
                   <h1 id="heading-pack-host" class="view-title" tabindex="-1">Pack App</h1>
+                  <span id="pack-host-version" class="badge badge-muted mono-pill" hidden>v0.0.0</span>
                   <span id="pack-host-badge" class="badge badge-muted">Sandboxed</span>
                 </div>
                 <p id="pack-host-subtitle" class="view-subtitle">Isolated micro-UI connected via namespace-pinned AirLock bridge.</p>
@@ -2257,7 +2021,6 @@
                   <option value="agent_agy">Antigravity Headless (agy -p)</option>
                   <option value="shell">Shell Command (0 AI Tokens)</option>
                   <option value="mcp_tool">MCP Tool Call (0 AI Tokens)</option>
-                  <option value="agent_local">Local API Agent (Gemini / Ollama / Claude)</option>
                 </select>
               </div>
               <div id="auto-preflight-cond-group" class="form-group">
@@ -2345,156 +2108,6 @@
           <button id="btn-save-auto-modal" type="submit" class="btn btn-primary">Save Automation</button>
         </div>
       </form>
-    </dialog>
-
-    <!-- Provider & Model Settings Modal -->
-    <dialog id="agent-settings-dialog" closedby="any" class="modal-dialog modal-dialog-settings" aria-labelledby="agent-card-title">
-      <div class="modal-header">
-        <div class="modal-header-row">
-          <div>
-            <h2 id="agent-card-title" class="card-heading">Provider &amp; Model Settings</h2>
-            <p class="card-desc">Configure local or cloud LLM providers. Credentials are encrypted via Windows DPAPI.</p>
-          </div>
-          <button id="btn-close-agent-settings" type="button" class="icon-btn" aria-label="Close provider settings" title="Close">×</button>
-        </div>
-      </div>
-
-      <div class="modal-body">
-        <div class="agent-settings-grid">
-          <div class="form-group">
-            <label for="agent-provider">LLM Provider</label>
-            <select id="agent-provider" class="mono-select">
-              <option value="antigravity">Antigravity CLI (agy · ACP)</option>
-              <option value="gemini" selected>Google Gemini (AI Studio)</option>
-              <option value="openai_compat">OpenAI-Compatible (Local / Cloud)</option>
-              <option value="anthropic">Anthropic Claude</option>
-            </select>
-          </div>
-
-          <div class="form-group">
-            <div class="label-action-row">
-              <label for="agent-model">Target Model</label>
-              <button id="btn-fetch-models" type="button" class="btn btn-secondary btn-xs">Fetch Models</button>
-            </div>
-            <select id="agent-model" class="mono-select">
-              <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; Balanced)</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro (Complex Reasoning)</option>
-              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra Light)</option>
-              <option value="gemini-3-flash-preview">gemini-3-flash-preview (Preview)</option>
-              <option value="gemini-2.0-flash">gemini-2.0-flash (Stable Fallback)</option>
-            </select>
-          </div>
-        </div>
-
-        <div id="antigravity-fields" hidden>
-          <div class="agy-status-box">
-            <div class="label-action-row">
-              <span id="agy-status-badge" class="badge badge-muted">Checking agy...</span>
-              <span id="agy-mcp-badge" class="mono-muted" style="font-size: 11px">MCP: -</span>
-            </div>
-            <div id="agy-status-detail" class="mono-muted" style="font-size: 11px">
-              Uses the official <code>agy acp</code> / <code>agy -p</code> CLI binary.
-            </div>
-          </div>
-
-          <div class="agent-settings-grid">
-            <div class="form-group">
-              <label for="agy-effort">Reasoning Effort</label>
-              <select id="agy-effort" class="mono-select">
-                <option value="">Default CLI</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-                <option value="max">max</option>
-              </select>
-            </div>
-
-            <div class="form-group">
-              <label for="agy-binary-path">Binary Path (Optional)</label>
-              <input id="agy-binary-path" type="text" class="mono-input" placeholder="Auto-detect agy.exe in PATH" autocorrect="off" autocapitalize="none" spellcheck="false" />
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="toggle-agy-sandbox" class="inline-check">
-              <input id="toggle-agy-sandbox" type="checkbox" class="tactile-switch" checked />
-              <span>Enable agy terminal sandbox (--sandbox)</span>
-            </label>
-          </div>
-
-          <div class="btn-row" style="margin-bottom: 10px">
-            <button id="btn-check-agy-usage" type="button" class="btn btn-secondary btn-xs">Check Usage</button>
-            <button id="btn-register-agy-mcp" type="button" class="btn btn-secondary btn-xs">Register Airlock MCP</button>
-          </div>
-          <div id="agy-usage-structured" class="agy-quota-list" hidden></div>
-          <pre id="agy-usage-output" class="mono-pre" style="max-height: 110px; margin-bottom: 10px" hidden></pre>
-        </div>
-
-        <div id="openai-compat-fields" hidden>
-          <div class="form-group">
-            <label for="agent-base-url">OpenAI-Compatible Base URL</label>
-            <input id="agent-base-url" type="text" class="mono-input" placeholder="http://127.0.0.1:11434/v1" spellcheck="false" />
-          </div>
-          <div class="provider-preset-row" role="group" aria-label="Provider URL presets">
-            <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:11434/v1">Ollama</button>
-            <button type="button" class="prompt-chip preset-url-btn" data-url="http://127.0.0.1:1234/v1">LM Studio</button>
-            <button type="button" class="prompt-chip preset-url-btn" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
-            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.groq.com/openai/v1">Groq</button>
-            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
-            <button type="button" class="prompt-chip preset-url-btn" data-url="https://api.openai.com/v1">OpenAI</button>
-          </div>
-        </div>
-
-        <div id="agent-api-key-group" class="form-group">
-          <div class="label-action-row">
-            <label id="agent-api-key-label" for="agent-api-key">API Key (Windows DPAPI)</label>
-            <button id="btn-clear-api-key" type="button" class="btn btn-secondary btn-xs">Clear Key</button>
-          </div>
-          <input id="agent-api-key" type="password" class="mono-input" placeholder="Enter API key (encrypted via Windows DPAPI)..." autocomplete="off" />
-        </div>
-
-        <div class="agent-settings-grid">
-          <div class="form-group">
-            <label for="agent-custom-model">Custom Model ID (Optional)</label>
-            <input id="agent-custom-model" type="text" class="mono-input" placeholder="e.g. qwen2.5-coder:7b / claude-sonnet-4-5" spellcheck="false" />
-          </div>
-
-          <div id="gemini-thinking-group" class="form-group">
-            <label for="agent-thinking-select">Gemini Thinking Mode</label>
-            <select id="agent-thinking-select" name="gemini_thinking_mode" class="mono-select">
-              <option value="auto">auto (Adaptive / Dynamic)</option>
-              <option value="off">off (Fastest / Token-lean)</option>
-              <option value="low">low (Light)</option>
-              <option value="medium">medium (Balanced)</option>
-              <option value="high">high (Deep)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="agent-tuning-grid">
-          <div class="form-group">
-            <label for="agent-max-steps-input">Max Steps</label>
-            <input id="agent-max-steps-input" name="agent_max_steps" type="number" min="4" max="30" value="16" class="mono-input" />
-          </div>
-          <div class="form-group">
-            <label for="agent-turn-timeout-input">Turn Budget (s)</label>
-            <input id="agent-turn-timeout-input" name="agent_turn_timeout_secs" type="number" min="30" max="600" value="180" class="mono-input" />
-          </div>
-        </div>
-
-        <div class="form-group" style="margin-bottom: 0">
-          <label for="toggle-auto-rules" class="inline-check">
-            <input id="toggle-auto-rules" type="checkbox" class="tactile-switch" checked />
-            <span>Auto-inject AGENTS.md / CLAUDE.md project instructions</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="modal-footer">
-        <button id="btn-cancel-agent-settings" type="button" class="btn btn-secondary">Close</button>
-        <button id="btn-save-agent" type="button" class="btn btn-primary">Save Configuration</button>
-      </div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

@@ -517,7 +517,7 @@ impl AutomationManager {
         out.action_kind = out.action_kind.trim().to_ascii_lowercase();
         if !matches!(
             out.action_kind.as_str(),
-            "shell" | "mcp_tool" | "agent_agy" | "preflight_then_agent" | "agent_local"
+            "shell" | "mcp_tool" | "agent_agy" | "preflight_then_agent"
         ) {
             return Err(format!("Action kind tidak valid: '{}'.", out.action_kind));
         }
@@ -550,7 +550,7 @@ impl AutomationManager {
                     return Err("Argumen JSON MCP tool harus berupa object `{...}`.".to_string());
                 }
             }
-            "agent_agy" | "agent_local" => {
+            "agent_agy" => {
                 if out.prompt.is_empty() {
                     return Err("Prompt wajib diisi untuk action agent.".to_string());
                 }
@@ -1378,7 +1378,6 @@ async fn execute_automation_run(
         if let Ok(handle) = crate::worktree::create_worktree(&ws.canon_root, &run_id) {
             worktree_branch = Some(handle.branch_name.clone());
             exec_root = handle.worktree_path.clone();
-            state.agent_manager.attach_worktree(handle).await;
         }
     }
 
@@ -1563,41 +1562,10 @@ async fn execute_automation_run(
                     }
                 }
             }
-            "agent_local" => {
-                let model_ov = if auto.model_override.trim().is_empty() {
-                    None
-                } else {
-                    Some(auto.model_override.clone())
-                };
-                match crate::local_agent::run_local_api_agent_turn(
-                    state.clone(),
-                    prompt_with_webhook,
-                    format!("auto_{run_id}"),
-                    ws.alias.clone(),
-                    model_ov,
-                    cancel_rx.clone(),
-                )
-                .await
-                {
-                    Ok(turn) => {
-                        let status = if turn.cancelled {
-                            "cancelled"
-                        } else {
-                            "completed"
-                        };
-                        let sum: String = turn
-                            .reply
-                            .lines()
-                            .next()
-                            .unwrap_or(status)
-                            .chars()
-                            .take(120)
-                            .collect();
-                        Ok((status.to_string(), sum, turn.reply, None, None))
-                    }
-                    Err(e) => Err(e),
-                }
-            }
+            "agent_local" => Err(
+                "Local Agent telah dipensiunkan; gunakan action 'agent_agy', 'shell', atau 'mcp_tool'."
+                    .to_string(),
+            ),
             other => Err(format!("Action kind tidak dikenal: '{other}'")),
         };
 

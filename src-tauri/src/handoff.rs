@@ -1,5 +1,13 @@
-use crate::agent_manager::DelegatedRunResult;
 use crate::artifacts::ArtifactDocument;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DelegatedRunResult {
+    pub run_id: String,
+    pub status: String,
+    pub elapsed_secs: u64,
+    pub summary: String,
+    pub touched_files: Vec<String>,
+}
 use crate::checkpoints::{load_checkpoint_struct, SessionCheckpoint};
 use crate::jobs::{JobStatus, ManagedJob};
 use crate::security::{compress_output, resolve_jailed_path};
@@ -1617,13 +1625,11 @@ pub(crate) async fn render_handoff_preview_readonly(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_manager::RunContext;
     use crate::workspace::WorkspaceProfile;
     use crate::mcp_resources::read_resource_with_context;
-    use crate::tools::{execute_tool, execute_tool_with_run_context, revert_audit_entry};
+    use crate::tools::{execute_tool, revert_audit_entry};
     use serde_json::json;
     use std::process::Command as StdCommand;
-    use std::sync::atomic::AtomicUsize;
 
     fn run_git(dir: &Path, args: &[&str]) -> std::process::Output {
         StdCommand::new("git")
@@ -1840,47 +1846,6 @@ mod tests {
                 "Unexpected non-WebMCP audit source leaked into session-audit.jsonl:\n{audit_text}"
             );
         }
-
-        // Delegated run originated from WebMCP executes as "WebMCP:delegate" and syncs handoff
-        let run_ctx = RunContext {
-            run_id: "run-del-1".to_string(),
-            parent_run_id: None,
-            session_id: "sess-del".to_string(),
-            workspace_id: ws.id.clone(),
-            workspace_alias: ws.alias.clone(),
-            workspace_clean_path: ws.clean_path.clone(),
-            execution_mode: "delegated_execute".to_string(),
-            depth: 1,
-            turn_group_id: "grp-del-1".to_string(),
-            subagent_counter: Arc::new(AtomicUsize::new(0)),
-            acp_event_tx: None,
-            model_override: None,
-        };
-        let del_w = execute_tool_with_run_context(
-            Arc::clone(&state),
-            "LocalAgent",
-            "write_file_jailed",
-            json!({
-                "path": "delegated_output.txt",
-                "content": "written inside delegated run\n"
-            }),
-            None,
-            Some(&run_ctx),
-        )
-        .await;
-        assert!(!del_w.is_error, "delegated write failed: {}", del_w.text);
-
-        let audit_after_del = fs::read_to_string(
-            ws_dir
-                .join(".airlock")
-                .join("handoff")
-                .join("session-audit.jsonl"),
-        )
-        .unwrap();
-        assert!(
-            audit_after_del.contains("\"source\":\"WebMCP:delegate\""),
-            "Expected WebMCP:delegate audit entry:\n{audit_after_del}"
-        );
 
         let _ = fs::remove_dir_all(&base);
     }

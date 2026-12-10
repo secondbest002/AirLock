@@ -183,7 +183,7 @@ pub async fn execute_tool_with_run_context(
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
+    _run_ctx: Option<&()>,
 ) -> ToolOutput {
     execute_tool_core(
         state.as_ref(),
@@ -192,7 +192,6 @@ pub async fn execute_tool_with_run_context(
         tool_name,
         args,
         pinned_ws,
-        run_ctx,
         None,
         crate::config::WebMcpExecutionMode::Chat,
         None,
@@ -207,7 +206,7 @@ pub async fn execute_tool_with_session_context(
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
+    _run_ctx: Option<&()>,
     session_id: Option<&str>,
 ) -> ToolOutput {
     execute_tool_with_webmcp_context(
@@ -216,7 +215,7 @@ pub async fn execute_tool_with_session_context(
         tool_name,
         args,
         pinned_ws,
-        run_ctx,
+        None,
         session_id,
         crate::config::WebMcpExecutionMode::Chat,
     )
@@ -230,7 +229,7 @@ pub async fn execute_tool_with_webmcp_context(
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
+    _run_ctx: Option<&()>,
     session_id: Option<&str>,
     execution_mode: crate::config::WebMcpExecutionMode,
 ) -> ToolOutput {
@@ -240,7 +239,7 @@ pub async fn execute_tool_with_webmcp_context(
         tool_name,
         args,
         pinned_ws,
-        run_ctx,
+        None,
         session_id,
         execution_mode,
         None,
@@ -255,7 +254,7 @@ pub async fn execute_tool_with_webmcp_pack_context(
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
+    _run_ctx: Option<&()>,
     session_id: Option<&str>,
     execution_mode: crate::config::WebMcpExecutionMode,
     tool_pack: Option<&str>,
@@ -267,7 +266,6 @@ pub async fn execute_tool_with_webmcp_pack_context(
         tool_name,
         args,
         pinned_ws,
-        run_ctx,
         session_id,
         execution_mode,
         tool_pack,
@@ -739,25 +737,16 @@ fn should_sync_webmcp_tool(
 #[allow(clippy::too_many_arguments)]
 async fn execute_tool_core(
     state: &AppState,
-    state_arc: Option<std::sync::Arc<AppState>>,
+    _state_arc: Option<std::sync::Arc<AppState>>,
     source: &str,
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
     session_id: Option<&str>,
     execution_mode: crate::config::WebMcpExecutionMode,
     tool_pack: Option<&str>,
 ) -> ToolOutput {
-    let effective_source: &str = if source != "WebMCP"
-        && run_ctx
-            .map(|c| c.execution_mode.starts_with("delegated_"))
-            .unwrap_or(false)
-    {
-        "WebMCP:delegate"
-    } else {
-        source
-    };
+    let effective_source: &str = source;
     let is_webmcp_origin = crate::handoff::is_webmcp_source(effective_source);
     let args_snapshot = if (source == "WebMCP" && session_id.is_some()) || is_webmcp_origin {
         Some(args.clone())
@@ -767,12 +756,10 @@ async fn execute_tool_core(
 
     let mut out = execute_tool_core_inner(
         state,
-        state_arc,
         effective_source,
         tool_name,
         args,
         pinned_ws,
-        run_ctx,
         execution_mode,
         tool_pack,
     )
@@ -786,8 +773,7 @@ async fn execute_tool_core(
                 let mut req_ws = args_ref
                     .get("workspace")
                     .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .or_else(|| run_ctx.map(|c| c.workspace_alias.clone()));
+                    .map(str::to_string);
                 if req_ws.is_none()
                     && matches!(tool_name, "poll_command_job" | "run_command")
                 {
@@ -855,12 +841,10 @@ async fn execute_tool_core(
 #[allow(clippy::too_many_arguments)]
 async fn execute_tool_core_inner(
     state: &AppState,
-    state_arc: Option<std::sync::Arc<AppState>>,
     source: &str,
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
     execution_mode: crate::config::WebMcpExecutionMode,
     tool_pack: Option<&str>,
 ) -> ToolOutput {
@@ -871,33 +855,6 @@ async fn execute_tool_core_inner(
     }
 
     let is_ro = is_tool_read_only(tool_name, &args);
-
-    if let Err(err) = guardrail::enforce_run_mode_gate(state, run_ctx, tool_name, is_ro).await {
-        record_tool_error(state, source, tool_name, &args, None, &err).await;
-        return ToolOutput::error(err);
-    }
-
-    if tool_name == "spawn_subagent" {
-        let Some(arc_st) = state_arc else {
-            let err = "spawn_subagent hanya dapat dijalankan dari dalam Local Agent run."
-                .to_string();
-            record_tool_error(state, source, tool_name, &args, None, &err).await;
-            return ToolOutput::error(err);
-        };
-        let Some(ctx) = run_ctx else {
-            let err = "spawn_subagent memerlukan RunContext aktif.".to_string();
-            record_tool_error(state, source, tool_name, &args, None, &err).await;
-            return ToolOutput::error(err);
-        };
-        let res = crate::local_agent::run_subagent_turn(arc_st, ctx, &args).await;
-        return match res {
-            Ok(text) => ToolOutput::text(text),
-            Err(err) => {
-                record_tool_error(state, source, tool_name, &args, None, &err).await;
-                ToolOutput::error(err)
-            }
-        };
-    }
 
     if tool_name == "list_workspaces" {
         return match fs_tools::exec_list_workspaces(state, source, pinned_ws).await {
@@ -981,16 +938,10 @@ async fn execute_tool_core_inner(
         .filter(|s| !s.is_empty());
     let is_unified_job_control =
         tool_name == "run_command" && matches!(unified_action.as_deref(), Some("poll" | "stop"));
-    let is_delegated_control = tool_name == "delegate_local_agent"
-        && matches!(
-            unified_action.as_deref(),
-            Some("poll" | "cancel" | "stop" | "list_models")
-        );
 
     if tool_name == "poll_command_job"
         || tool_name == "stop_command_job"
         || is_unified_job_control
-        || is_delegated_control
     {
         let pin_ws_opt = match pinned_ws.map(str::trim).filter(|s| !s.is_empty()) {
             Some(pin) => match resolve_workspace(state, None, Some(pin)).await {
@@ -1009,7 +960,7 @@ async fn execute_tool_core_inner(
             &args,
             is_ro,
             pin_ws_opt.as_ref(),
-            run_ctx.map(|c| c.run_id.as_str()),
+            None,
         )
         .await;
         let result = match gate_res {
@@ -1026,24 +977,6 @@ async fn execute_tool_core_inner(
                 }
                 "run_command" => {
                     tools_extra::exec_stop_command_job(state, source, &args, pinned_ws).await
-                }
-                "delegate_local_agent" => {
-                    if let Some(arc_st) = state_arc {
-                        let act = unified_action.as_deref().unwrap_or("poll");
-                        if act == "list_models" {
-                            crate::local_agent::exec_delegate_local_agent_list_models(
-                                arc_st, &args,
-                            )
-                            .await
-                        } else {
-                            crate::local_agent::exec_delegate_local_agent_poll_or_cancel(
-                                arc_st, source, act, &args, pinned_ws,
-                            )
-                            .await
-                        }
-                    } else {
-                        Err("delegate_local_agent memerlukan runtime AppState Arc.".to_string())
-                    }
                 }
                 _ => unreachable!(),
             },
@@ -1065,10 +998,7 @@ async fn execute_tool_core_inner(
         };
     }
 
-    let req_ws = args
-        .get("workspace")
-        .and_then(|v| v.as_str())
-        .or_else(|| run_ctx.map(|c| c.workspace_alias.as_str()));
+    let req_ws = args.get("workspace").and_then(|v| v.as_str());
     let ws = match resolve_workspace(state, req_ws, pinned_ws).await {
         Ok(w) => w,
         Err(err) => {
@@ -1084,7 +1014,7 @@ async fn execute_tool_core_inner(
         &args,
         is_ro,
         Some(&ws),
-        run_ctx.map(|c| c.run_id.as_str()),
+        None,
     )
     .await
     {
@@ -1097,7 +1027,6 @@ async fn execute_tool_core_inner(
                     tool_name,
                     "upsert_artifact"
                         | "request_plan_approval"
-                        | "delegate_local_agent"
                         | "run_command"
                         | "run_command_compressed"
                         | "start_command_job"
@@ -1106,7 +1035,6 @@ async fn execute_tool_core_inner(
                 ) {
                 Some(
                     state
-                        .agent_manager
                         .workspace_write_lock(&ws.id)
                         .await
                         .lock_owned()
@@ -1173,26 +1101,16 @@ async fn execute_tool_core_inner(
                     .await
                 }
                 "memory_ops" => exec_memory_ops(&ws, &args).await,
-                "delegate_local_agent" => {
-                    if let Some(arc_st) = state_arc {
-                        crate::local_agent::exec_delegate_local_agent_start(
-                            arc_st, source, &ws, &args, pinned_ws,
-                        )
-                        .await
-                    } else {
-                        Err("delegate_local_agent memerlukan runtime AppState Arc.".to_string())
-                    }
-                }
                 "git_ops" => tools_extra::exec_git_ops(state, source, &ws, &args).await,
                 "file_ops" => tools_extra::exec_file_ops(state, source, &ws, &args).await,
                 "start_command_job" => {
                     tools_extra::exec_start_command_job(state, source, &ws, &args).await
                 }
                 "upsert_artifact" => {
-                    fs_tools::exec_upsert_artifact(state, source, &ws, run_ctx, &args).await
+                    fs_tools::exec_upsert_artifact(state, source, &ws, &args).await
                 }
                 "request_plan_approval" => {
-                    fs_tools::exec_request_plan_approval(state, source, &ws, run_ctx, &args).await
+                    fs_tools::exec_request_plan_approval(state, source, &ws, &args).await
                 }
                 other => Err(format!("Tool tidak dikenal: {other}")),
             }

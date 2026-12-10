@@ -36,41 +36,6 @@ pub async fn enforce_guardrail_gate(
     enforce_guardrail_gate_for_workspace(state, source, tool_name, args, is_read_only, None).await
 }
 
-pub(crate) async fn enforce_run_mode_gate(
-    state: &AppState,
-    run_ctx: Option<&crate::agent_manager::RunContext>,
-    tool_name: &str,
-    is_read_only: bool,
-) -> Result<(), String> {
-    let Some(ctx) = run_ctx else {
-        return Ok(());
-    };
-    if !is_read_only
-        && matches!(
-            ctx.execution_mode.as_str(),
-            "read_only_subagent" | "delegated_read_only"
-        )
-    {
-        return Err(format!(
-            "Diblokir oleh Sandbox Read-Only: tool mutatif '{tool_name}' tidak diizinkan."
-        ));
-    }
-    if !is_read_only
-        && ctx.execution_mode == "plan_first"
-        && !matches!(tool_name, "upsert_artifact" | "request_plan_approval")
-        && !state
-            .artifact_store
-            .is_plan_approved(&ctx.workspace_clean_path, &ctx.session_id)
-            .await
-    {
-        return Err(
-            "Mode Plan-First aktif: buat Implementation Plan via upsert_artifact lalu panggil request_plan_approval. Tunggu persetujuan user sebelum mengedit kode."
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
 pub async fn enforce_guardrail_gate_for_workspace(
     state: &AppState,
     source: &str,
@@ -175,26 +140,6 @@ pub async fn enforce_guardrail_gate_with_run_status(
             pending.insert(request_id.clone(), (info.clone(), tx));
         }
 
-        if let Some(acp_res) = state.acp_bridge.request_permission(&info).await {
-            let mut pending = state.pending_tool_approvals.write().await;
-            pending.remove(&request_id);
-            return match acp_res {
-                Ok(ToolApprovalDecision::ApproveOnce) => Ok(()),
-                Ok(ToolApprovalDecision::ApproveForSession) => {
-                    state
-                        .session_approved_tools
-                        .write()
-                        .await
-                        .insert(session_key);
-                    Ok(())
-                }
-                Ok(ToolApprovalDecision::Deny) => {
-                    Err(format!("Eksekusi tool '{tool_name}' ditolak oleh user (ACP HITL)."))
-                }
-                Err(msg) => Err(msg),
-            };
-        }
-
         if let Some(app) = state.app_handle.read().await.clone() {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.unminimize();
@@ -205,34 +150,8 @@ pub async fn enforce_guardrail_gate_with_run_status(
         }
         crate::approval_channel::notify_tool_approval_requested(state, &info).await;
 
-        let res = {
-            if let Some(rid) = run_id {
-                state
-                    .agent_manager
-                    .notify_run_status(
-                        rid,
-                        crate::agent_manager::AgentRunStatus::AwaitingApproval,
-                        format!("Menunggu persetujuan HITL untuk '{}'", tool_name),
-                        Some(format!(
-                            "Pending HITL approval request '{request_id}' for tool '{tool_name}' on Airlock desktop UI"
-                        )),
-                    )
-                    .await;
-            }
-            let out = tokio::time::timeout(Duration::from_secs(90), rx).await;
-            if let Some(rid) = run_id {
-                state
-                    .agent_manager
-                    .notify_run_status(
-                        rid,
-                        crate::agent_manager::AgentRunStatus::Running,
-                        format!("Melanjutkan setelah konfirmasi '{tool_name}'"),
-                        None,
-                    )
-                    .await;
-            }
-            out
-        };
+        let _ = run_id;
+        let res = tokio::time::timeout(Duration::from_secs(90), rx).await;
 
         {
             let mut pending = state.pending_tool_approvals.write().await;

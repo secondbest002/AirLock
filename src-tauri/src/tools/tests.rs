@@ -1005,121 +1005,6 @@ async fn test_patch_and_verify_records_rollback_even_when_verify_promoted() {
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
-#[tokio::test]
-async fn test_plan_first_mode_blocks_mutative_tools_until_approved() {
-    use crate::agent_manager::RunContext;
-    use std::sync::{atomic::AtomicUsize, Arc};
-
-    let temp_dir = std::env::temp_dir().join("smart_mcp_plan_first_gate_test");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).unwrap();
-    fs::write(temp_dir.join("app.rs"), "fn v() -> i32 { 1 }\n").unwrap();
-
-    let state = Arc::new(AppState::new(temp_dir.clone()));
-    let ws = resolve_workspace(&state, None, None).await.unwrap();
-    let run_ctx = RunContext {
-        run_id: "run_plan_test".to_string(),
-        parent_run_id: None,
-        session_id: "sess_plan_1".to_string(),
-        workspace_id: ws.id.clone(),
-        workspace_alias: ws.alias.clone(),
-        workspace_clean_path: ws.clean_path.clone(),
-        execution_mode: "plan_first".to_string(),
-        depth: 0,
-        turn_group_id: "turn_plan_1".to_string(),
-        subagent_counter: Arc::new(AtomicUsize::new(0)),
-        acp_event_tx: None,
-        model_override: None,
-    };
-
-    // 1. Direct surgical_edit is blocked while plan_first & unapproved
-    let blocked = execute_tool_with_run_context(
-        state.clone(),
-        "LocalAgent",
-        "surgical_edit",
-        json!({
-            "path": "app.rs",
-            "edits": [{ "search": "{ 1 }", "replace": "{ 2 }" }]
-        }),
-        None,
-        Some(&run_ctx),
-    )
-    .await;
-    assert!(blocked.is_error);
-    assert!(blocked.text.contains("Mode Plan-First aktif"));
-    assert_eq!(fs::read_to_string(temp_dir.join("app.rs")).unwrap(), "fn v() -> i32 { 1 }\n");
-
-    // 2. Agent creates ImplementationPlan via upsert_artifact and calls request_plan_approval
-    let upsert = execute_tool_with_run_context(
-        state.clone(),
-        "LocalAgent",
-        "upsert_artifact",
-        json!({
-            "kind": "implementation_plan",
-            "title": "Return 2",
-            "content_md": "# Plan\nUpdate app.rs"
-        }),
-        None,
-        Some(&run_ctx),
-    )
-    .await;
-    assert!(!upsert.is_error, "upsert_artifact failed: {}", upsert.text);
-
-    let req = execute_tool_with_run_context(
-        state.clone(),
-        "LocalAgent",
-        "request_plan_approval",
-        json!({ "summary": "Ready for review" }),
-        None,
-        Some(&run_ctx),
-    )
-    .await;
-    assert!(!req.is_error, "request_plan_approval failed: {}", req.text);
-    assert!(req.text.contains("AWAITING_PLAN_APPROVAL"));
-
-    // Still blocked until user approves
-    let still_blocked = execute_tool_with_run_context(
-        state.clone(),
-        "LocalAgent",
-        "surgical_edit",
-        json!({
-            "path": "app.rs",
-            "edits": [{ "search": "{ 1 }", "replace": "{ 2 }" }]
-        }),
-        None,
-        Some(&run_ctx),
-    )
-    .await;
-    assert!(still_blocked.is_error);
-
-    // 3. User approves artifact -> surgical_edit succeeds cleanly!
-    let arts = state
-        .artifact_store
-        .list_session_artifacts(&ws.clean_path, &run_ctx.session_id)
-        .await;
-    state
-        .artifact_store
-        .approve_artifact(&ws.clean_path, &run_ctx.session_id, &arts[0].id)
-        .await
-        .unwrap();
-
-    let allowed = execute_tool_with_run_context(
-        state.clone(),
-        "LocalAgent",
-        "surgical_edit",
-        json!({
-            "path": "app.rs",
-            "edits": [{ "search": "{ 1 }", "replace": "{ 2 }" }]
-        }),
-        None,
-        Some(&run_ctx),
-    )
-    .await;
-    assert!(!allowed.is_error, "Edit should succeed after approve_artifact: {}", allowed.text);
-    assert_eq!(fs::read_to_string(temp_dir.join("app.rs")).unwrap(), "fn v() -> i32 { 2 }\n");
-
-    let _ = fs::remove_dir_all(&temp_dir);
-}
 
 #[tokio::test]
 async fn test_command_execution_policy_allowlist_and_hitl_in_autonomous_mode() {
@@ -1574,15 +1459,6 @@ async fn test_case_insensitive_action_and_op_routing() {
     assert!(is_tool_read_only("run_command", &json!({ "action": "POLL" })));
     assert!(is_tool_read_only("run_command", &json!({ "action": " Poll " })));
     assert!(!is_tool_read_only("run_command", &json!({ "action": "RUN" })));
-    assert!(is_tool_read_only("delegate_local_agent", &json!({ "action": "POLL" })));
-    assert!(is_tool_read_only(
-        "delegate_local_agent",
-        &json!({ "action": "START", "mode": "READ_ONLY" })
-    ));
-    assert!(!is_tool_read_only(
-        "delegate_local_agent",
-        &json!({ "action": "START", "mode": "EXECUTE" })
-    ));
     assert!(is_tool_read_only("session_checkpoint", &json!({ "op": "LOAD" })));
     assert!(is_tool_read_only("session_checkpoint", &json!({ "op": "" })));
     assert!(is_tool_read_only("session_checkpoint", &json!({})));

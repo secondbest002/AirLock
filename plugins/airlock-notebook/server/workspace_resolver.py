@@ -129,16 +129,91 @@ def _lookup_default_workspace_in_configs(
     return None
 
 
+def _candidate_pack_workspaces_files(
+    config_paths: Iterable[Path] | None = None,
+) -> list[Path]:
+    """Locate pack_workspaces.json sibling(s) alongside AirLock config.json candidates."""
+    base_configs = list(config_paths) if config_paths is not None else _candidate_airlock_configs()
+    out: list[Path] = []
+    seen: set[str] = set()
+    for cfg in base_configs:
+        candidate = cfg.parent / "pack_workspaces.json"
+        key = str(candidate)
+        if key not in seen:
+            seen.add(key)
+            out.append(candidate)
+    return out
+
+
+def _lookup_pack_workspace(
+    *,
+    pack_id: str = "notebook",
+    alias: str | None = None,
+    config_paths: Iterable[Path] | None = None,
+) -> Path | None:
+    """Resolve an independent pack workspace from pack_workspaces.json (by alias/id or active default)."""
+    clean_alias = alias.lstrip("@").strip().lower() if alias else ""
+    for pw_path in _candidate_pack_workspaces_files(config_paths=config_paths):
+        if not pw_path.is_file():
+            continue
+        try:
+            data = json.loads(pw_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        packs = data.get("packs")
+        if not isinstance(packs, dict):
+            continue
+        pack_state = packs.get(pack_id)
+        if not isinstance(pack_state, dict):
+            continue
+        workspaces = pack_state.get("workspaces")
+        if not isinstance(workspaces, list) or not workspaces:
+            continue
+
+        if clean_alias:
+            for entry in workspaces:
+                if not isinstance(entry, dict):
+                    continue
+                entry_name = str(entry.get("name") or "").strip().lower()
+                entry_id = str(entry.get("id") or "").strip().lower()
+                if (entry_name == clean_alias or entry_id == clean_alias) and entry.get("path"):
+                    candidate = Path(str(entry["path"])).expanduser().resolve()
+                    if candidate.is_dir():
+                        return candidate
+            continue
+
+        active_id = str(pack_state.get("active_id") or "").strip()
+        if active_id:
+            for entry in workspaces:
+                if isinstance(entry, dict) and str(entry.get("id") or "").strip() == active_id and entry.get("path"):
+                    candidate = Path(str(entry["path"])).expanduser().resolve()
+                    if candidate.is_dir():
+                        return candidate
+        for entry in workspaces:
+            if isinstance(entry, dict) and entry.get("path"):
+                candidate = Path(str(entry["path"])).expanduser().resolve()
+                if candidate.is_dir():
+                    return candidate
+    return None
+
+
 def resolve_workspace_root(
     workspace: str | None = None,
     *,
     config_paths: Iterable[Path] | None = None,
     fallback_root: Path | None = None,
 ) -> Path:
-    """Resolve workspace root: explicit arg (@alias or path) -> AIRLOCK_NOTEBOOK_DEFAULT_ROOT -> fallback -> AirLock default workspace."""
+    """Resolve workspace root: explicit arg (@alias or path) -> AIRLOCK_NOTEBOOK_DEFAULT_ROOT -> fallback -> independent NotebookAir pack workspace -> AirLock default workspace."""
     if workspace and workspace.strip():
         raw = workspace.strip()
         if raw.startswith("@"):
+            pack_resolved = _lookup_pack_workspace(
+                pack_id="notebook", alias=raw, config_paths=config_paths
+            )
+            if pack_resolved is not None:
+                return pack_resolved
             resolved = _lookup_alias_in_configs(raw, config_paths=config_paths)
             if resolved is None:
                 raise WorkspaceSecurityError(f"Unknown AirLock workspace alias: {raw}")
@@ -158,6 +233,10 @@ def resolve_workspace_root(
 
     if fallback_root is not None:
         return Path(fallback_root).expanduser().resolve()
+
+    pack_default = _lookup_pack_workspace(pack_id="notebook", config_paths=config_paths)
+    if pack_default is not None:
+        return pack_default
 
     default_ws = _lookup_default_workspace_in_configs(config_paths=config_paths)
     if default_ws is not None:

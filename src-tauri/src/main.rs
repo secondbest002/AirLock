@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use tauri_mcp_hub::{
-    acp_server, automations, commands, config::AppConfig, jobs, mcp_server, oauth, plugins,
+    automations, commands, config::AppConfig, jobs, mcp_server, oauth, plugins,
     process_util, snapshots, state::AppState, stdio_bridge, tunnel, webmcp_benchmark,
 };
 use std::path::PathBuf;
@@ -53,9 +53,6 @@ fn main() {
     process_util::suppress_windows_error_dialogs();
     if std::env::args().any(|a| a == "--stdio") {
         std::process::exit(stdio_bridge::run_stdio_bridge());
-    }
-    if std::env::args().any(|a| a == "--acp") {
-        std::process::exit(acp_server::run_acp_server());
     }
     if std::env::args().any(|a| a == "--benchmark-webmcp") {
         let json_output = std::env::args().any(|a| a == "--json");
@@ -224,7 +221,6 @@ fn main() {
                             let app_clone = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 st.automations.cancel_all_runs().await;
-                                st.agy_acp.shutdown_all().await;
                                 jobs::stop_all_jobs(&st).await;
                                 st.mcp_hub.shutdown_all().await;
                                 st.lsp_manager.shutdown_all().await;
@@ -262,11 +258,6 @@ fn main() {
             commands::workspace::update_workspace,
             commands::workspace::remove_workspace,
             commands::workspace::set_default_workspace,
-            commands::agent::configure_gemini,
-            commands::agent::clear_agent_history,
-            commands::agent::run_local_agent_turn,
-            commands::agent::resume_local_agent_turn,
-            commands::agent::discard_agent_checkpoint,
             commands::bridge::start_mcp_server,
             commands::bridge::stop_mcp_server,
             commands::bridge::start_tunnel,
@@ -292,15 +283,6 @@ fn main() {
             commands::bridge::clear_http_traffic,
             commands::bridge::run_self_diagnostic,
             commands::workspace::open_in_editor,
-            commands::agent::cancel_local_agent,
-            commands::agent::cancel_agent_run,
-            commands::agent::list_agent_runs,
-            commands::agent::create_agent_worktree,
-            commands::agent::get_worktree_diff,
-            commands::agent::merge_worktree_run,
-            commands::agent::discard_worktree_run,
-            commands::agent::list_agent_worktrees,
-            commands::agent::fetch_gemini_models,
             commands::workspace::set_guardrail_mode,
             commands::bridge::resolve_tool_approval,
             commands::bridge::resolve_mcp_elicitation,
@@ -318,17 +300,6 @@ fn main() {
             commands::bridge::upsert_downstream_mcp,
             commands::bridge::remove_downstream_mcp,
             commands::bridge::refresh_downstream_mcp,
-            commands::agent::configure_agent_provider,
-            commands::agent::fetch_provider_models,
-            commands::agent::list_chat_sessions,
-            commands::agent::save_chat_session,
-            commands::agent::delete_chat_session,
-            commands::agent::list_session_artifacts,
-            commands::agent::add_artifact_comment,
-            commands::agent::resolve_artifact_comment,
-            commands::agent::approve_artifact,
-            commands::agent::request_artifact_changes,
-            commands::agent::export_artifact_to_workspace,
             commands::workspace::list_workflows,
             commands::workspace::get_workspace_hooks_status,
             commands::workspace::trust_workspace_hooks,
@@ -349,6 +320,10 @@ fn main() {
             commands::plugins::purge_plugin_runtime,
             commands::plugins::uninstall_plugin,
             commands::plugins::invoke_pack_tool,
+            commands::plugins::list_pack_workspaces,
+            commands::plugins::add_pack_workspace,
+            commands::plugins::set_active_pack_workspace,
+            commands::plugins::remove_pack_workspace,
             commands::plugins::list_bundled_plugins,
             commands::plugins::scan_plugin_or_skills,
             commands::plugins::run_plugin_doctor,
@@ -371,8 +346,8 @@ fn main() {
             commands::memory::list_skill_drafts,
             commands::memory::approve_skill_draft,
             commands::memory::reject_skill_draft,
-            commands::agent::get_agy_status,
-            commands::agent::register_airlock_mcp_in_agy,
+            commands::automations::get_agy_status,
+            commands::automations::register_airlock_mcp_in_agy,
             commands::automations::list_automations,
             commands::automations::upsert_automation,
             commands::automations::toggle_automation,

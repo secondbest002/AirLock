@@ -26,11 +26,6 @@ import {
   toggleUiMode,
 } from "./effects";
 import type {
-  AgentChunkV2Payload,
-  AgentRunSummary,
-  AgentStepV2Payload,
-  AgentThoughtV2Payload,
-  ArtifactDocument,
   AuditAddedPayload,
   CommandPaletteAction,
   DashboardSnapshot,
@@ -43,25 +38,6 @@ import type {
   PendingOAuthInfo,
   PendingToolApproval,
 } from "./types";
-import {
-  appendAgentTextChunkV2,
-  appendAgentThoughtChunkV2,
-  getActiveSessionId,
-  initAgentView,
-  isAgentTurnActive,
-  renderAgentView,
-  renderRunsStrip,
-  runProgrammaticTurn,
-  setExecutionMode,
-  startNewChatSession,
-  updateAgentStepStatusV2,
-} from "./views/agent";
-import {
-  handleArtifactUpdatedEvent,
-  initArtifactsView,
-  renderRunsTab,
-  toggleArtifactsPanel,
-} from "./views/artifacts";
 import { initAuditView, renderAuditList, appendAuditIncremental } from "./views/audit";
 import {
   handleAutomationUpdatedEvent,
@@ -175,9 +151,6 @@ function renderSnapshot(snap: DashboardSnapshot): void {
 
   renderStatusbarMeta(snap);
   renderWorkspaceView(snap, renderSnapshot);
-  if (isFullMode()) {
-    renderAgentView(snap);
-  }
   renderBridgeView(snap, renderSnapshot);
   renderPluginsView(snap, renderSnapshot);
   renderPackHostView(snap);
@@ -186,17 +159,15 @@ function renderSnapshot(snap: DashboardSnapshot): void {
     renderAutomationsView(snap);
   }
 
-  const runs = snap.active_runs ?? [];
-  renderRunsStrip(runs);
-  renderRunsTab(runs);
-
-  const hooksBtn = $("btn-hooks-trust") as HTMLButtonElement;
+  const hooksBtn = document.getElementById("btn-hooks-trust") as HTMLButtonElement | null;
   const hs = snap.hooks_status;
-  if (hs && hs.hooks_file_exists && !hs.trusted) {
-    hooksBtn.hidden = false;
-    hooksBtn.textContent = hs.hash_changed ? "Hooks: Changed" : "Hooks: Untrusted";
-  } else {
-    hooksBtn.hidden = true;
+  if (hooksBtn) {
+    if (hs && hs.hooks_file_exists && !hs.trusted) {
+      hooksBtn.hidden = false;
+      hooksBtn.textContent = hs.hash_changed ? "Hooks: Changed" : "Hooks: Untrusted";
+    } else {
+      hooksBtn.hidden = true;
+    }
   }
 
   for (const pending of snap.pending_oauth_requests ?? []) {
@@ -475,44 +446,6 @@ function buildPaletteActions(): CommandPaletteAction[] {
       },
     },
     {
-      id: "new-chat-session",
-      label: "Start New Local Agent Chat Session",
-      hint: "Local Agent",
-      run: async () => {
-        switchTab("agent");
-        await startNewChatSession();
-      },
-    },
-    {
-      id: "toggle-artifacts-panel",
-      label: "Toggle Artifacts & Runs Panel",
-      hint: "Local Agent",
-      run: () => {
-        switchTab("agent");
-        toggleArtifactsPanel();
-      },
-    },
-    {
-      id: "exec-mode-plan-first",
-      label: "Switch Execution Mode -> Plan First",
-      hint: "Artifacts Gate",
-      run: () => {
-        switchTab("agent");
-        setExecutionMode("plan_first");
-        setToast("Execution Mode: Plan First (butuh approval sebelum edit)");
-      },
-    },
-    {
-      id: "exec-mode-direct",
-      label: "Switch Execution Mode -> Direct",
-      hint: "Fast Coding",
-      run: () => {
-        switchTab("agent");
-        setExecutionMode("direct");
-        setToast("Execution Mode: Direct");
-      },
-    },
-    {
       id: "inspect-workspace-hooks",
       label: "Inspect Workspace Lifecycle Hooks (.airlock/hooks.json)",
       hint: "Trust Gate",
@@ -710,14 +643,14 @@ async function init(): Promise<void> {
     const bridgeBtn = document.getElementById("tab-btn-bridge");
     const hubBtn = document.getElementById("tab-btn-hub");
     const auditBtn = document.getElementById("tab-btn-audit");
-    if (bridgeBtn) bridgeBtn.title = full ? "MCP Bridge (Ctrl+2)" : "MCP Bridge (Ctrl+1)";
-    if (hubBtn) hubBtn.title = full ? "Hub & Tools (Ctrl+3)" : "Hub & Tools (Ctrl+2)";
-    if (auditBtn) auditBtn.title = full ? "Diff & Audit (Ctrl+5)" : "Diff & Audit (Ctrl+3)";
+    if (bridgeBtn) bridgeBtn.title = "MCP Bridge (Ctrl+1)";
+    if (hubBtn) hubBtn.title = "Hub & Tools (Ctrl+2)";
+    if (auditBtn) auditBtn.title = full ? "Diff & Audit (Ctrl+4)" : "Diff & Audit (Ctrl+3)";
 
     if (!full) {
       const activeRail = document.querySelector<HTMLButtonElement>(".rail-btn.active");
       const activeTab = activeRail?.dataset.tab;
-      if (activeTab === "agent" || activeTab === "monitor" || activeTab === "automations") {
+      if (activeTab === "monitor" || activeTab === "automations") {
         switchTab("bridge");
       }
       const activeBridgeSub = document.querySelector<HTMLButtonElement>(
@@ -733,7 +666,6 @@ async function init(): Promise<void> {
         activateSubTab("hub", "aggregator");
       }
     } else if (currentSnapshot) {
-      renderAgentView(currentSnapshot);
       renderAutomationsView(currentSnapshot);
     }
     requestAnimationFrame(syncRailIndicator);
@@ -760,12 +692,6 @@ async function init(): Promise<void> {
     }
   });
 
-  const railNewChat = document.getElementById("btn-rail-new-chat");
-  railNewChat?.addEventListener("click", async () => {
-    switchTab("agent");
-    await startNewChatSession();
-  });
-
   document.querySelectorAll<HTMLButtonElement>(".rail-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.tab) switchTab(btn.dataset.tab);
@@ -788,7 +714,7 @@ async function init(): Promise<void> {
 
   $("btn-open-palette").addEventListener("click", () => openCommandPalette());
 
-  $("btn-hooks-trust").addEventListener("click", async () => {
+  document.getElementById("btn-hooks-trust")?.addEventListener("click", async () => {
     try {
       const status =
         currentSnapshot?.hooks_status ??
@@ -806,11 +732,6 @@ async function init(): Promise<void> {
   initPackHost(getSnap);
   initAuditView(getSnap, refreshDashboard);
   initAutomationsView(getSnap, renderSnapshot);
-  initArtifactsView({
-    getSessionId: getActiveSessionId,
-    onRunPrompt: runProgrammaticTurn,
-  });
-  await initAgentView(renderSnapshot);
 
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -820,12 +741,11 @@ async function init(): Promise<void> {
     }
     const tabMap: Record<string, string> = isFullMode()
       ? {
-          "1": "agent",
-          "2": "bridge",
-          "3": "hub",
-          "4": "monitor",
-          "5": "audit",
-          "6": "automations",
+          "1": "bridge",
+          "2": "hub",
+          "3": "monitor",
+          "4": "audit",
+          "5": "automations",
         }
       : {
           "1": "bridge",
@@ -873,9 +793,6 @@ async function init(): Promise<void> {
           toggleBtn.setAttribute("aria-expanded", "false");
           toggleBtn.focus();
           return;
-        }
-        if (isAgentTurnActive()) {
-          void invoke("cancel_local_agent").catch(() => {});
         }
       }
     }
@@ -949,37 +866,18 @@ async function init(): Promise<void> {
       handleJobUpdatedForModal(event.payload);
     });
 
-    await listen<AgentStepV2Payload>("agent-step-v2", (event) => {
-      updateAgentStepStatusV2(event.payload);
-    });
-
-    await listen<AgentThoughtV2Payload>("agent-thought-v2", (event) => {
-      appendAgentThoughtChunkV2(event.payload);
-    });
-
-    await listen<AgentChunkV2Payload>("agent-chunk-v2", (event) => {
-      appendAgentTextChunkV2(event.payload);
-    });
-
-    await listen<ArtifactDocument>("artifact-updated", (event) => {
-      handleArtifactUpdatedEvent(event.payload);
-    });
-
-    await listen<AgentRunSummary[]>("agent-runs-updated", (event) => {
-      renderRunsStrip(event.payload);
-      renderRunsTab(event.payload);
-    });
-
     await listen<unknown>("automation-updated", () => {
       void handleAutomationUpdatedEvent();
     });
 
     await listen<HooksStatusSummary>("hooks-trust-required", (event) => {
-      const hooksBtn = $("btn-hooks-trust") as HTMLButtonElement;
-      hooksBtn.hidden = false;
-      hooksBtn.textContent = event.payload.hash_changed ? "Hooks: Changed" : "Hooks: Untrusted";
+      const hooksBtn = document.getElementById("btn-hooks-trust") as HTMLButtonElement | null;
+      if (hooksBtn) {
+        hooksBtn.hidden = false;
+        hooksBtn.textContent = event.payload.hash_changed ? "Hooks: Changed" : "Hooks: Untrusted";
+      }
       setToast(
-        `Hooks @${event.payload.workspace_alias} are not trusted yet. Click the Hooks button to inspect.`,
+        `Hooks @${event.payload.workspace_alias} are not trusted yet. Open Command Palette (Ctrl+K) to inspect.`,
         "warn"
       );
     });

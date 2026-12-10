@@ -262,7 +262,6 @@ async fn main() {
     let _ = tokio::signal::ctrl_c().await;
     println!("\n[airlock-headless] Shutting down...");
     state.automations.cancel_all_runs().await;
-    state.agy_acp.shutdown_all().await;
     mcp_server::stop_server(&state).await;
 }
 

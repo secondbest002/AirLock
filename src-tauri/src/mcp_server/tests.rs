@@ -1650,13 +1650,8 @@ async fn test_webmcp_compact_profile_hides_granular_and_dead_tools() {
     assert!(full_names.contains(&"surgical_edit"));
     assert!(full_names.contains(&"project_overview"));
 
-    // 3b. When a Local Agent provider is ready (e.g. local Ollama URL), WebMCP tools/list exposes delegate_local_agent even in compact mode
-    {
-        let mut cfg = state.config.write().await;
-        cfg.agent_provider = "openai_compat".to_string();
-        cfg.openai_base_url = "http://127.0.0.1:11434/v1".to_string();
-    }
-    let compact_with_delegate: Value = client
+    // 3b. Compact WebMCP profile exposes discover_tools and stays within budget (<= 11 tools)
+    let compact_check: Value = client
         .post(format!("http://{addr}/mcp?profile=compact"))
         .bearer_auth(&token)
         .json(&json!({"jsonrpc":"2.0","id":10,"method":"tools/list"}))
@@ -1666,15 +1661,15 @@ async fn test_webmcp_compact_profile_hides_granular_and_dead_tools() {
         .json()
         .await
         .unwrap();
-    let compact_del_names: Vec<&str> = compact_with_delegate["result"]["tools"]
+    let compact_del_names: Vec<&str> = compact_check["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(
-        compact_del_names.contains(&"delegate_local_agent"),
-        "Compact WebMCP should expose delegate_local_agent when provider is ready: {compact_del_names:?}"
+        !compact_del_names.contains(&"delegate_local_agent"),
+        "Retired delegate_local_agent must not be exposed: {compact_del_names:?}"
     );
     assert!(
         compact_del_names.contains(&"discover_tools"),

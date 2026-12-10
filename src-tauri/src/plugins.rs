@@ -3496,6 +3496,215 @@ pub async fn invoke_pack_tool(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackWorkspaceEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_true_pack_ws")]
+    pub exists: bool,
+}
+
+fn default_true_pack_ws() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PackWorkspaceState {
+    pub pack_id: String,
+    pub active_id: Option<String>,
+    pub workspaces: Vec<PackWorkspaceEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct StoredPackWorkspacesFile {
+    #[serde(default)]
+    packs: HashMap<String, PackWorkspaceState>,
+}
+
+fn pack_workspaces_file_path(state: &AppState) -> PathBuf {
+    let base = state
+        .data_dir
+        .clone()
+        .unwrap_or_else(crate::snapshots::default_data_dir);
+    base.join("pack_workspaces.json")
+}
+
+fn load_pack_workspaces_file(path: &Path) -> StoredPackWorkspacesFile {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return StoredPackWorkspacesFile::default();
+    };
+    serde_json::from_str::<StoredPackWorkspacesFile>(&raw).unwrap_or_default()
+}
+
+fn save_pack_workspaces_file(path: &Path, data: &StoredPackWorkspacesFile) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat folder pack_workspaces.json: {e}"))?;
+    }
+    let body = serde_json::to_string_pretty(data)
+        .map_err(|e| format!("Gagal serialisasi pack_workspaces.json: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, body).map_err(|e| format!("Gagal menulis pack_workspaces.json.tmp: {e}"))?;
+    fs::rename(&tmp, path)
+        .or_else(|_| {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp, path)
+        })
+        .map_err(|e| format!("Gagal menyimpan pack_workspaces.json: {e}"))
+}
+
+fn sanitize_pack_key(pack_id: &str) -> Result<String, String> {
+    let clean = pack_id.trim().to_ascii_lowercase();
+    if clean.is_empty()
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("pack_id tidak valid: '{pack_id}'"));
+    }
+    Ok(clean)
+}
+
+fn refresh_pack_ws_state(pack_id: &str, mut st: PackWorkspaceState) -> PackWorkspaceState {
+    st.pack_id = pack_id.to_string();
+    for entry in &mut st.workspaces {
+        entry.exists = Path::new(&entry.path).is_dir();
+    }
+    if let Some(ref aid) = st.active_id {
+        if !st.workspaces.iter().any(|w| &w.id == aid) {
+            st.active_id = st.workspaces.first().map(|w| w.id.clone());
+        }
+    } else if let Some(first) = st.workspaces.first() {
+        st.active_id = Some(first.id.clone());
+    }
+    st
+}
+
+pub async fn list_pack_workspaces(state: &AppState, pack_id: &str) -> Result<PackWorkspaceState, String> {
+    let key = sanitize_pack_key(pack_id)?;
+    let path = pack_workspaces_file_path(state);
+    let file = load_pack_workspaces_file(&path);
+    let st = file.packs.get(&key).cloned().unwrap_or_default();
+    Ok(refresh_pack_ws_state(&key, st))
+}
+
+pub async fn add_pack_workspace(
+    state: &AppState,
+    pack_id: &str,
+    folder_path: &str,
+    display_name: Option<&str>,
+) -> Result<PackWorkspaceState, String> {
+    let key = sanitize_pack_key(pack_id)?;
+    let raw_trimmed = folder_path.trim();
+    if raw_trimmed.is_empty() {
+        return Err("Path folder workspace tidak boleh kosong.".to_string());
+    }
+    let candidate = PathBuf::from(raw_trimmed);
+    if !candidate.is_dir() {
+        return Err(format!("Folder tidak ditemukan: {}", candidate.display()));
+    }
+    let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
+    let clean_path = crate::workspace::clean_path_string(&canon);
+
+    let file_path = pack_workspaces_file_path(state);
+    let mut file = load_pack_workspaces_file(&file_path);
+    let entry_state = file.packs.entry(key.clone()).or_insert_with(|| PackWorkspaceState {
+        pack_id: key.clone(),
+        active_id: None,
+        workspaces: Vec::new(),
+    });
+
+    if let Some(existing) = entry_state
+        .workspaces
+        .iter()
+        .find(|w| crate::workspace::paths_equal(Path::new(&w.path), Path::new(&clean_path)))
+    {
+        entry_state.active_id = Some(existing.id.clone());
+    } else {
+        let derived_name = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                canon
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "Workspace".to_string());
+        let id = format!(
+            "pws_{}_{}",
+            key,
+            &uuid::Uuid::new_v4().to_string().replace('-', "")[..8]
+        );
+        entry_state.workspaces.push(PackWorkspaceEntry {
+            id: id.clone(),
+            name: derived_name,
+            path: clean_path,
+            exists: true,
+        });
+        entry_state.active_id = Some(id);
+    }
+
+    let updated = refresh_pack_ws_state(&key, entry_state.clone());
+    file.packs.insert(key.clone(), updated.clone());
+    save_pack_workspaces_file(&file_path, &file)?;
+    Ok(updated)
+}
+
+pub async fn set_active_pack_workspace(
+    state: &AppState,
+    pack_id: &str,
+    workspace_id: &str,
+) -> Result<PackWorkspaceState, String> {
+    let key = sanitize_pack_key(pack_id)?;
+    let target_id = workspace_id.trim();
+    let file_path = pack_workspaces_file_path(state);
+    let mut file = load_pack_workspaces_file(&file_path);
+    let entry_state = file.packs.entry(key.clone()).or_insert_with(|| PackWorkspaceState {
+        pack_id: key.clone(),
+        active_id: None,
+        workspaces: Vec::new(),
+    });
+
+    if !entry_state.workspaces.iter().any(|w| w.id == target_id) {
+        return Err(format!("Pack workspace tidak ditemukan: '{target_id}'"));
+    }
+    entry_state.active_id = Some(target_id.to_string());
+    let updated = refresh_pack_ws_state(&key, entry_state.clone());
+    file.packs.insert(key.clone(), updated.clone());
+    save_pack_workspaces_file(&file_path, &file)?;
+    Ok(updated)
+}
+
+pub async fn remove_pack_workspace(
+    state: &AppState,
+    pack_id: &str,
+    workspace_id: &str,
+) -> Result<PackWorkspaceState, String> {
+    let key = sanitize_pack_key(pack_id)?;
+    let target_id = workspace_id.trim();
+    let file_path = pack_workspaces_file_path(state);
+    let mut file = load_pack_workspaces_file(&file_path);
+    let entry_state = file.packs.entry(key.clone()).or_insert_with(|| PackWorkspaceState {
+        pack_id: key.clone(),
+        active_id: None,
+        workspaces: Vec::new(),
+    });
+
+    entry_state.workspaces.retain(|w| w.id != target_id);
+    if entry_state.active_id.as_deref() == Some(target_id) {
+        entry_state.active_id = entry_state.workspaces.first().map(|w| w.id.clone());
+    }
+    let updated = refresh_pack_ws_state(&key, entry_state.clone());
+    file.packs.insert(key.clone(), updated.clone());
+    save_pack_workspaces_file(&file_path, &file)?;
+    Ok(updated)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BundledPluginCandidate {
     pub name: String,
