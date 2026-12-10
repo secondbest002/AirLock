@@ -2842,3 +2842,303 @@
     width: 100%;
   }
 }
+
+/* ============================================================================
+   PHASE 4: GRAPHITE MINIMALIST — LIVE MONITOR & DIFF & AUDIT
+   ============================================================================ */
+
+/* --- Live Monitor (#panel-monitor) --- */
+#panel-monitor .md-inline-code {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+#panel-monitor .btn-primary {
+  background: light-dark(#18181b, #f4f4f5);
+  color: light-dark(#ffffff, #0b0b0d);
+  border: 1px solid light-dark(#18181b, #f4f4f5);
+  font-weight: 600;
+}
+
+#panel-monitor .btn-primary:hover:not(:disabled) {
+  background: light-dark(#27272a, #e4e4e7);
+  border-color: light-dark(#27272a, #e4e4e7);
+}
+
+#panel-monitor .btn-danger {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+#panel-monitor .btn-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--status-danger) 12%, transparent);
+  color: var(--status-danger);
+  border-color: color-mix(in oklab, var(--status-danger) 35%, transparent);
+}
+
+#panel-monitor .monitor-telemetry-band {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+#panel-monitor .monitor-signal-strip {
+  padding: 12px 16px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+#panel-monitor .monitor-strip-metrics {
+  gap: 0;
+}
+
+#panel-monitor .monitor-kv {
+  padding: 2px 12px;
+  border: 0;
+  border-right: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+#panel-monitor .monitor-kv:first-child {
+  padding-left: 2px;
+}
+
+#panel-monitor .monitor-kv:last-child {
+  border-right: 0;
+  padding-right: 2px;
+}
+
+#panel-monitor .monitor-kv-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+#panel-monitor .sparkline-panel {
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in oklab, var(--bg-rail) 60%, transparent);
+  gap: 6px;
+}
+
+#panel-monitor .spark-kpi {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+#panel-monitor .monitor-table-section {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+#panel-monitor .monitor-traffic-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  max-height: 300px;
+}
+
+#panel-monitor .traffic-table th {
+  background: var(--bg-rail);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+#panel-monitor .traffic-table td {
+  border-bottom: 1px solid color-mix(in oklab, var(--border-subtle) 65%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+#panel-monitor .traffic-table tbody tr:hover td {
+  background: color-mix(in oklab, var(--bg-elevated) 55%, transparent);
+}
+
+#panel-monitor .monitor-bottom-split {
+  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+  gap: 14px;
+}
+
+#panel-monitor .monitor-subpanel {
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+#panel-monitor .monitor-subpanel-bordered {
+  border-left: 1px solid var(--border-subtle);
+}
+
+#panel-monitor .job-card,
+#panel-monitor .lsp-chip-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
+}
+
+#panel-monitor .job-card:hover {
+  border-color: var(--border-default);
+  background: color-mix(in oklab, var(--bg-elevated) 70%, var(--bg-rail));
+}
+
+/* --- Diff & Audit (#panel-audit) --- */
+#panel-audit .btn-primary {
+  background: light-dark(#18181b, #f4f4f5);
+  color: light-dark(#ffffff, #0b0b0d);
+  border: 1px solid light-dark(#18181b, #f4f4f5);
+  font-weight: 600;
+}
+
+#panel-audit .btn-primary:hover:not(:disabled) {
+  background: light-dark(#27272a, #e4e4e7);
+  border-color: light-dark(#27272a, #e4e4e7);
+}
+
+#panel-audit .btn-danger {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+#panel-audit .btn-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--status-danger) 12%, transparent);
+  color: var(--status-danger);
+  border-color: color-mix(in oklab, var(--status-danger) 35%, transparent);
+}
+
+#panel-audit .btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#panel-audit .audit-list-pane {
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border-subtle);
+  padding: 14px 12px;
+}
+
+#panel-audit .audit-item {
+  padding: 9px 10px 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+#panel-audit .audit-item:hover {
+  background: color-mix(in oklab, var(--bg-surface) 80%, transparent);
+  border-color: color-mix(in oklab, var(--border-subtle) 65%, transparent);
+}
+
+#panel-audit .audit-item.selected {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+}
+
+#panel-audit .audit-item.selected::before {
+  width: 2px;
+  top: 8px;
+  bottom: 8px;
+  background: light-dark(#18181b, #f4f4f5);
+}
+
+#panel-audit .audit-tool-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+#panel-audit .audit-ws-pill {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+#panel-audit .audit-tok-pill {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+#panel-audit .diff-pane {
+  background: var(--bg-canvas);
+}
+
+#panel-audit .diff-pane-header {
+  padding: 10px 16px;
+  background: var(--bg-rail);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+#panel-audit .diff-mode-toggle {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 2px;
+}
+
+#panel-audit .diff-mode-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+#panel-audit .diff-viewer {
+  background: light-dark(#fafafa, #0b0b0d);
+  padding: 10px 0;
+  line-height: 1.55;
+}
+
+#panel-audit .diff-hunk {
+  color: var(--text-secondary);
+  background: light-dark(#f4f4f5, #141418);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-weight: 500;
+}
+
+#panel-audit .diff-add {
+  background: light-dark(rgba(16, 185, 129, 0.11), rgba(16, 185, 129, 0.11));
+  color: light-dark(#065f46, #a7f3d0);
+  box-shadow: inset 2px 0 0 light-dark(#10b981, #34d399);
+}
+
+#panel-audit .diff-del {
+  background: light-dark(rgba(239, 68, 68, 0.11), rgba(239, 68, 68, 0.11));
+  color: light-dark(#991b1b, #fecaca);
+  box-shadow: inset 2px 0 0 light-dark(#ef4444, #f87171);
+}
+
+#panel-audit .diff-summary-pre {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+@media (max-width: 980px) {
+  #panel-monitor .monitor-telemetry-band {
+    grid-template-columns: 1fr;
+  }
+
+  #panel-monitor .monitor-signal-strip {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  #panel-monitor .monitor-bottom-split {
+    grid-template-columns: 1fr;
+  }
+}
