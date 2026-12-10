@@ -598,25 +598,27 @@ function buildWindowMaxIcon(maximized: boolean): SVGSVGElement {
   svg.setAttribute("stroke", "currentColor");
   svg.setAttribute("stroke-width", "1.2");
   svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("width", "8");
+  svg.setAttribute("height", "8");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
 
   if (maximized) {
-    const front = document.createElementNS(svgNs, "rect");
-    front.setAttribute("x", "2");
-    front.setAttribute("y", "4");
-    front.setAttribute("width", "6");
-    front.setAttribute("height", "6");
-    front.setAttribute("rx", "0.8");
-    const back = document.createElementNS(svgNs, "path");
-    back.setAttribute("d", "M4 4V2.5a.5.5 0 0 1 .5-.5H9.5a.5.5 0 0 1 .5.5V7.5a.5.5 0 0 1-.5.5H8");
-    svg.append(back, front);
+    const minus = document.createElementNS(svgNs, "path");
+    minus.setAttribute("d", "M3.5 8.5L8.5 3.5M4.5 3.5h4v4");
+    svg.append(minus);
   } else {
-    const rect = document.createElementNS(svgNs, "rect");
-    rect.setAttribute("x", "2");
-    rect.setAttribute("y", "2");
-    rect.setAttribute("width", "8");
-    rect.setAttribute("height", "8");
-    rect.setAttribute("rx", "1");
-    svg.appendChild(rect);
+    const h = document.createElementNS(svgNs, "line");
+    h.setAttribute("x1", "2.5");
+    h.setAttribute("y1", "6");
+    h.setAttribute("x2", "9.5");
+    h.setAttribute("y2", "6");
+    const v = document.createElementNS(svgNs, "line");
+    v.setAttribute("x1", "6");
+    v.setAttribute("y1", "2.5");
+    v.setAttribute("x2", "6");
+    v.setAttribute("y2", "9.5");
+    svg.append(h, v);
   }
   return svg;
 }
@@ -659,6 +661,13 @@ function initFramelessWindowControls(): void {
   });
   spacer?.addEventListener("dblclick", () => {
     void win.toggleMaximize().then(() => syncMaxState()).catch(() => {});
+  });
+
+  window.addEventListener("blur", () => {
+    controls.classList.add("is-unfocused");
+  });
+  window.addEventListener("focus", () => {
+    controls.classList.remove("is-unfocused");
   });
 
   void syncMaxState();
