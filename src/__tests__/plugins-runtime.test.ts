@@ -137,7 +137,7 @@ describe("Blueprint 24 Phase 2 — Isolated Runtime, Extras & True Purge UI", ()
     const tbody = document.getElementById("plugins-body")!;
     expect(tbody.querySelector("script")).toBeNull();
     expect(tbody.querySelector("img")).toBeNull();
-    expect(tbody.textContent).toContain("Runtime Ready");
+    expect(tbody.textContent).toContain("Ready");
     expect(tbody.textContent).toContain("152.0 MB");
 
     const buttons = Array.from(tbody.querySelectorAll("button")).map((b) =>

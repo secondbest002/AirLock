@@ -21,18 +21,14 @@ let skillFilter: SkillFilter = "all";
 let skillSearchQuery = "";
 let sourceMode: "local" | "git" = "local";
 
-function formatPluginSourceCompact(source: string): string {
-  const trimmed = source.trim();
-  if (!trimmed) return "—";
-  if (trimmed.startsWith("local:")) {
-    const rawPath = trimmed.slice(6).replace(/\\/g, "/");
-    const parts = rawPath.split("/").filter(Boolean);
-    if (parts.length >= 2) {
-      return `local · …/${parts.slice(-2).join("/")}`;
-    }
-    return `local · ${rawPath}`;
+function formatPluginSourceTag(source: string): string {
+  const trimmed = source.trim().toLowerCase();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("local:")) return "local";
+  if (trimmed.startsWith("git:") || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return "git";
   }
-  return trimmed;
+  return trimmed.split(":")[0] || "local";
 }
 let activePreview: PluginInstallPreview | null = null;
 let editingSecretsPluginId: string | null = null;
@@ -265,7 +261,7 @@ function renderBundledPacksUi(installedPlugins?: PluginSummary[]): void {
         nameRow.appendChild(nameTxt);
         if (cand.pack_id) {
           const packPill = document.createElement("span");
-          packPill.className = "badge badge-info";
+          packPill.className = "badge badge-muted";
           packPill.textContent = `pack=${cand.pack_id}`;
           nameRow.appendChild(packPill);
         }
@@ -635,7 +631,7 @@ function renderPluginsTable(
   if (plugins.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 6;
+    td.colSpan = 5;
     td.className = "traffic-empty";
     td.textContent = "No Agent Plugins installed yet.";
     tr.appendChild(td);
@@ -648,27 +644,38 @@ function renderPluginsTable(
 
     const tdName = document.createElement("td");
     tdName.dataset.label = "Plugin";
-    const title = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "plugin-title-row";
+    const title = document.createElement("span");
     title.className = "client-name cell-truncate";
     title.title = `${plg.name} v${plg.version}`;
-    title.textContent = `${plg.name} v${plg.version}`;
+    title.textContent = plg.name;
+    const ver = document.createElement("span");
+    ver.className = "plugin-version-tag";
+    ver.textContent = `v${plg.version}`;
+    titleRow.append(title, ver);
+
+    const srcKind = formatPluginSourceTag(plg.source);
+    if (srcKind) {
+      const sep = document.createElement("span");
+      sep.className = "plugin-title-sep";
+      sep.setAttribute("aria-hidden", "true");
+      sep.textContent = "·";
+      const srcTag = document.createElement("span");
+      srcTag.className = "plugin-source-tag";
+      srcTag.title = plg.source;
+      srcTag.textContent = srcKind;
+      titleRow.append(sep, srcTag);
+    }
+
     const desc = document.createElement("div");
     desc.className = "client-sub cell-truncate";
     desc.title = plg.description || plg.id;
     desc.textContent = plg.description || plg.id;
-    tdName.append(title, desc);
-
-    const tdSrc = document.createElement("td");
-    tdSrc.dataset.label = "Source";
-    tdSrc.className = "mono-cell";
-    const srcSpan = document.createElement("span");
-    srcSpan.className = "cell-truncate plugin-source-compact";
-    srcSpan.title = plg.source;
-    srcSpan.textContent = formatPluginSourceCompact(plg.source);
-    tdSrc.appendChild(srcSpan);
+    tdName.append(titleRow, desc);
 
     const tdAssets = document.createElement("td");
-    tdAssets.dataset.label = "Assets / Runtime";
+    tdAssets.dataset.label = "Assets & Runtime";
     tdAssets.className = "mono-cell";
     const assetsText = document.createElement("div");
     assetsText.textContent = `${plg.mcp_servers_count} MCP · ${plg.skills_count} Skill`;
@@ -676,12 +683,13 @@ function renderPluginsTable(
 
     if (plg.runtime_kind) {
       const rtMeta = document.createElement("div");
-      rtMeta.className = "plugin-runtime-meta";
+      rtMeta.className = "plugin-runtime-inline";
 
       const rtInfo = formatRuntimeStatusBadge(plg.runtime_status);
-      const rtBadge = document.createElement("span");
-      rtBadge.className = rtInfo.cls;
-      rtBadge.textContent = rtInfo.label;
+      const rtStatusKey = (plg.runtime_status ?? "").trim().toLowerCase();
+      const rtState = document.createElement("span");
+      rtState.className = `plugin-runtime-state is-${rtStatusKey || "idle"}`;
+      rtState.textContent = rtInfo.label === "Runtime Ready" ? "Ready" : rtInfo.label;
 
       const initialUsage: PluginDiskUsage =
         (plg.total_disk_bytes ?? 0) > 0
@@ -698,18 +706,23 @@ function renderPluginsTable(
       if ((plg.total_disk_bytes ?? 0) > 0) {
         diskUsageCache.set(plg.id, initialUsage);
       }
-      const diskBadge = document.createElement("span");
-      diskBadge.className = "badge badge-muted plugin-disk-badge";
-      diskBadge.textContent = formatBytesCompact(initialUsage.total_bytes);
-      diskBadge.title = `Runtime: ${formatBytesCompact(initialUsage.runtime_bytes)} · Cache: ${formatBytesCompact(initialUsage.cache_bytes)}`;
+      const rtSep = document.createElement("span");
+      rtSep.className = "plugin-runtime-sep";
+      rtSep.setAttribute("aria-hidden", "true");
+      rtSep.textContent = "·";
+
+      const diskLabel = document.createElement("span");
+      diskLabel.className = "plugin-disk-inline";
+      diskLabel.textContent = formatBytesCompact(initialUsage.total_bytes);
+      diskLabel.title = `Runtime: ${formatBytesCompact(initialUsage.runtime_bytes)} · Cache: ${formatBytesCompact(initialUsage.cache_bytes)}`;
 
       if (!diskUsageCache.has(plg.id) && !diskUsagePending.has(plg.id)) {
         diskUsagePending.add(plg.id);
         void invoke<PluginDiskUsage>("get_plugin_disk_usage", { pluginId: plg.id })
           .then((usage) => {
             diskUsageCache.set(plg.id, usage);
-            diskBadge.textContent = formatBytesCompact(usage.total_bytes);
-            diskBadge.title = `Runtime: ${formatBytesCompact(usage.runtime_bytes)} · Cache: ${formatBytesCompact(usage.cache_bytes)}`;
+            diskLabel.textContent = formatBytesCompact(usage.total_bytes);
+            diskLabel.title = `Runtime: ${formatBytesCompact(usage.runtime_bytes)} · Cache: ${formatBytesCompact(usage.cache_bytes)}`;
           })
           .catch(() => {
             // keep initial disk summary if backend probe fails
@@ -719,7 +732,7 @@ function renderPluginsTable(
           });
       }
 
-      rtMeta.append(rtBadge, diskBadge);
+      rtMeta.append(rtState, rtSep, diskLabel);
       tdAssets.appendChild(rtMeta);
     }
 
@@ -994,7 +1007,7 @@ function renderPluginsTable(
     actWrap.appendChild(overflowDetails);
 
     tdAct.appendChild(actWrap);
-    tr.append(tdName, tdSrc, tdAssets, tdSecrets, tdStatus, tdAct);
+    tr.append(tdName, tdAssets, tdSecrets, tdStatus, tdAct);
     tbody.appendChild(tr);
   }
 }

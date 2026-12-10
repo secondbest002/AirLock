@@ -174,7 +174,7 @@ function renderAutomationsList(): void {
     trigBadge.className = "badge badge-muted";
     trigBadge.textContent = formatTriggerSummary(auto);
     const actBadge = document.createElement("span");
-    actBadge.className = "badge badge-info";
+    actBadge.className = "badge badge-muted";
     actBadge.textContent = formatActionLabel(auto.action_kind);
     titleWrap.append(title, trigBadge, actBadge);
 

@@ -1077,7 +1077,6 @@
                     <table class="traffic-table hub-table hub-table-plugins">
                       <colgroup>
                         <col class="col-plg-name" />
-                        <col class="col-plg-src" />
                         <col class="col-plg-assets" />
                         <col class="col-plg-secrets" />
                         <col class="col-plg-status" />
@@ -1086,16 +1085,15 @@
                       <thead>
                         <tr>
                           <th scope="col">Plugin</th>
-                          <th scope="col">Source</th>
-                          <th scope="col">Assets / Runtime</th>
+                          <th scope="col">Assets &amp; Runtime</th>
                           <th scope="col">Secrets</th>
                           <th scope="col">Status</th>
-                          <th scope="col">Action</th>
+                          <th scope="col" class="col-align-right">Action</th>
                         </tr>
                       </thead>
                       <tbody id="plugins-body">
                         <tr>
-                          <td colspan="6" class="traffic-empty">No Agent Plugins installed yet.</td>
+                          <td colspan="5" class="traffic-empty">No Agent Plugins installed yet.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1655,20 +1653,22 @@
     </dialog>
 
     <!-- Add Downstream MCP Server Modal -->
-    <dialog id="add-mcp-dialog" closedby="any" class="modal-dialog" aria-labelledby="add-mcp-title">
+    <dialog id="add-mcp-dialog" closedby="any" class="modal-dialog modal-dialog-mcp" aria-labelledby="add-mcp-title">
       <form id="add-mcp-form">
         <div class="modal-header">
           <h2 id="add-mcp-title" class="card-heading">Add Downstream MCP Server</h2>
           <p class="card-desc">Connect an HTTP/SSE MCP server or stdio CLI process to merge into <code class="md-inline-code">tools/list</code>.</p>
         </div>
         <div class="modal-body">
-          <div class="form-group">
-            <label for="mcp-name">Server Name</label>
-            <input id="mcp-name" type="text" class="mono-input" required placeholder="e.g. GitHub / Context7 / Postgres" />
-          </div>
-          <div class="form-group">
-            <label for="mcp-namespace">Namespace Prefix (ASCII lowercase/digits)</label>
-            <input id="mcp-namespace" type="text" class="mono-input" required placeholder="e.g. github" spellcheck="false" />
+          <div class="modal-form-grid">
+            <div class="form-group">
+              <label for="mcp-name">Server Name</label>
+              <input id="mcp-name" type="text" class="mono-input" required placeholder="e.g. GitHub / Context7 / Postgres" />
+            </div>
+            <div class="form-group">
+              <label for="mcp-namespace">Namespace Prefix (ASCII lowercase/digits)</label>
+              <input id="mcp-namespace" type="text" class="mono-input" required placeholder="e.g. github" spellcheck="false" />
+            </div>
           </div>
           <div class="form-group">
             <label for="mcp-transport">Transport</label>
@@ -1677,7 +1677,7 @@
               <option value="stdio">Local Stdio Subprocess</option>
             </select>
           </div>
-          <div id="mcp-http-fields">
+          <div id="mcp-http-fields" class="modal-form-grid">
             <div class="form-group">
               <label for="mcp-url">Endpoint URL</label>
               <input id="mcp-url" type="url" class="mono-input" placeholder="https://example.com/mcp" spellcheck="false" />
@@ -1688,28 +1688,32 @@
             </div>
           </div>
           <div id="mcp-stdio-fields" hidden>
-            <div class="form-group">
-              <label for="mcp-command">Command Executable</label>
-              <input id="mcp-command" type="text" class="mono-input" placeholder="npx / uvx / python" spellcheck="false" />
+            <div class="modal-form-grid">
+              <div class="form-group">
+                <label for="mcp-command">Command Executable</label>
+                <input id="mcp-command" type="text" class="mono-input" placeholder="npx / uvx / python" spellcheck="false" />
+              </div>
+              <div class="form-group">
+                <label for="mcp-idle-timeout">Idle Auto-Recycle (seconds, 0 = disabled)</label>
+                <input id="mcp-idle-timeout" type="number" min="0" step="30" value="0" class="mono-input" placeholder="0 (e.g. 600 for 10 minutes)" />
+              </div>
             </div>
             <div class="form-group">
               <label for="mcp-args">Arguments (space or comma separated)</label>
               <input id="mcp-args" type="text" class="mono-input" placeholder="-y @modelcontextprotocol/server-filesystem C:\path" spellcheck="false" />
             </div>
+          </div>
+          <div class="modal-form-grid">
             <div class="form-group">
-              <label for="mcp-idle-timeout">Idle Auto-Recycle (seconds, 0 = disabled)</label>
-              <input id="mcp-idle-timeout" type="number" min="0" step="30" value="0" class="mono-input" placeholder="0 (e.g. 600 for 10 minutes)" />
+              <label for="mcp-tools-include">Tools Include Glob (Optional)</label>
+              <input id="mcp-tools-include" type="text" class="mono-input" placeholder="empty = all, e.g. list_*, *_issue*" spellcheck="false" />
+            </div>
+            <div class="form-group">
+              <label for="mcp-tools-exclude">Tools Exclude Glob (Optional)</label>
+              <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="e.g. delete_*, drop_*" spellcheck="false" />
             </div>
           </div>
-          <div class="form-group">
-            <label for="mcp-tools-include">Tools Include Glob (Optional, comma separated)</label>
-            <input id="mcp-tools-include" type="text" class="mono-input" placeholder="empty = all tools, e.g. list_*, *_issue*" spellcheck="false" />
-          </div>
-          <div class="form-group">
-            <label for="mcp-tools-exclude">Tools Exclude Glob (Optional, comma separated)</label>
-            <input id="mcp-tools-exclude" type="text" class="mono-input" placeholder="e.g. delete_*, drop_*" spellcheck="false" />
-          </div>
-          <div class="form-group">
+          <div class="form-group form-group-last">
             <label class="checkbox-row" for="mcp-lazy">
               <input id="mcp-lazy" type="checkbox" />
               <span>Lazy Start (use cached schema at startup, spawn on first tool call)</span>

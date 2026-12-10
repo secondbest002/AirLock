@@ -468,6 +468,40 @@
   width: min(580px, calc(100vw - 32px));
 }
 
+.modal-dialog-mcp {
+  width: min(580px, calc(100vw - 32px));
+}
+
+.modal-dialog .md-inline-code {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.modal-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.modal-form-grid[hidden] {
+  display: none;
+}
+
+.modal-body .form-group-last {
+  margin-bottom: 0;
+}
+
+@media (max-width: 560px) {
+  .modal-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .modal-header-row {
   display: flex;
   align-items: flex-start;
