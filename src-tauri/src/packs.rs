@@ -107,14 +107,14 @@ pub async fn list_airpacks(state: &AppState) -> Vec<AirPackDescriptor> {
             .or_else(|| {
                 plg.ui
                     .as_ref()
-                    .map(|u| u.title.clone())
+                    .and_then(|u| u.title.clone())
                     .filter(|s| !s.trim().is_empty())
             })
             .unwrap_or_else(|| plg.name.clone());
         let nav_group = plg
             .ui
             .as_ref()
-            .map(|u| u.nav_group.clone())
+            .and_then(|u| u.nav_group.clone())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "apps".to_string());
         let ui_kind = if plg.ui.is_some() {
@@ -343,9 +343,9 @@ mod tests {
                 runtime: None,
                 ui: Some(PluginUiManifest {
                     entry: "ui/index.html".to_string(),
-                    title: "NotebookAir".to_string(),
+                    title: Some("NotebookAir".to_string()),
                     icon: Some("book-open".to_string()),
-                    nav_group: "apps".to_string(),
+                    nav_group: Some("apps".to_string()),
                 }),
                 enabled_extras: vec![],
                 runtime_status: "ready".to_string(),
