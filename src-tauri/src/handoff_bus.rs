@@ -1056,22 +1056,31 @@ mod tests {
         std::fs::create_dir_all(&code_dir).unwrap();
         std::fs::create_dir_all(&nb_dir).unwrap();
 
-        let state = AppState::new(code_dir.clone());
+        let mut state = AppState::new(code_dir.clone());
+        state.data_dir = Some(base.join("data"));
         {
             let mut cfg = state.config.write().await;
             cfg.installed_plugins.push(InstalledPluginRecord {
                 id: "plg_notebook".to_string(),
                 name: "airlock-notebook".to_string(),
-                display_name: "NotebookAir".to_string(),
                 version: "0.1.0".to_string(),
                 description: "NotebookAir test plugin".to_string(),
-                source: "bundled".to_string(),
-                install_path: base.join("plugins").to_string_lossy().to_string(),
+                source: "local".to_string(),
+                install_dir: base.join("plugins").to_string_lossy().to_string(),
                 enabled: true,
                 trusted: true,
-                installed_at: AppState::now_timestamp(),
-                skill_names: vec![],
+                manifest_sha256: "abc".to_string(),
                 mcp_server_ids: vec![],
+                required_secrets: vec![],
+                installed_at: AppState::now_timestamp(),
+                source_kind: "local".to_string(),
+                source_ref: None,
+                selected_skills: vec![],
+                selected_mcp_servers: vec![],
+                owned_files: Default::default(),
+                last_scan_severity: None,
+                last_scan_hash: None,
+                tool_schema_hashes: Default::default(),
                 pack_id: Some("notebook".to_string()),
                 pack_display_name: Some("NotebookAir".to_string()),
                 pack_builtin_allowlist: vec![],
@@ -1082,11 +1091,8 @@ mod tests {
                     icon: None,
                     nav_group: Some("apps".to_string()),
                 }),
-                source_kind: None,
-                source_ref: None,
-                source_commit: None,
-                security_scan: None,
-                installed_extras: vec![],
+                enabled_extras: vec![],
+                runtime_status: "ready".to_string(),
             });
         }
 
