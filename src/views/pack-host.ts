@@ -340,6 +340,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
   const versionBadge = document.getElementById("pack-host-version");
   const badge = document.getElementById("pack-host-badge");
   const subtitle = document.getElementById("pack-host-subtitle");
+  const iconTile = document.getElementById("pack-host-icon-tile");
   const copyBtn = document.getElementById("btn-pack-copy-webmcp") as HTMLButtonElement | null;
   const reloadBtn = document.getElementById("btn-pack-reload") as HTMLButtonElement | null;
 
@@ -348,7 +349,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
     if (versionBadge) versionBadge.hidden = true;
     if (badge) {
       badge.textContent = "Sandboxed";
-      badge.className = "badge badge-muted";
+      badge.hidden = true;
     }
     if (subtitle) {
       subtitle.textContent = "Isolated micro-UI connected via namespace-pinned AirLock bridge.";
@@ -362,17 +363,23 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
   const title = resolvePluginTitle(plugin);
   const webmcpUrl = buildPackWebMcpUrl(snap, plugin.pack_id);
   if (heading) heading.textContent = title;
+  if (iconTile) {
+    const iconSvg = createPackIcon(plugin.ui_icon);
+    iconSvg.setAttribute("width", "16");
+    iconSvg.setAttribute("height", "16");
+    iconTile.replaceChildren(iconSvg);
+  }
   if (versionBadge) {
     versionBadge.textContent = `v${plugin.version}`;
-    versionBadge.hidden = !plugin.version;
+    versionBadge.hidden = true;
   }
   if (badge) {
     badge.textContent = plugin.pack_id ? `Pack: ${plugin.pack_id}` : "Sandboxed";
-    badge.className = "badge badge-muted";
+    badge.hidden = true;
   }
   if (subtitle) {
     subtitle.textContent =
-      plugin.description || `Isolated ${title} dashboard (v${plugin.version})`;
+      plugin.description || `Isolated ${title} workspace and tools.`;
   }
   if (copyBtn) {
     copyBtn.hidden = !webmcpUrl;

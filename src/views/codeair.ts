@@ -513,11 +513,8 @@ async function loadCodeAirHandoffs(): Promise<void> {
 
 export function renderCodeAirView(snap: DashboardSnapshot): void {
   const subtitle = document.getElementById("codeair-workspace-subtitle");
-  const activeWs = getActiveCodeWorkspace(snap);
   if (subtitle) {
-    subtitle.textContent = activeWs
-      ? `${activeWs.path}  (@${activeWs.alias})`
-      : "No active CodeAir workspace selected.";
+    subtitle.textContent = "Software engineering workspaces, LSP intelligence, and checkpoints.";
   }
 
   document

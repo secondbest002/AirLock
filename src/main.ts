@@ -109,6 +109,12 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   $("rail-server-label").textContent = snap.server_running ? "Server Online" : "Server Offline";
   $("status-server-badge").textContent = snap.server_running ? `:${snap.server_port}` : "OFF";
   $("rail-port-pill").textContent = `:${snap.server_port}`;
+  const miniDot = document.getElementById("rail-footer-mini-dot");
+  if (miniDot) miniDot.className = `live-dot ${snap.server_running ? "online" : "offline"}`;
+  const miniStatus = document.getElementById("rail-footer-mini-status");
+  if (miniStatus) {
+    miniStatus.textContent = snap.server_running ? `Online · :${snap.server_port}` : "Offline";
+  }
 
   const bridgePill = $("bridge-server-pill");
   const bridgeStatusText = document.getElementById("bridge-server-status-text");
@@ -653,6 +659,40 @@ async function init(): Promise<void> {
 
   document.getElementById("btn-rail-ui-mode")?.addEventListener("click", () => {
     toggleUiMode();
+  });
+
+  const RAIL_FOOTER_COLLAPSED_KEY = "airlock_rail_footer_collapsed";
+  const applyRailFooterCollapsed = (collapsed: boolean): void => {
+    const footerEl = document.getElementById("rail-footer");
+    if (!footerEl) return;
+    footerEl.classList.toggle("is-footer-collapsed", collapsed);
+    document
+      .getElementById("btn-rail-footer-collapse")
+      ?.setAttribute("aria-expanded", String(!collapsed));
+    document
+      .getElementById("btn-rail-footer-expand")
+      ?.setAttribute("aria-expanded", String(!collapsed));
+  };
+  try {
+    applyRailFooterCollapsed(localStorage.getItem(RAIL_FOOTER_COLLAPSED_KEY) === "1");
+  } catch {
+    applyRailFooterCollapsed(false);
+  }
+  document.getElementById("btn-rail-footer-collapse")?.addEventListener("click", () => {
+    applyRailFooterCollapsed(true);
+    try {
+      localStorage.setItem(RAIL_FOOTER_COLLAPSED_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+  });
+  document.getElementById("btn-rail-footer-expand")?.addEventListener("click", () => {
+    applyRailFooterCollapsed(false);
+    try {
+      localStorage.setItem(RAIL_FOOTER_COLLAPSED_KEY, "0");
+    } catch {
+      /* ignore */
+    }
   });
 
   const applyUiModeConstraints = (): void => {

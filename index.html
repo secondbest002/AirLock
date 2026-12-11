@@ -295,14 +295,13 @@
                   aria-controls="panel-codeair"
                   class="rail-btn"
                   data-tab="codeair"
-                  title="CodeAir Studio (?pack=code)"
+                  title="CodeAir Studio"
                 >
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                     <polyline points="16 18 22 12 16 6"></polyline>
                     <polyline points="8 6 2 12 8 18"></polyline>
                   </svg>
                   <span class="rail-label">CodeAir</span>
-                  <span class="rail-pill">code</span>
                 </button>
               </div>
             </div>
@@ -318,56 +317,93 @@
           </div>
 
           <!-- Rail Telemetry Footer -->
-          <div class="rail-footer" aria-live="polite">
+          <div id="rail-footer" class="rail-footer" aria-live="polite">
             <div id="guardrail-track" class="guardrail-track rail-guardrail-track telemetry-full" data-mode="autonomous" role="group" aria-label="Guardrail Mode">
               <div id="guardrail-glider" class="guardrail-glider" aria-hidden="true"></div>
-              <button type="button" class="guardrail-btn" data-guardrail="read_only" aria-pressed="false" title="Read-Only: all mutation and shell tools blocked">Read</button>
-              <button type="button" class="guardrail-btn" data-guardrail="safe_edit" aria-pressed="false" title="Safe Edit: shell, commit, and delete require approval">Safe</button>
-              <button type="button" class="guardrail-btn active" data-guardrail="autonomous" aria-pressed="true" title="Autonomous: run directly inside jailed workspace">Auto</button>
+              <button type="button" class="guardrail-btn" data-guardrail="read_only" aria-pressed="false" aria-label="Read-Only mode" data-tooltip="Read · Read-only" title="Read-Only: all mutation and shell tools blocked">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+              <button type="button" class="guardrail-btn" data-guardrail="safe_edit" aria-pressed="false" aria-label="Safe Edit mode" data-tooltip="Safe · Ask approval" title="Safe Edit: shell, commit, and delete require approval">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+              </button>
+              <button type="button" class="guardrail-btn active" data-guardrail="autonomous" aria-pressed="true" aria-label="Autonomous mode" data-tooltip="Auto · Autonomous" title="Autonomous: run directly inside jailed workspace">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </button>
             </div>
 
-            <div class="rail-telemetry-card">
-              <button
-                id="rail-server-toggle"
-                type="button"
-                class="telemetry-status-btn"
-                title="Click to Start / Stop MCP Server"
-              >
-                <span class="dot-wrap">
-                  <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
-                  <span id="rail-server-label" class="telemetry-full">Server Offline</span>
-                </span>
-                <span id="status-server-badge" class="telemetry-full rail-port-pill">OFF</span>
-              </button>
+            <div class="rail-footer-expanded">
+              <div class="rail-telemetry-card">
+                <div class="rail-telemetry-hdr">
+                  <button
+                    id="rail-server-toggle"
+                    type="button"
+                    class="telemetry-status-btn"
+                    title="Click to Start / Stop MCP Server"
+                  >
+                    <span class="dot-wrap">
+                      <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
+                      <span id="rail-server-label" class="telemetry-full">Server Offline</span>
+                    </span>
+                    <span id="status-server-badge" class="telemetry-full rail-port-pill">OFF</span>
+                  </button>
+                  <button
+                    id="btn-rail-footer-collapse"
+                    type="button"
+                    class="rail-footer-chevron-btn telemetry-full"
+                    aria-label="Hide status details"
+                    aria-expanded="true"
+                    title="Hide status panel"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                </div>
 
-              <div class="telemetry-full rail-telemetry-rows">
-                <div class="telemetry-row">
-                  <span class="telemetry-key">Tunnel</span>
-                  <span id="status-tunnel-badge" class="telemetry-val">Idle</span>
-                </div>
-                <div class="telemetry-row">
-                  <span class="telemetry-key">Tokens Saved</span>
-                  <span id="metric-tokens-saved" class="telemetry-val accent">0</span>
-                </div>
-                <div class="telemetry-row">
-                  <span class="telemetry-key">Turns Saved</span>
-                  <span id="metric-turns-saved" class="telemetry-val">0</span>
+                <div class="telemetry-full rail-telemetry-rows">
+                  <div class="telemetry-row">
+                    <span class="telemetry-key">Tunnel</span>
+                    <span id="status-tunnel-badge" class="telemetry-val">Idle</span>
+                  </div>
+                  <div class="telemetry-row">
+                    <span class="telemetry-key">Tokens Saved</span>
+                    <span id="metric-tokens-saved" class="telemetry-val accent">0</span>
+                  </div>
+                  <div class="telemetry-row">
+                    <span class="telemetry-key">Turns Saved</span>
+                    <span id="metric-turns-saved" class="telemetry-val">0</span>
+                  </div>
                 </div>
               </div>
+
+              <button
+                id="btn-rail-ui-mode"
+                type="button"
+                class="telemetry-status-btn ui-mode-toggle-btn"
+                aria-pressed="false"
+                title="Gemini Focus Mode active — click to show Full Mode"
+              >
+                <span class="dot-wrap">
+                  <span class="ui-mode-icon" aria-hidden="true">✦</span>
+                  <span class="telemetry-full" data-ui-mode-label>Gemini Focus</span>
+                </span>
+                <span class="telemetry-full ui-mode-badge" data-ui-mode-badge>FOCUS</span>
+              </button>
             </div>
 
             <button
-              id="btn-rail-ui-mode"
+              id="btn-rail-footer-expand"
               type="button"
-              class="telemetry-status-btn ui-mode-toggle-btn"
-              aria-pressed="false"
-              title="Gemini Focus Mode active — click to show Full Mode"
+              class="rail-footer-mini-pill telemetry-full"
+              aria-label="Show status details"
+              aria-expanded="false"
+              title="Show status & mode details"
             >
               <span class="dot-wrap">
-                <span class="ui-mode-icon" aria-hidden="true">✦</span>
-                <span class="telemetry-full" data-ui-mode-label>Gemini Focus</span>
+                <span id="rail-footer-mini-dot" class="live-dot offline" aria-hidden="true"></span>
+                <span id="rail-footer-mini-status" class="rail-footer-mini-text">Offline</span>
+                <span class="rail-footer-mini-sep" aria-hidden="true">·</span>
+                <span id="rail-footer-mini-mode" class="rail-footer-mini-mode">FOCUS</span>
               </span>
-              <span class="telemetry-full ui-mode-badge" data-ui-mode-badge>FOCUS</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
             </button>
           </div>
         </aside>
@@ -1417,20 +1453,31 @@
 
           <!-- VIEW 7: SANDBOXED PACK MICRO-UI HOST -->
           <section id="panel-pack-host" role="tabpanel" aria-labelledby="heading-pack-host" class="view-panel pack-host-panel">
-            <div class="view-header pack-host-header">
-              <div class="pack-host-title-block">
-                <div class="title-pill-row">
-                  <h1 id="heading-pack-host" class="view-title" tabindex="-1">Pack App</h1>
-                  <span id="pack-host-version" class="badge badge-muted mono-pill" hidden>v0.0.0</span>
-                  <span id="pack-host-badge" class="badge badge-muted">Sandboxed</span>
+            <div class="view-header pack-host-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div id="pack-host-icon-tile" class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
                 </div>
-                <p id="pack-host-subtitle" class="view-subtitle">Isolated micro-UI connected via namespace-pinned AirLock bridge.</p>
+                <div class="pack-host-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-pack-host" class="view-title" tabindex="-1">Pack App</h1>
+                    <span id="pack-host-version" class="badge badge-muted mono-pill sr-only" hidden>v0.0.0</span>
+                    <span id="pack-host-badge" class="badge badge-muted sr-only" hidden>Sandboxed</span>
+                  </div>
+                  <p id="pack-host-subtitle" class="view-subtitle">Isolated micro-UI connected via namespace-pinned AirLock bridge.</p>
+                </div>
               </div>
-              <div class="btn-row pack-host-actions">
-                <button id="btn-pack-copy-webmcp" type="button" class="btn btn-secondary btn-xs" hidden>Copy WebMCP URL</button>
-                <button id="btn-pack-handoff" type="button" class="btn btn-primary btn-xs">Handoff ↗</button>
-                <button id="btn-pack-reload" type="button" class="btn btn-secondary btn-xs">Reload</button>
-                <button id="btn-pack-settings" type="button" class="btn btn-secondary btn-xs">Plugin Settings</button>
+              <div class="btn-row pack-host-actions pack-unified-actions">
+                <button id="btn-pack-copy-webmcp" type="button" class="btn btn-secondary btn-xs pack-icon-btn" hidden aria-label="Copy WebMCP URL" data-tooltip="Copy WebMCP URL" title="Copy WebMCP URL">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </button>
+                <button id="btn-pack-reload" type="button" class="btn btn-secondary btn-xs pack-icon-btn" aria-label="Reload pack view" data-tooltip="Reload" title="Reload">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                </button>
+                <button id="btn-pack-settings" type="button" class="btn btn-secondary btn-xs pack-icon-btn" aria-label="Plugin Settings" data-tooltip="Plugin Settings" title="Plugin Settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+                </button>
+                <button id="btn-pack-handoff" type="button" class="btn btn-primary btn-xs pack-handoff-btn">Handoff ↗</button>
               </div>
             </div>
             <div id="pack-host-runtime-banner" class="pack-runtime-banner" role="status" aria-live="polite" hidden></div>
@@ -1441,20 +1488,25 @@
 
           <!-- VIEW 8: CODEAIR NATIVE STUDIO (BP-27) -->
           <section id="panel-codeair" role="tabpanel" aria-labelledby="heading-codeair" class="view-panel codeair-panel">
-            <div class="view-header codeair-header">
-              <div class="codeair-title-block">
-                <div class="title-pill-row">
-                  <h1 id="heading-codeair" class="view-title" tabindex="-1">CodeAir</h1>
-                  <span class="badge badge-muted mono-pill">?pack=code</span>
-                  <span class="badge badge-muted">Native Pack</span>
+            <div class="view-header codeair-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
                 </div>
-                <p id="codeair-workspace-subtitle" class="view-subtitle">
-                  Software engineering workspaces, LSP intelligence, background jobs, and checkpoints.
-                </p>
+                <div class="codeair-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-codeair" class="view-title" tabindex="-1">CodeAir</h1>
+                  </div>
+                  <p id="codeair-workspace-subtitle" class="view-subtitle">
+                    Software engineering workspaces, LSP intelligence, and checkpoints.
+                  </p>
+                </div>
               </div>
-              <div class="btn-row codeair-actions">
-                <button id="btn-codeair-copy-url" type="button" class="btn btn-secondary btn-xs">Copy ?pack=code</button>
-                <button id="btn-codeair-handoff" type="button" class="btn btn-primary btn-xs">Handoff ↗</button>
+              <div class="btn-row codeair-actions pack-unified-actions">
+                <button id="btn-codeair-copy-url" type="button" class="btn btn-secondary btn-xs pack-icon-btn" aria-label="Copy WebMCP URL" data-tooltip="Copy WebMCP URL" title="Copy WebMCP URL">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </button>
+                <button id="btn-codeair-handoff" type="button" class="btn btn-primary btn-xs pack-handoff-btn">Handoff ↗</button>
               </div>
             </div>
 

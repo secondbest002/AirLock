@@ -508,6 +508,10 @@ function syncUiModeControls(): void {
       badgeEl.textContent = full ? "FULL" : "FOCUS";
     }
   }
+  const miniModeEl = document.getElementById("rail-footer-mini-mode");
+  if (miniModeEl) {
+    miniModeEl.textContent = currentUiMode === "full" ? "FULL" : "FOCUS";
+  }
 }
 
 function attachAppearanceListeners(): void {

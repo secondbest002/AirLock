@@ -9,57 +9,57 @@
   </head>
   <body>
     <div class="nb-shell">
-      <section class="nb-ws-bar" aria-label="Notebook workspace selector">
-        <div class="nb-ws-left">
-          <span class="nb-ws-label">Notebook Workspace</span>
-          <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
-          <span id="ws-path-hint" class="nb-ws-path" title=""></span>
-        </div>
-        <div class="nb-ws-actions">
+      <div class="nb-nav-row">
+        <nav
+          class="nb-tablist"
+          role="tablist"
+          focusgroup="tablist nomemory"
+          aria-label="NotebookAir sections"
+        >
+          <button
+            type="button"
+            id="tab-corpus"
+            class="nb-tab"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-corpus"
+            focusgroupstart
+          >
+            Corpus
+          </button>
+          <button
+            type="button"
+            id="tab-evidence"
+            class="nb-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-evidence"
+          >
+            Evidence &amp; Matrix
+          </button>
+        </nav>
+
+        <section class="nb-ws-inline" aria-label="Notebook workspace selector">
+          <span class="nb-ws-select-wrap">
+            <svg class="nb-ws-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
+          </span>
+          <span id="ws-path-hint" class="nb-ws-path" title="" hidden></span>
           <button type="button" id="btn-add-ws" class="nb-btn nb-btn-secondary">
-            + Add Folder
+            + Folder
           </button>
           <button type="button" id="btn-remove-ws" class="nb-btn nb-btn-ghost" hidden title="Remove selected notebook folder">
             Remove
           </button>
-          <button type="button" id="btn-refresh" class="nb-btn nb-btn-secondary">
-            Refresh
+          <button type="button" id="btn-refresh" class="nb-btn nb-btn-icon" title="Refresh workspace" aria-label="Refresh workspace">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
           </button>
-        </div>
-      </section>
-
-      <div id="global-status" class="nb-status-bar" role="status" aria-live="polite">
-        Waiting for AirLock host handshake...
+        </section>
       </div>
 
-      <nav
-        class="nb-tablist"
-        role="tablist"
-        focusgroup="tablist nomemory"
-        aria-label="NotebookAir sections"
-      >
-        <button
-          type="button"
-          id="tab-corpus"
-          class="nb-tab"
-          role="tab"
-          aria-selected="true"
-          aria-controls="panel-corpus"
-          focusgroupstart
-        >
-          Corpus
-        </button>
-        <button
-          type="button"
-          id="tab-evidence"
-          class="nb-tab"
-          role="tab"
-          aria-selected="false"
-          aria-controls="panel-evidence"
-        >
-          Evidence &amp; Matrix
-        </button>
-      </nav>
+      <div id="global-status" class="nb-status-bar" role="status" aria-live="polite" hidden>
+        Waiting for AirLock host handshake...
+      </div>
 
       <main class="nb-main">
         <section
