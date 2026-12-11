@@ -1634,9 +1634,9 @@ mod tests {
         std::fs::create_dir_all(&temp_dir).unwrap();
         std::fs::write(temp_dir.join("GEMINI.md"), "Always verify before finishing.").unwrap();
 
-        let state = AppState::new_with_paths(
+        let state = AppState::new_persistent(
             temp_dir.clone(),
-            temp_dir.join("data"),
+            temp_dir.join("auth.json"),
             temp_dir.join("config.json"),
         );
         let ws = crate::workspace::resolve_workspace(&state, None, None)

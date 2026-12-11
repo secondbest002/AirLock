@@ -1821,7 +1821,6 @@ mod init_instructions_tests {
         {
             let mut cfg = state.config.write().await;
             cfg.webmcp_expose_skills = true;
-            cfg.webmcp_enable_delegation = true;
         }
         for mode in [
             WebMcpExecutionMode::Chat,

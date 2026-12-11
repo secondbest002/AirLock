@@ -2045,21 +2045,14 @@ rl.on("line", (line) => {
         };
         {
             let mut rt_map = hub.runtimes.write().await;
-            rt_map.insert(
-                cfg.id.clone(),
-                DownstreamRuntime {
-                    status: "connected".to_string(),
-                    last_error: None,
-                    tools: vec![
-                        json!({"name": "make_request", "description": "HTTP fetch"}),
-                        json!({"name": "browser_fetch_once", "description": "Stealth fetch"}),
-                        json!({"name": "browser_actions", "description": "Chained browser actions"}),
-                        json!({"name": "close_session", "description": "Close session"}),
-                    ],
-                    last_checked: String::new(),
-                    last_used_epoch_secs: 0,
-                },
-            );
+            let entry = rt_map.entry(cfg.id.clone()).or_default();
+            entry.status = "connected".to_string();
+            entry.tools = vec![
+                json!({"name": "make_request", "description": "HTTP fetch"}),
+                json!({"name": "browser_fetch_once", "description": "Stealth fetch"}),
+                json!({"name": "browser_actions", "description": "Chained browser actions"}),
+                json!({"name": "close_session", "description": "Close session"}),
+            ];
         }
         let tools = hub.list_aggregated_tools(&[cfg.clone()]).await;
         let names: Vec<&str> = tools
