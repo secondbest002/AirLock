@@ -905,8 +905,6 @@ pub fn mcp_tools_list_for_profile(
         McpToolProfile::Compact => {
             const COMPACT_TOOLS: &[&str] = &[
                 "list_workspaces",
-                "core_handoff_propose",
-                "core_handoff_list",
                 "discover_tools",
                 "batch_inspect",
                 "multi_surgical_edit",
