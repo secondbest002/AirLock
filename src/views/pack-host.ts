@@ -15,6 +15,7 @@ import {
   type ResolvedAppearancePayload,
 } from "../effects";
 import type { DashboardSnapshot, PackToolCallResult, PluginSummary } from "../types";
+import { openCrossPackHandoffModal } from "./handoff-modal";
 import { startPluginRuntimeSetup } from "./plugins";
 
 interface OpaqueOriginInstance {
@@ -849,6 +850,13 @@ export function initPackHost(getSnap: () => DashboardSnapshot | null): void {
       return;
     }
     void copyToClipboard(url, "WebMCP Pack URL");
+  });
+
+  document.getElementById("btn-pack-handoff")?.addEventListener("click", () => {
+    if (!activePluginId) return;
+    const plg = getUiCapablePlugins(getSnapRef()).find((p) => p.id === activePluginId);
+    const sourcePackId = plg?.pack_id?.trim() || "notebook";
+    void openCrossPackHandoffModal({ sourcePackId });
   });
 
   document.getElementById("btn-pack-reload")?.addEventListener("click", () => {

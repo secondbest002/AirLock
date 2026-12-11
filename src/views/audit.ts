@@ -48,6 +48,7 @@ const narrowDiffQuery =
 let selectedAuditId: string | null = null;
 let auditSearchQuery = "";
 let auditSourceFilter = "ALL";
+let auditPackFilter = "ALL";
 let auditRevertableOnly = false;
 let snapGetterRef: (() => DashboardSnapshot | null) | null = null;
 let diffViewMode: DiffViewMode = (() => {
@@ -212,12 +213,24 @@ function matchesAuditFilter(entry: AuditEntry): boolean {
   if (auditSourceFilter !== "ALL" && entry.source !== auditSourceFilter) {
     return false;
   }
+  if (auditPackFilter !== "ALL") {
+    if (auditPackFilter === "handoff") {
+      if (entry.tool_name !== "cross_pack_handoff" && entry.pack_id !== "handoff") {
+        return false;
+      }
+    } else {
+      const effectivePack = entry.pack_id ?? "core";
+      if (effectivePack !== auditPackFilter) {
+        return false;
+      }
+    }
+  }
   if (auditRevertableOnly && !(entry.can_revert && !entry.reverted)) {
     return false;
   }
   const q = auditSearchQuery.trim().toLowerCase();
   if (!q) return true;
-  const hay = `${entry.tool_name} ${entry.source} ${entry.workspace_alias ?? ""} ${entry.target_path ?? ""} ${entry.summary}`.toLowerCase();
+  const hay = `${entry.tool_name} ${entry.source} ${entry.pack_id ?? ""} ${entry.workspace_alias ?? ""} ${entry.target_path ?? ""} ${entry.summary}`.toLowerCase();
   return hay.includes(q);
 }
 
@@ -581,6 +594,24 @@ export function initAuditView(
     const snap = getSnap();
     if (snap) renderAuditList(snap.audit_logs, getSnap);
   });
+
+  const packFilterContainer = document.getElementById("audit-pack-filters");
+  if (packFilterContainer) {
+    const chips = packFilterContainer.querySelectorAll<HTMLButtonElement>("button[data-pack-filter]");
+    chips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const nextPack = chip.dataset.packFilter || "ALL";
+        auditPackFilter = nextPack;
+        chips.forEach((btn) => {
+          const isActive = (btn.dataset.packFilter || "ALL") === nextPack;
+          btn.classList.toggle("active", isActive);
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+        });
+        const snap = getSnap();
+        if (snap) renderAuditList(snap.audit_logs, getSnap);
+      });
+    });
+  }
 
   const executeForceRevert = async (targetId: string): Promise<void> => {
     try {

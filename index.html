@@ -179,6 +179,9 @@
 
             <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Main workspaces">
               <div id="rail-indicator" class="rail-indicator" aria-hidden="true"></div>
+              <div class="rail-section-hdr-row rail-section-hdr-core telemetry-full">
+                <span class="rail-section-hdr">Core</span>
+              </div>
 
               <button
                 id="tab-btn-bridge"
@@ -278,8 +281,34 @@
               </button>
             </nav>
 
+            <!-- First-Party Native Pack Apps -->
+            <div class="rail-apps rail-apps-native-group">
+              <div class="rail-section-hdr-row telemetry-full">
+                <span class="rail-section-hdr">Apps</span>
+              </div>
+              <div class="rail-apps-list" role="tablist" aria-label="Native pack apps">
+                <button
+                  id="tab-btn-codeair"
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-codeair"
+                  class="rail-btn"
+                  data-tab="codeair"
+                  title="CodeAir Studio (?pack=code)"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <polyline points="16 18 22 12 16 6"></polyline>
+                    <polyline points="8 6 2 12 8 18"></polyline>
+                  </svg>
+                  <span class="rail-label">CodeAir</span>
+                  <span class="rail-pill">code</span>
+                </button>
+              </div>
+            </div>
+
             <!-- Dynamic Installed Pack Apps -->
-            <div id="rail-apps-section" class="rail-apps" hidden>
+            <div id="rail-apps-section" class="rail-apps rail-apps-dynamic" hidden>
               <div class="rail-section-hdr-row telemetry-full">
                 <span class="rail-section-hdr">Apps</span>
                 <span id="rail-apps-count" class="rail-pill">0</span>
@@ -1269,6 +1298,13 @@
                       <span>Revertable</span>
                     </label>
                   </div>
+                  <div id="audit-pack-filters" class="audit-pack-filters" role="group" aria-label="Filter by pack">
+                    <button type="button" class="audit-pack-chip active" data-pack-filter="ALL" aria-pressed="true">All</button>
+                    <button type="button" class="audit-pack-chip" data-pack-filter="core" aria-pressed="false">core</button>
+                    <button type="button" class="audit-pack-chip" data-pack-filter="code" aria-pressed="false">code</button>
+                    <button type="button" class="audit-pack-chip" data-pack-filter="notebook" aria-pressed="false">notebook</button>
+                    <button type="button" class="audit-pack-chip" data-pack-filter="handoff" aria-pressed="false">handoff</button>
+                  </div>
                 </div>
                 <div id="rp-popover" class="rp-popover" popover="auto" aria-label="Restore Points">
                   <div class="rp-popover-header">
@@ -1382,6 +1418,7 @@
               </div>
               <div class="btn-row pack-host-actions">
                 <button id="btn-pack-copy-webmcp" type="button" class="btn btn-secondary btn-xs" hidden>Copy WebMCP URL</button>
+                <button id="btn-pack-handoff" type="button" class="btn btn-primary btn-xs">Handoff ↗</button>
                 <button id="btn-pack-reload" type="button" class="btn btn-secondary btn-xs">Reload</button>
                 <button id="btn-pack-settings" type="button" class="btn btn-secondary btn-xs">Plugin Settings</button>
               </div>
@@ -1390,6 +1427,38 @@
             <div id="pack-host-stage" class="pack-host-stage">
               <div id="pack-host-empty" class="chat-empty">Select an enabled pack app from the Apps sidebar to open its sandboxed dashboard.</div>
             </div>
+          </section>
+
+          <!-- VIEW 8: CODEAIR NATIVE STUDIO (BP-27) -->
+          <section id="panel-codeair" role="tabpanel" aria-labelledby="heading-codeair" class="view-panel codeair-panel">
+            <div class="view-header codeair-header">
+              <div class="codeair-title-block">
+                <div class="title-pill-row">
+                  <h1 id="heading-codeair" class="view-title" tabindex="-1">CodeAir</h1>
+                  <span class="badge badge-muted mono-pill">?pack=code</span>
+                  <span class="badge badge-muted">Native Pack</span>
+                </div>
+                <p id="codeair-workspace-subtitle" class="view-subtitle">
+                  Software engineering workspaces, LSP intelligence, background jobs, and checkpoints.
+                </p>
+              </div>
+              <div class="btn-row codeair-actions">
+                <button id="btn-codeair-copy-url" type="button" class="btn btn-secondary btn-xs">Copy ?pack=code</button>
+                <button id="btn-codeair-handoff" type="button" class="btn btn-primary btn-xs">Handoff ↗</button>
+              </div>
+            </div>
+
+            <div class="codeair-subtabs-wrap">
+              <div id="codeair-subtabs" class="subtab-bar" role="tablist" aria-label="CodeAir sections">
+                <button type="button" role="tab" class="subtab-btn active" data-codeair-subtab="overview" aria-selected="true">Overview</button>
+                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="workspaces" aria-selected="false">Code Workspaces</button>
+                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="lsp" aria-selected="false">LSP &amp; Symbols</button>
+                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="jobs" aria-selected="false">Jobs &amp; Guardrail</button>
+                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="checkpoints" aria-selected="false">Checkpoints</button>
+              </div>
+            </div>
+
+            <div id="codeair-body" class="codeair-body"></div>
           </section>
         </main>
       </div>
@@ -2110,6 +2179,88 @@
         <div class="modal-footer">
           <button id="btn-cancel-auto-modal" type="button" class="btn btn-secondary">Cancel</button>
           <button id="btn-save-auto-modal" type="submit" class="btn btn-primary">Save Automation</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Cross-Pack Handoff Modal (BP-27) -->
+    <dialog id="cross-pack-handoff-dialog" class="modal-dialog modal-dialog-handoff" aria-labelledby="heading-handoff-modal">
+      <form id="cross-pack-handoff-form" class="modal-form" method="dialog">
+        <div class="modal-header">
+          <div>
+            <h2 id="heading-handoff-modal" class="modal-title">Cross-Pack Handoff</h2>
+            <p class="modal-sub">AirLock Core Bus · Audited &amp; Revertable Artifact Transfer</p>
+          </div>
+          <button id="btn-close-handoff-modal" type="button" class="icon-btn" aria-label="Close modal">×</button>
+        </div>
+
+        <div class="modal-body handoff-modal-body">
+          <div class="handoff-route-strip">
+            <div class="handoff-route-node">
+              <span class="handoff-route-label">Source</span>
+              <div class="handoff-route-value">
+                <strong id="handoff-source-pack-name">CodeAir</strong>
+                <span id="handoff-source-ws-alias" class="mono-pill">@workspace</span>
+              </div>
+            </div>
+            <div class="handoff-route-arrow" aria-hidden="true">→ Core Bus →</div>
+            <div class="handoff-route-node handoff-route-target">
+              <span class="handoff-route-label">Target</span>
+              <div class="handoff-target-selects">
+                <select id="handoff-target-pack" class="mono-select" aria-label="Target pack"></select>
+                <select id="handoff-target-ws" class="mono-select" aria-label="Target workspace"></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="handoff-field-group">
+            <span class="handoff-field-label">Payload Type</span>
+            <div id="handoff-payload-tabs" class="subtab-bar handoff-payload-tabs" role="tablist" aria-label="Payload type">
+              <button type="button" role="tab" class="subtab-btn active" data-payload-type="artifact_file" aria-selected="true">Artifact File</button>
+              <button type="button" role="tab" class="subtab-btn" data-payload-type="summary_note" aria-selected="false">Summary Note</button>
+              <button type="button" role="tab" class="subtab-btn" data-payload-type="benchmark_data" aria-selected="false">Benchmark Data</button>
+              <button type="button" role="tab" class="subtab-btn" data-payload-type="spec_markdown" aria-selected="false">Spec Markdown</button>
+            </div>
+          </div>
+
+          <label class="handoff-field-group" for="handoff-title-input">
+            <span class="handoff-field-label">Artifact Title</span>
+            <input id="handoff-title-input" type="text" class="mono-input" placeholder="e.g. LSP Latency Benchmark (BAB IV)" required />
+          </label>
+
+          <div id="handoff-file-input-wrap" class="handoff-field-group">
+            <span class="handoff-field-label">Source Relative Path</span>
+            <div class="handoff-path-row">
+              <input id="handoff-source-rel-path" type="text" class="mono-input" placeholder="e.g. docs/benchmark.md" />
+              <button id="btn-handoff-preview" type="button" class="btn btn-secondary btn-xs">Preview</button>
+            </div>
+          </div>
+
+          <div id="handoff-inline-input-wrap" class="handoff-field-group" hidden>
+            <label class="handoff-field-label" for="handoff-inline-content">Inline Markdown Content</label>
+            <textarea id="handoff-inline-content" class="mono-textarea handoff-textarea" rows="5" placeholder="Paste summary, benchmark table, or specification..."></textarea>
+          </div>
+
+          <div class="handoff-preview-box">
+            <div class="handoff-preview-header">
+              <span class="handoff-field-label">Payload Preview</span>
+              <span id="handoff-preview-meta" class="mono-muted">No payload previewed yet</span>
+            </div>
+            <pre id="handoff-preview-lines" class="mono-pre handoff-preview-pre">Select a file and click Preview, or enter inline content.</pre>
+          </div>
+
+          <div class="handoff-field-group">
+            <div class="handoff-note-header">
+              <label class="handoff-field-label" for="handoff-intent-note">Intent / Audit Summary</label>
+              <span id="handoff-note-counter" class="mono-muted">0 / 200</span>
+            </div>
+            <input id="handoff-intent-note" type="text" class="mono-input" maxlength="200" placeholder="Short reason recorded in Diff & Audit (max 200 chars)" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-cancel-handoff-modal" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="btn-handoff-submit" type="submit" class="btn btn-primary">Approve &amp; Deliver</button>
         </div>
       </form>
     </dialog>

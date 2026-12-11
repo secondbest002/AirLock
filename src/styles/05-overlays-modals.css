@@ -1629,3 +1629,151 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+/* --- BP-27: Cross-Pack Handoff Modal (Precision Studio v4) --- */
+.modal-dialog-handoff {
+  width: min(640px, calc(100vw - 32px));
+  max-width: 640px;
+}
+
+.handoff-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.handoff-route-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.35fr);
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.handoff-route-node {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.handoff-route-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.handoff-route-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.handoff-route-arrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.handoff-target-selects {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.handoff-target-selects .mono-select {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.handoff-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.handoff-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.handoff-payload-tabs {
+  width: 100%;
+}
+
+.handoff-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.handoff-path-row .mono-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.handoff-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 92px;
+}
+
+.handoff-preview-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.handoff-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+}
+
+.handoff-preview-pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.handoff-note-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.handoff-note-header .is-over-limit {
+  color: var(--status-danger);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .handoff-route-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .handoff-route-arrow {
+    text-align: center;
+  }
+}

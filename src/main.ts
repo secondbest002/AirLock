@@ -39,6 +39,8 @@ import type {
   PendingToolApproval,
 } from "./types";
 import { initAuditView, renderAuditList, appendAuditIncremental } from "./views/audit";
+import { initCodeAirView, renderCodeAirView } from "./views/codeair";
+import { initHandoffModal, openCrossPackHandoffModal } from "./views/handoff-modal";
 import {
   handleAutomationUpdatedEvent,
   initAutomationsView,
@@ -154,6 +156,7 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   renderBridgeView(snap, renderSnapshot);
   renderPluginsView(snap, renderSnapshot);
   renderPackHostView(snap);
+  renderCodeAirView(snap);
   renderAuditList(snap.audit_logs, getSnap);
   if (isFullMode()) {
     renderAutomationsView(snap);
@@ -259,6 +262,20 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Open View: Diff & Audit Log",
       hint: full ? "Ctrl+5" : "Ctrl+3",
       run: () => switchTab("audit"),
+    },
+    {
+      id: "tab-codeair",
+      label: "Open App: CodeAir Studio (?pack=code)",
+      hint: "Apps",
+      run: () => switchTab("codeair"),
+    },
+    {
+      id: "action-cross-pack-handoff",
+      label: "Cross-Pack Handoff: Deliver Artifact via Core Bus",
+      hint: "Handoff ↗",
+      run: () => {
+        void openCrossPackHandoffModal({ sourcePackId: "code" });
+      },
     },
     {
       id: "toggle-ui-mode",
@@ -730,6 +747,8 @@ async function init(): Promise<void> {
   initBridgeView(getSnap, renderSnapshot, refreshDashboard);
   initPluginsView(getSnap, renderSnapshot);
   initPackHost(getSnap);
+  initHandoffModal(getSnap, refreshDashboard);
+  initCodeAirView(getSnap, renderSnapshot, refreshDashboard);
   initAuditView(getSnap, refreshDashboard);
   initAutomationsView(getSnap, renderSnapshot);
 
