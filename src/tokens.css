@@ -235,9 +235,9 @@
   --seal-bg: var(--status-ok-bg);
   --seal-border: var(--status-ok-border);
 
-  /* --- Typography (Geist UI + JetBrains Mono for code/numbers) --- */
-  --font-display: "Geist Variable", "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-ui: "Geist Variable", "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* --- Typography (Inter UI + JetBrains Mono for code/paths/ports) --- */
+  --font-display: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-ui: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 
   /* --- Spacing Scale (4px / 8px Rhythm) --- */

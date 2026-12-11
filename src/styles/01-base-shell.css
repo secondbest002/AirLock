@@ -14,6 +14,8 @@ body {
   font-family: var(--font-ui);
   font-size: 13.5px;
   line-height: 1.5;
+  font-optical-sizing: auto;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -227,8 +229,8 @@ summary:focus-visible,
 }
 
 .titlebar-guardrail-pill {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-family: var(--font-ui);
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.04em;
   padding: 1px 5px;
@@ -340,8 +342,8 @@ summary:focus-visible,
   background: var(--seal-bg);
   border: 1px solid var(--seal-border);
   color: var(--seal-color);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -988,8 +990,10 @@ kbd {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
@@ -1014,7 +1018,7 @@ kbd {
 
 .rail-footer-mini-mode {
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 10.5px;
   letter-spacing: 0.04em;
 }
 
@@ -1057,8 +1061,9 @@ kbd {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: background-color var(--dur-fast) ease;
@@ -1116,8 +1121,8 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   padding: 1px 8px;
 }
@@ -1255,8 +1260,8 @@ kbd {
   padding: 0 var(--space-3);
   background: var(--bg-rail);
   border-top: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-family: var(--font-ui);
+  font-size: 11px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -1304,8 +1309,9 @@ kbd {
   background: var(--bg-surface);
   border: 1px solid var(--border-soft);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -1368,8 +1374,8 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-rail);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--text-muted);
