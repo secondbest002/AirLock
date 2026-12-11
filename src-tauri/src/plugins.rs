@@ -3581,6 +3581,11 @@ fn refresh_pack_ws_state(pack_id: &str, mut st: PackWorkspaceState) -> PackWorks
     st
 }
 
+pub(crate) fn list_all_pack_workspaces_map(state: &AppState) -> HashMap<String, PackWorkspaceState> {
+    let path = pack_workspaces_file_path(state);
+    load_pack_workspaces_file(&path).packs
+}
+
 pub async fn list_pack_workspaces(state: &AppState, pack_id: &str) -> Result<PackWorkspaceState, String> {
     let key = sanitize_pack_key(pack_id)?;
     let path = pack_workspaces_file_path(state);
@@ -3606,6 +3611,8 @@ pub async fn add_pack_workspace(
     }
     let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
     let clean_path = crate::workspace::clean_path_string(&canon);
+
+    crate::packs::assert_path_pack_exclusive(state, &key, &clean_path).await?;
 
     let file_path = pack_workspaces_file_path(state);
     let mut file = load_pack_workspaces_file(&file_path);

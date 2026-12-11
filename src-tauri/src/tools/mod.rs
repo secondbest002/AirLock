@@ -853,7 +853,7 @@ async fn execute_tool_core_inner(
     let is_ro = is_tool_read_only(tool_name, &args);
 
     if tool_name == "list_workspaces" {
-        return match fs_tools::exec_list_workspaces(state, source, pinned_ws).await {
+        return match fs_tools::exec_list_workspaces(state, source, pinned_ws, tool_pack).await {
             Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;

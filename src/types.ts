@@ -154,6 +154,36 @@ export interface AuditEntry {
   workspace_id?: string | null;
   workspace_alias?: string | null;
   workspace_root?: string | null;
+  pack_id?: string | null;
+}
+
+export type AirPackRuntimeKind = "first_party_native" | "plugin_process";
+export type AirPackUiKind = "native_shell_view" | "sandboxed_micro_ui";
+
+export interface AirPackDescriptor {
+  pack_id: string;
+  display_name: string;
+  version: string;
+  runtime_kind: AirPackRuntimeKind;
+  ui_kind: AirPackUiKind;
+  nav_group: string;
+  enabled: boolean;
+  plugin_id: string | null;
+  webmcp_query: string;
+  capabilities: string[];
+  accepts_handoff_types: string[];
+}
+
+export interface UnifiedWorkspaceRecord {
+  id: string;
+  alias: string;
+  display_name: string;
+  root_path: string;
+  pack_id: string;
+  guardrail_mode: string | null;
+  is_default_for_pack: boolean;
+  enabled: boolean;
+  exists: boolean;
 }
 
 export interface TokenMetrics {
@@ -545,6 +575,7 @@ export interface DashboardSnapshot {
   external_skill_dirs?: string[];
   require_workspace_skill_trust?: boolean;
   plugins: PluginSummary[];
+  airpacks?: AirPackDescriptor[];
   active_runs?: AgentRunSummary[];
   hooks_status?: HooksStatusSummary | null;
   active_lsp_servers?: LspServerSummary[];

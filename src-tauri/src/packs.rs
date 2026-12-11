@@ -1,0 +1,440 @@
+use crate::state::AppState;
+use crate::workspace::{clean_path_string, paths_equal};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AirPackRuntimeKind {
+    FirstPartyNative,
+    PluginProcess,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AirPackUiKind {
+    NativeShellView,
+    SandboxedMicroUi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AirPackDescriptor {
+    pub pack_id: String,
+    pub display_name: String,
+    pub version: String,
+    pub runtime_kind: AirPackRuntimeKind,
+    pub ui_kind: AirPackUiKind,
+    pub nav_group: String,
+    pub enabled: bool,
+    pub plugin_id: Option<String>,
+    pub webmcp_query: String,
+    pub capabilities: Vec<String>,
+    pub accepts_handoff_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnifiedWorkspaceRecord {
+    pub id: String,
+    pub alias: String,
+    pub display_name: String,
+    pub root_path: String,
+    pub pack_id: String,
+    pub guardrail_mode: Option<String>,
+    pub is_default_for_pack: bool,
+    pub enabled: bool,
+    pub exists: bool,
+}
+
+/// Returns the first-party native AirPack descriptor for CodeAir (`pack=code`).
+pub fn codeair_descriptor() -> AirPackDescriptor {
+    AirPackDescriptor {
+        pack_id: "code".to_string(),
+        display_name: "CodeAir".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        runtime_kind: AirPackRuntimeKind::FirstPartyNative,
+        ui_kind: AirPackUiKind::NativeShellView,
+        nav_group: "apps".to_string(),
+        enabled: true,
+        plugin_id: None,
+        webmcp_query: "?profile=compact&mode=task&pack=code".to_string(),
+        capabilities: vec![
+            "git".to_string(),
+            "lsp".to_string(),
+            "surgical_edit".to_string(),
+            "jobs".to_string(),
+            "checkpoints".to_string(),
+            "handoff".to_string(),
+        ],
+        accepts_handoff_types: vec![
+            "artifact_file".to_string(),
+            "summary_note".to_string(),
+            "benchmark_data".to_string(),
+            "spec_markdown".to_string(),
+        ],
+    }
+}
+
+/// Lists all registered AirPacks in deterministic order:
+/// 1) First-party native packs (`CodeAir`)
+/// 2) Installed domain packs (`NotebookAir`, etc.) sorted by display name.
+pub async fn list_airpacks(state: &AppState) -> Vec<AirPackDescriptor> {
+    let mut packs = vec![codeair_descriptor()];
+
+    let installed = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins.clone()
+    };
+
+    let mut domain_packs: Vec<AirPackDescriptor> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    seen_ids.insert("code".to_string());
+
+    for plg in installed {
+        let Some(pack_id) = plg
+            .pack_id
+            .as_deref()
+            .and_then(crate::config::normalize_pack_id)
+        else {
+            continue;
+        };
+        if !seen_ids.insert(pack_id.clone()) {
+            continue;
+        }
+        let display_name = plg
+            .pack_display_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                plg.ui
+                    .as_ref()
+                    .map(|u| u.title.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| plg.name.clone());
+        let nav_group = plg
+            .ui
+            .as_ref()
+            .map(|u| u.nav_group.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "apps".to_string());
+        let ui_kind = if plg.ui.is_some() {
+            AirPackUiKind::SandboxedMicroUi
+        } else {
+            AirPackUiKind::NativeShellView
+        };
+
+        domain_packs.push(AirPackDescriptor {
+            pack_id: pack_id.clone(),
+            display_name,
+            version: plg.version.clone(),
+            runtime_kind: AirPackRuntimeKind::PluginProcess,
+            ui_kind,
+            nav_group,
+            enabled: plg.enabled,
+            plugin_id: Some(plg.id.clone()),
+            webmcp_query: format!("?profile=compact&mode=task&pack={pack_id}"),
+            capabilities: vec!["domain_mcp".to_string(), "handoff".to_string()],
+            accepts_handoff_types: vec![
+                "artifact_file".to_string(),
+                "summary_note".to_string(),
+                "benchmark_data".to_string(),
+                "spec_markdown".to_string(),
+            ],
+        });
+    }
+
+    domain_packs.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+    packs.extend(domain_packs);
+    packs
+}
+
+/// Enforces the strict `1 Workspace = 1 Primary Pack` invariant across CodeAir (`config.workspaces`)
+/// and all Domain Packs (`pack_workspaces.json`).
+pub async fn assert_path_pack_exclusive(
+    state: &AppState,
+    target_pack_id: &str,
+    clean_path: &str,
+) -> Result<(), String> {
+    let target = crate::config::normalize_pack_id(target_pack_id)
+        .ok_or_else(|| format!("pack_id tidak valid: '{target_pack_id}'"))?;
+
+    if target != "code" {
+        let code_workspaces = {
+            let cfg = state.config.read().await;
+            cfg.workspaces.clone()
+        };
+        if let Some(conflict) = code_workspaces
+            .iter()
+            .find(|w| paths_equal(&w.path, clean_path))
+        {
+            return Err(format!(
+                "Folder '{}' sudah terdaftar di CodeAir (@{}). AirLock menerapkan 1 Workspace = 1 Primary Pack; gunakan Cross-Pack Handoff untuk bertukar artefak.",
+                clean_path, conflict.alias
+            ));
+        }
+    }
+
+    let domain_map = crate::plugins::list_all_pack_workspaces_map(state);
+    for (existing_pack, pack_state) in domain_map {
+        if existing_pack == target {
+            continue;
+        }
+        if let Some(conflict) = pack_state
+            .workspaces
+            .iter()
+            .find(|w| paths_equal(&w.path, clean_path))
+        {
+            return Err(format!(
+                "Folder '{}' sudah terdaftar untuk pack '{}' ({}). AirLock menerapkan 1 Workspace = 1 Primary Pack; gunakan Cross-Pack Handoff untuk bertukar artefak.",
+                clean_path, existing_pack, conflict.name
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns all workspaces belonging to a specific `pack_id` in unified format.
+pub async fn list_workspaces_by_pack(
+    state: &AppState,
+    pack_id: &str,
+) -> Result<Vec<UnifiedWorkspaceRecord>, String> {
+    let key = crate::config::normalize_pack_id(pack_id)
+        .ok_or_else(|| format!("pack_id tidak valid: '{pack_id}'"))?;
+
+    if key == "code" {
+        let (workspaces, cfg_def) = {
+            let cfg = state.config.read().await;
+            (cfg.workspaces.clone(), cfg.default_workspace_id.clone())
+        };
+        let state_def = state.default_workspace_id.read().await.clone();
+        let def_id = if !state_def.is_empty() {
+            state_def
+        } else {
+            cfg_def.unwrap_or_default()
+        };
+
+        return Ok(workspaces
+            .into_iter()
+            .map(|w| {
+                let exists = Path::new(&w.path).is_dir();
+                let display_name = Path::new(&w.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| w.alias.clone());
+                let is_default = w.id == def_id;
+                UnifiedWorkspaceRecord {
+                    id: w.id,
+                    alias: w.alias,
+                    display_name,
+                    root_path: clean_path_string(Path::new(&w.path)),
+                    pack_id: "code".to_string(),
+                    guardrail_mode: w.guardrail_override,
+                    is_default_for_pack: is_default,
+                    enabled: w.enabled,
+                    exists,
+                }
+            })
+            .collect());
+    }
+
+    let pack_state = crate::plugins::list_pack_workspaces(state, &key).await?;
+    let active_id = pack_state.active_id.unwrap_or_default();
+    Ok(pack_state
+        .workspaces
+        .into_iter()
+        .map(|w| {
+            let alias = w
+                .name
+                .trim()
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                .collect::<String>();
+            let is_default = w.id == active_id;
+            UnifiedWorkspaceRecord {
+                id: w.id,
+                alias: if alias.is_empty() { "workspace".to_string() } else { alias },
+                display_name: w.name,
+                root_path: w.path,
+                pack_id: key.clone(),
+                guardrail_mode: None,
+                is_default_for_pack: is_default,
+                enabled: true,
+                exists: w.exists,
+            }
+        })
+        .collect())
+}
+
+/// Infers the owning `pack_id` for an audit entry when not explicitly stamped.
+pub fn infer_audit_pack_id(source: &str, tool_name: &str) -> String {
+    if tool_name == "cross_pack_handoff" || tool_name.starts_with("core_handoff_") {
+        return "handoff".to_string();
+    }
+    if let Some((ns, _)) = tool_name.split_once("__") {
+        if let Some(norm) = crate::config::normalize_pack_id(ns) {
+            return norm;
+        }
+    }
+    if let Some(rest) = source.split("pack=").nth(1) {
+        let raw = rest
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .next()
+            .unwrap_or("");
+        if let Some(norm) = crate::config::normalize_pack_id(raw) {
+            return norm;
+        }
+    }
+    if matches!(
+        tool_name,
+        "guardrail_seal" | "plugin_install" | "plugin_uninstall" | "tunnel" | "oauth"
+    ) {
+        return "core".to_string();
+    }
+    "code".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::{InstalledPluginRecord, PluginUiManifest};
+    use crate::workspace::WorkspaceProfile;
+    use std::fs;
+
+    #[tokio::test]
+    async fn test_list_airpacks_returns_codeair_and_domain_pack() {
+        let tmp = std::env::temp_dir().join(format!(
+            "airlock_packs_list_{}",
+            AppState::generate_token()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut state = AppState::new(tmp.clone());
+        state.data_dir = Some(tmp.join("data"));
+
+        {
+            let mut cfg = state.config.write().await;
+            cfg.installed_plugins.push(InstalledPluginRecord {
+                id: "plg_notebook_1".to_string(),
+                name: "airlock-notebook".to_string(),
+                version: "0.2.0".to_string(),
+                description: "Academic pack".to_string(),
+                source: "local".to_string(),
+                install_dir: tmp.display().to_string(),
+                enabled: true,
+                trusted: true,
+                manifest_sha256: "abc".to_string(),
+                mcp_server_ids: vec![],
+                required_secrets: vec![],
+                installed_at: "2026-12-11T00:00:00Z".to_string(),
+                source_kind: "local".to_string(),
+                source_ref: None,
+                selected_skills: vec![],
+                selected_mcp_servers: vec![],
+                owned_files: Default::default(),
+                last_scan_severity: None,
+                last_scan_hash: None,
+                tool_schema_hashes: Default::default(),
+                pack_id: Some("notebook".to_string()),
+                pack_display_name: Some("NotebookAir".to_string()),
+                pack_builtin_allowlist: vec!["list_workspaces".to_string()],
+                runtime: None,
+                ui: Some(PluginUiManifest {
+                    entry: "ui/index.html".to_string(),
+                    title: "NotebookAir".to_string(),
+                    icon: Some("book-open".to_string()),
+                    nav_group: "apps".to_string(),
+                }),
+                enabled_extras: vec![],
+                runtime_status: "ready".to_string(),
+            });
+        }
+
+        let packs = list_airpacks(&state).await;
+        assert_eq!(packs.len(), 2);
+        assert_eq!(packs[0].pack_id, "code");
+        assert_eq!(packs[0].display_name, "CodeAir");
+        assert_eq!(packs[0].runtime_kind, AirPackRuntimeKind::FirstPartyNative);
+        assert_eq!(packs[0].ui_kind, AirPackUiKind::NativeShellView);
+
+        assert_eq!(packs[1].pack_id, "notebook");
+        assert_eq!(packs[1].display_name, "NotebookAir");
+        assert_eq!(packs[1].runtime_kind, AirPackRuntimeKind::PluginProcess);
+        assert_eq!(packs[1].ui_kind, AirPackUiKind::SandboxedMicroUi);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_assert_path_pack_exclusive_blocks_cross_pack_collision() {
+        let tmp = std::env::temp_dir().join(format!(
+            "airlock_packs_excl_{}",
+            AppState::generate_token()
+        ));
+        let repo_dir = tmp.join("my-repo");
+        let research_dir = tmp.join("my-research");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(&research_dir).unwrap();
+
+        let mut state = AppState::new(repo_dir.clone());
+        state.data_dir = Some(tmp.join("data"));
+        let clean_repo = clean_path_string(&fs::canonicalize(&repo_dir).unwrap());
+        let clean_research = clean_path_string(&fs::canonicalize(&research_dir).unwrap());
+
+        {
+            let mut cfg = state.config.write().await;
+            cfg.workspaces = vec![WorkspaceProfile {
+                id: "ws-repo".to_string(),
+                alias: "my-repo".to_string(),
+                path: clean_repo.clone(),
+                enabled: true,
+                guardrail_override: None,
+                allow_sensitive_override: None,
+                extra_sensitive_patterns: vec![],
+                pinned: false,
+            }];
+        }
+
+        // Registering the CodeAir repo folder under notebook must fail.
+        let err = assert_path_pack_exclusive(&state, "notebook", &clean_repo)
+            .await
+            .unwrap_err();
+        assert!(err.contains("1 Workspace = 1 Primary Pack"));
+
+        // Registering a separate research folder under notebook succeeds.
+        assert!(assert_path_pack_exclusive(&state, "notebook", &clean_research)
+            .await
+            .is_ok());
+
+        // Once added to notebook, registering the same research folder under code must fail.
+        crate::plugins::add_pack_workspace(&state, "notebook", &clean_research, Some("Penelitian"))
+            .await
+            .unwrap();
+        let err_back = assert_path_pack_exclusive(&state, "code", &clean_research)
+            .await
+            .unwrap_err();
+        assert!(err_back.contains("notebook"));
+
+        // Listing workspaces by pack isolates code vs notebook cleanly.
+        let code_ws = list_workspaces_by_pack(&state, "code").await.unwrap();
+        assert_eq!(code_ws.len(), 1);
+        assert_eq!(code_ws[0].pack_id, "code");
+
+        let nb_ws = list_workspaces_by_pack(&state, "notebook").await.unwrap();
+        assert_eq!(nb_ws.len(), 1);
+        assert_eq!(nb_ws[0].pack_id, "notebook");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_infer_audit_pack_id() {
+        assert_eq!(infer_audit_pack_id("ui", "cross_pack_handoff"), "handoff");
+        assert_eq!(infer_audit_pack_id("webmcp", "notebook__search"), "notebook");
+        assert_eq!(infer_audit_pack_id("webmcp:pack=notebook", "list_workspaces"), "notebook");
+        assert_eq!(infer_audit_pack_id("ui", "guardrail_seal"), "core");
+        assert_eq!(infer_audit_pack_id("webmcp", "multi_surgical_edit"), "code");
+    }
+}

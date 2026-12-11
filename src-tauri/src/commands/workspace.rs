@@ -29,6 +29,7 @@ pub async fn set_workspace_root(
     path: String,
 ) -> Result<DashboardSnapshot, String> {
     let (canon, clean_canon) = normalize_clean_path(&PathBuf::from(path.trim()))?;
+    crate::packs::assert_path_pack_exclusive(&state, "code", &clean_canon).await?;
     let chosen_id = {
         let mut cfg = state.config.write().await;
         let id = if let Some(existing) = cfg
@@ -76,6 +77,7 @@ pub async fn add_workspace(
     set_default: Option<bool>,
 ) -> Result<DashboardSnapshot, String> {
     let (canon, clean_canon) = normalize_clean_path(&PathBuf::from(path.trim()))?;
+    crate::packs::assert_path_pack_exclusive(&state, "code", &clean_canon).await?;
     let parsed_guard = match guardrail_override
         .as_deref()
         .map(str::trim)

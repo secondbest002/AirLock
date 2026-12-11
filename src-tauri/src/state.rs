@@ -348,6 +348,7 @@ pub struct DashboardSnapshot {
     pub external_skill_dirs: Vec<String>,
     pub require_workspace_skill_trust: bool,
     pub plugins: Vec<crate::plugins::PluginSummary>,
+    pub airpacks: Vec<crate::packs::AirPackDescriptor>,
     pub hooks_status: crate::hooks::HooksStatusSummary,
     pub active_lsp_servers: Vec<crate::lsp_bridge::LspServerSummary>,
     pub webmcp_default_profile: String,
@@ -1597,6 +1598,7 @@ impl AppState {
             let ws_alias = default_alias_for_path(Path::new(&workspace_root));
             self.usage_ledger.summary_for_workspace(&ws_alias)
         };
+        let airpacks = crate::packs::list_airpacks(self).await;
 
         DashboardSnapshot {
             workspace_root,
@@ -1652,6 +1654,7 @@ impl AppState {
             external_skill_dirs,
             require_workspace_skill_trust,
             plugins,
+            airpacks,
             hooks_status,
             active_lsp_servers,
             webmcp_default_profile,

@@ -1324,8 +1324,41 @@ pub(crate) async fn exec_list_workspaces(
     state: &AppState,
     source: &str,
     pinned_ws: Option<&str>,
+    tool_pack: Option<&str>,
 ) -> Result<String, String> {
-    let output = if let Some(pin) = pinned_ws.map(str::trim).filter(|s| !s.is_empty()) {
+    let norm_pack = tool_pack.and_then(crate::config::normalize_pack_id);
+    let is_domain_pack = norm_pack
+        .as_deref()
+        .map(|p| p != "code")
+        .unwrap_or(false);
+
+    let output = if is_domain_pack {
+        let pack_id = norm_pack.as_deref().unwrap_or("domain");
+        let pack_ws = crate::plugins::list_pack_workspaces(state, pack_id).await?;
+        let active_id = pack_ws.active_id.unwrap_or_default();
+        if pack_ws.workspaces.is_empty() {
+            format!(
+                "Pack '{}' has no mounted workspaces yet. Add a workspace folder inside AirLock -> Apps -> {} to get started.",
+                pack_id, pack_id
+            )
+        } else {
+            let lines: Vec<String> = pack_ws
+                .workspaces
+                .iter()
+                .map(|w| {
+                    let def_tag = if w.id == active_id { "active, " } else { "" };
+                    let missing = if w.exists { "" } else { " [MISSING]" };
+                    format!("- {} ({def_tag}pack={}, id={}){} -> {}", w.name, pack_id, w.id, missing, w.path)
+                })
+                .collect();
+            format!(
+                "Mounted '{}' pack workspaces ({}):\n{}",
+                pack_id,
+                pack_ws.workspaces.len(),
+                lines.join("\n")
+            )
+        }
+    } else if let Some(pin) = pinned_ws.map(str::trim).filter(|s| !s.is_empty()) {
         let resolved = resolve_workspace(state, None, Some(pin)).await?;
         format!(
             "CONNECTION PINNED: @{}\nMounted workspace accessible in this session (1):\n- @{} (default, guardrail={}) -> {}",

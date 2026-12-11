@@ -19,6 +19,7 @@ pub mod mcp_tasks;
 pub mod memory_store;
 pub mod oauth;
 pub mod os_sandbox;
+pub mod packs;
 pub mod phantom_proxy;
 pub mod plugin_scanner;
 pub mod plugins;
