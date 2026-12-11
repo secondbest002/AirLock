@@ -22,8 +22,8 @@ pub use schemas::{is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile}
 
 pub(crate) use fs_tools::overview_text_for_resource;
 pub(crate) use guardrail::{
-    check_sensitive_guard_for_workspace, check_sensitive_guard_parts, current_turn_group_id,
-    normalize_guardrail_mode, protected_internal_files, sha256_hex,
+    check_internal_file_block, check_sensitive_guard_for_workspace, check_sensitive_guard_parts,
+    current_turn_group_id, normalize_guardrail_mode, protected_internal_files, sha256_hex,
 };
 pub(crate) use schemas::is_known_builtin_tool;
 #[allow(unused_imports)]
@@ -139,7 +139,7 @@ async fn record_tool_error(
                 move_from_path: None,
                 workspace_id: ws.map(|w| w.id.clone()),
                 workspace_alias: ws.map(|w| w.alias.clone()),
-                workspace_root: ws.map(|w| w.clean_path.clone()),,
+                workspace_root: ws.map(|w| w.clean_path.clone()),
                 pack_id: None,
             },
             0,

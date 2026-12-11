@@ -2,7 +2,7 @@ use crate::packs::{list_airpacks, list_workspaces_by_pack, UnifiedWorkspaceRecor
 use crate::security::{is_sensitive_path, resolve_jailed_path, sanitize_invisible_unicode};
 use crate::state::{AppState, AuditEntry, PendingToolApproval, ToolApprovalDecision};
 use crate::tauri_compat::{Emitter, Manager};
-use crate::tools::guardrail::{
+use crate::tools::{
     check_internal_file_block, normalize_guardrail_mode, protected_internal_files, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
