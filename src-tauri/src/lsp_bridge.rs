@@ -907,6 +907,7 @@ async fn record_lsp_audit(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             1,
         )

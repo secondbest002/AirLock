@@ -652,6 +652,8 @@ pub fn effective_plugin_pack(plugin: &InstalledPluginRecord) -> Option<PluginPac
 
 pub const DEFAULT_NON_CODE_PACK_BUILTINS: &[&str] = &[
     "list_workspaces",
+    "core_handoff_propose",
+    "core_handoff_list",
     "list_skills",
     "load_skill",
     "read_skill_resource",
@@ -848,6 +850,12 @@ pub async fn resolve_pack_policy(state: &AppState, tool_pack: Option<&str>) -> P
             .iter()
             .map(|s| (*s).to_string())
             .collect();
+    } else {
+        for core_handoff_tool in ["core_handoff_propose", "core_handoff_list"] {
+            if allowlist_seen.insert(core_handoff_tool.to_string()) {
+                builtin_allowlist.push(core_handoff_tool.to_string());
+            }
+        }
     }
     let has_manual_provider = manual_downstreams.iter().any(|c| {
         c.enabled

@@ -254,6 +254,7 @@ pub(crate) async fn exec_run_command_unified(
                         workspace_id: Some(ws.id.clone()),
                         workspace_alias: Some(ws.alias.clone()),
                         workspace_root: Some(ws.clean_path.clone()),
+                        pack_id: None,
                     },
                     0,
                 )
@@ -415,6 +416,7 @@ async fn run_command_with_tool_name(
                         workspace_id: Some(ws.id.clone()),
                         workspace_alias: Some(ws.alias.clone()),
                         workspace_root: Some(ws.clean_path.clone()),
+                        pack_id: None,
                     },
                     0,
                 )
@@ -455,6 +457,7 @@ async fn run_command_with_tool_name(
                     workspace_id: Some(ws.id.clone()),
                     workspace_alias: Some(ws.alias.clone()),
                     workspace_root: Some(ws.clean_path.clone()),
+                    pack_id: None,
                 },
                 0,
             )
@@ -540,6 +543,7 @@ async fn run_command_with_tool_name(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             0,
         )

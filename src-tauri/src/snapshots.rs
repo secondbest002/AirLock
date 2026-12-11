@@ -229,6 +229,7 @@ mod tests {
             workspace_id: None,
             workspace_alias: None,
             workspace_root: None,
+            pack_id: None,
         };
 
         store.save_audit_entries(&[entry]);

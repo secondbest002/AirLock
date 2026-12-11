@@ -9,6 +9,7 @@ pub mod command_filters;
 pub mod commands;
 pub mod config;
 pub mod handoff;
+pub mod handoff_bus;
 pub mod hooks;
 pub mod jobs;
 pub mod lsp_bridge;

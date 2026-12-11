@@ -139,7 +139,8 @@ async fn record_tool_error(
                 move_from_path: None,
                 workspace_id: ws.map(|w| w.id.clone()),
                 workspace_alias: ws.map(|w| w.alias.clone()),
-                workspace_root: ws.map(|w| w.clean_path.clone()),
+                workspace_root: ws.map(|w| w.clean_path.clone()),,
+                pack_id: None,
             },
             0,
         )
@@ -805,6 +806,8 @@ async fn execute_tool_core(
                 && matches!(
                     tool_name,
                     "list_workspaces"
+                        | "core_handoff_propose"
+                        | "core_handoff_list"
                         | "discover_tools"
                         | "list_skills"
                         | "load_skill"
@@ -854,6 +857,28 @@ async fn execute_tool_core_inner(
 
     if tool_name == "list_workspaces" {
         return match fs_tools::exec_list_workspaces(state, source, pinned_ws, tool_pack).await {
+            Ok(text) => ToolOutput::text(text),
+            Err(err) => {
+                record_tool_error(state, source, tool_name, &args, None, &err).await;
+                ToolOutput::error(err)
+            }
+        };
+    }
+
+    if tool_name == "core_handoff_propose" {
+        return match crate::handoff_bus::exec_core_handoff_propose(state, source, tool_pack, &args)
+            .await
+        {
+            Ok(text) => ToolOutput::text(text),
+            Err(err) => {
+                record_tool_error(state, source, tool_name, &args, None, &err).await;
+                ToolOutput::error(err)
+            }
+        };
+    }
+
+    if tool_name == "core_handoff_list" {
+        return match crate::handoff_bus::exec_core_handoff_list(state, tool_pack, &args).await {
             Ok(text) => ToolOutput::text(text),
             Err(err) => {
                 record_tool_error(state, source, tool_name, &args, None, &err).await;

@@ -19,6 +19,47 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
+            "name": "core_handoff_propose",
+            "description": "Proposes a Core-mediated Cross-Pack Handoff (read-only snapshot copy) from the active pack to another AirPack workspace. Always requires explicit user HITL approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target_pack": { "type": "string", "description": "Destination AirPack ID (e.g. 'notebook' or 'code', must differ from caller pack)" },
+                    "target_workspace": { "type": "string", "description": "Destination workspace alias, name, or ID (optional; defaults to active workspace for target_pack)" },
+                    "source_workspace": { "type": "string", "description": "Source workspace alias, name, or ID (optional; defaults to active workspace for caller pack)" },
+                    "payload_type": { "type": "string", "enum": ["artifact_file", "summary_note", "benchmark_data", "spec_markdown"], "description": "Type of handoff payload" },
+                    "title": { "type": "string", "description": "Short artifact title or filename" },
+                    "intent_note": { "type": "string", "description": "Concise intent note (max 200 chars)" },
+                    "source_rel_path": { "type": "string", "description": "Optional relative path inside source workspace (jailed, sensitive files blocked)" },
+                    "content": { "type": "string", "description": "Optional inline text/markdown/json content if not sending an existing file" }
+                },
+                "required": ["target_pack", "payload_type", "title"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": "core_handoff_list",
+            "description": "Lists incoming or outgoing Cross-Pack Handoff artifacts staged in .airlock/handoffs/ for the active pack.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "direction": { "type": "string", "enum": ["incoming", "outgoing", "all"], "description": "Filter direction (default: 'incoming')" },
+                    "limit": { "type": "integer", "description": "Maximum number of handoffs to return (default 20, max 50)" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
             "name": "project_overview",
             "description": "Returns the jailed project directory tree (ignoring node_modules/.git/target) and short git status in 1 call.",
             "inputSchema": {
@@ -864,6 +905,8 @@ pub fn mcp_tools_list_for_profile(
         McpToolProfile::Compact => {
             const COMPACT_TOOLS: &[&str] = &[
                 "list_workspaces",
+                "core_handoff_propose",
+                "core_handoff_list",
                 "discover_tools",
                 "batch_inspect",
                 "multi_surgical_edit",
@@ -898,6 +941,8 @@ pub(crate) fn is_known_builtin_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "list_workspaces"
+            | "core_handoff_propose"
+            | "core_handoff_list"
             | "discover_tools"
             | "project_overview"
             | "smart_search"
@@ -943,6 +988,7 @@ pub(crate) fn normalized_arg_str(args: &Value, key: &str, default: &str) -> Stri
 pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
     match tool_name {
         "list_workspaces"
+        | "core_handoff_list"
         | "discover_tools"
         | "project_overview"
         | "smart_search"

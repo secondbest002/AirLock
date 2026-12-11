@@ -291,6 +291,7 @@ pub async fn exec_find_files(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             1,
         )
@@ -351,6 +352,7 @@ pub async fn exec_code_outline(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             1,
         )
@@ -430,6 +432,7 @@ pub async fn exec_read_symbol(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             1,
         )
@@ -607,6 +610,7 @@ pub async fn exec_git_ops(
                             workspace_id: Some(ws.id.clone()),
                             workspace_alias: Some(ws.alias.clone()),
                             workspace_root: Some(ws.clean_path.clone()),
+                            pack_id: None,
                         },
                         0,
                     )
@@ -695,6 +699,7 @@ pub async fn exec_git_ops(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             0,
         )
@@ -754,6 +759,7 @@ pub async fn exec_file_ops(
                         workspace_id: Some(ws.id.clone()),
                         workspace_alias: Some(ws.alias.clone()),
                         workspace_root: Some(ws.clean_path.clone()),
+                        pack_id: None,
                     },
                     0,
                 )
@@ -799,6 +805,7 @@ pub async fn exec_file_ops(
                         workspace_id: Some(ws.id.clone()),
                         workspace_alias: Some(ws.alias.clone()),
                         workspace_root: Some(ws.clean_path.clone()),
+                        pack_id: None,
                     },
                     0,
                 )
@@ -853,6 +860,7 @@ pub async fn exec_file_ops(
                         workspace_id: Some(ws.id.clone()),
                         workspace_alias: Some(ws.alias.clone()),
                         workspace_root: Some(ws.clean_path.clone()),
+                        pack_id: None,
                     },
                     0,
                 )
@@ -916,6 +924,7 @@ pub async fn exec_start_command_job(
                 workspace_id: Some(ws.id.clone()),
                 workspace_alias: Some(ws.alias.clone()),
                 workspace_root: Some(ws.clean_path.clone()),
+                pack_id: None,
             },
             0,
         )
@@ -1019,6 +1028,7 @@ pub async fn exec_stop_command_job(
                 workspace_id: ws_meta.as_ref().map(|w| w.id.clone()),
                 workspace_alias: summary.workspace_alias.clone().or_else(|| ws_meta.as_ref().map(|w| w.alias.clone())),
                 workspace_root: ws_meta.as_ref().map(|w| w.clean_path.clone()),
+                pack_id: None,
             },
             0,
         )

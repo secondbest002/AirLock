@@ -938,3 +938,65 @@ export interface PluginUpdatePreview {
   security_scan: SecurityScanReport;
   has_updates: boolean;
 }
+
+export type HandoffPayloadType =
+  | "artifact_file"
+  | "summary_note"
+  | "benchmark_data"
+  | "spec_markdown";
+
+export type HandoffStatus =
+  | "pending_approval"
+  | "delivered"
+  | "rejected"
+  | "reverted";
+
+export interface HandoffEnvelope {
+  id: string;
+  created_at: string;
+  delivered_at: string | null;
+  source_pack_id: string;
+  source_workspace_id: string;
+  source_workspace_alias: string;
+  target_pack_id: string;
+  target_workspace_id: string;
+  target_workspace_alias: string;
+  payload_type: HandoffPayloadType;
+  title: string;
+  intent_note: string;
+  source_rel_path: string | null;
+  staged_rel_path: string | null;
+  sha256: string;
+  size_bytes: number;
+  initiated_by: string;
+  status: HandoffStatus;
+  audit_entry_id: string | null;
+}
+
+export interface HandoffTargetGroup {
+  pack_id: string;
+  display_name: string;
+  workspaces: UnifiedWorkspaceRecord[];
+}
+
+export interface HandoffPreview {
+  file_name: string;
+  size_bytes: number;
+  preview_lines: string[];
+  sensitive_ok: boolean;
+  sensitive_reason: string | null;
+  sanitized_invisible_unicode: boolean;
+}
+
+export interface CreateHandoffRequest {
+  source_pack_id: string;
+  source_workspace_id: string;
+  target_pack_id: string;
+  target_workspace_id: string;
+  payload_type: HandoffPayloadType;
+  title: string;
+  intent_note: string;
+  source_rel_path?: string | null;
+  inline_content?: string | null;
+  initiated_by?: string | null;
+}

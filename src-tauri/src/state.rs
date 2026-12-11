@@ -269,6 +269,8 @@ pub struct AuditEntry {
     pub workspace_alias: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub pack_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -427,6 +429,7 @@ pub struct AppState {
     pub pending_checkpoint: RwLock<Option<TurnCheckpointInfo>>,
     pub last_activity: RwLock<Instant>,
     pub audit_logs: RwLock<Vec<AuditEntry>>,
+    pub cross_pack_handoffs: RwLock<Vec<crate::handoff_bus::HandoffEnvelope>>,
     pub http_traffic: RwLock<Vec<HttpTrafficEntry>>,
     pub metrics: RwLock<TokenMetrics>,
     pub gemini_config: RwLock<GeminiConfig>,
@@ -443,6 +446,13 @@ pub struct AppState {
 impl AppState {
     pub fn default_auth_file_path() -> PathBuf {
         crate::snapshots::default_data_dir().join("auth.json")
+    }
+
+    pub fn handoffs_store_path(&self) -> Option<PathBuf> {
+        self.persist_config_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("cross_pack_handoffs.json"))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -488,6 +498,12 @@ impl AppState {
 
         let mut provider_secrets = secrets_store.load();
         let initial_audit_logs = snapshot_store.load_audit_entries();
+        let initial_handoffs = data_dir_opt
+            .as_ref()
+            .map(|dir| {
+                crate::handoff_bus::load_handoffs_from_path(&dir.join("cross_pack_handoffs.json"))
+            })
+            .unwrap_or_default();
 
         let mut secrets_dirty = false;
         let mut config_dirty = false;
@@ -810,6 +826,7 @@ impl AppState {
             pending_checkpoint: RwLock::new(None),
             last_activity: RwLock::new(Instant::now()),
             audit_logs: RwLock::new(initial_audit_logs),
+            cross_pack_handoffs: RwLock::new(initial_handoffs),
             http_traffic: RwLock::new(Vec::new()),
             metrics: RwLock::new(TokenMetrics::default()),
             gemini_config: RwLock::new(gemini_cfg),
@@ -1706,7 +1723,13 @@ impl AppState {
         }
     }
 
-    pub async fn record_audit(&self, entry: AuditEntry, turns_saved: usize) {
+    pub async fn record_audit(&self, mut entry: AuditEntry, turns_saved: usize) {
+        if entry.pack_id.is_none() {
+            entry.pack_id = Some(crate::packs::infer_audit_pack_id(
+                &entry.source,
+                &entry.tool_name,
+            ));
+        }
         let metrics_snapshot = {
             let mut metrics = self.metrics.write().await;
             metrics.tool_calls_total += 1;

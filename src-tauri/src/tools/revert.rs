@@ -290,7 +290,7 @@ async fn revert_audit_entry_inner(
     force: bool,
     sync_handoff: bool,
 ) -> Result<String, String> {
-    let (entry_ws_root, entry_ws_id, entry_ws_alias, entry_source) = {
+    let (entry_ws_root, entry_ws_id, entry_ws_alias, entry_source, entry_tool_name) = {
         let logs = state.audit_logs.read().await;
         let entry = logs
             .iter()
@@ -307,8 +307,13 @@ async fn revert_audit_entry_inner(
             entry.workspace_id.clone(),
             entry.workspace_alias.clone(),
             entry.source.clone(),
+            entry.tool_name.clone(),
         )
     };
+
+    if entry_tool_name == "cross_pack_handoff" {
+        return crate::handoff_bus::revert_cross_pack_handoff_by_audit(state, audit_id).await;
+    }
 
     let root = resolve_entry_root(state, entry_ws_root.clone(), entry_ws_id.clone()).await?;
     let mut logs = state.audit_logs.write().await;
@@ -712,6 +717,7 @@ mod tests {
                 workspace_id: Some(rp.workspace_id.clone()),
                 workspace_alias: Some(rp.workspace_alias.clone()),
                 workspace_root: Some(rp.workspace_root.clone()),
+                pack_id: None,
             });
             logs.push(AuditEntry {
                 id: "aud-rp-2".to_string(),
@@ -733,6 +739,7 @@ mod tests {
                 workspace_id: Some(rp.workspace_id.clone()),
                 workspace_alias: Some(rp.workspace_alias.clone()),
                 workspace_root: Some(rp.workspace_root.clone()),
+                pack_id: None,
             });
         }
 
@@ -784,6 +791,7 @@ mod tests {
             workspace_id: None,
             workspace_alias: None,
             workspace_root: None,
+            pack_id: None,
         };
         let entry_b = AuditEntry {
             id: "aud-2".to_string(),
@@ -805,6 +813,7 @@ mod tests {
             workspace_id: None,
             workspace_alias: None,
             workspace_root: None,
+            pack_id: None,
         };
         {
             let mut logs = state.audit_logs.write().await;
