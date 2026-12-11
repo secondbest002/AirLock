@@ -1,6 +1,6 @@
 ---
 name: codebase-memory
-description: Opt-in cross-system codebase knowledge graph via codebase-memory-mcp for multi-hop caller/callee traces, dead-code detection, and cross-system blast-radius queries beyond single-language lsp_bridge.rs.
+description: Use when tracing multi-hop cross-language callers/callees, dead code, or whole-repo blast radius beyond single-language LSP. Do NOT use for simple 1-hop definitions or diagnostics (use lsp_query).
 ---
 
 # Codebase Memory (`codebase-memory-mcp`)

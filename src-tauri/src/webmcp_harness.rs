@@ -360,8 +360,25 @@ fn compute_contextual_skill_hint(
     let mut matched: Vec<&'static str> = Vec::new();
 
     if pack == "notebook" {
-        if paths.iter().any(|p| p.ends_with(".bib") || p.ends_with(".csl")) {
+        if tool_name.contains("notebook_bib")
+            || paths.iter().any(|p| p.ends_with(".bib") || p.ends_with(".csl"))
+        {
             matched.push("bibliography-csl-export");
+        } else if tool_name.contains("notebook_matrix") {
+            matched.push("literature-matrix-gap");
+        } else if tool_name.contains("notebook_ledger") {
+            matched.push("claim-evidence-ledger");
+        } else if args.get("view").and_then(|v| v.as_str()) == Some("render_page") {
+            matched.push("pdf-visual-inspector");
+        } else if paths.iter().any(|p| {
+            p.contains("drafts/bab")
+                || p.contains("bab1")
+                || p.contains("bab2")
+                || p.contains("bab3")
+                || p.contains("bab4")
+                || p.contains("bab5")
+        }) {
+            matched.push("thesis-chapter-drafter");
         } else if tool_name.contains("notebook") || paths.iter().any(|p| p.ends_with(".pdf")) {
             matched.push("research-notebook-qa");
         }
@@ -377,6 +394,15 @@ fn compute_contextual_skill_hint(
                 || p.contains("src/views/")
         }) {
             matched.push("modern-web-guidance");
+        }
+        if tool_name.starts_with("scrapling__") {
+            matched.push("scrapling");
+        }
+        if tool_name.starts_with("agent_reach__") {
+            matched.push("agent-reach");
+        }
+        if tool_name.starts_with("codebase_memory__") {
+            matched.push("codebase-memory");
         }
         if consecutive_error_count >= 2 {
             matched.push("investigate-first");
@@ -1697,5 +1723,99 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_skill_routing_24_scenario_eval_suite() {
+        struct Scenario {
+            id: &'static str,
+            pack: Option<&'static str>,
+            tool: &'static str,
+            args: Value,
+            errors: u32,
+            loaded: &'static [&'static str],
+            expected_skill: Option<&'static str>,
+        }
+
+        let scenarios = vec![
+            // CodeAir positive triggers (1-10)
+            Scenario { id: "c01_ci_workflow", pack: Some("code"), tool: "batch_inspect", args: json!({"read_slices": [{"path": ".github/workflows/ci.yml"}]}), errors: 0, loaded: &[], expected_skill: Some("greenci") },
+            Scenario { id: "c02_release_workflow", pack: Some("code"), tool: "multi_surgical_edit", args: json!({"files": [{"path": ".github/workflows/release.yml"}]}), errors: 0, loaded: &[], expected_skill: Some("greenci") },
+            Scenario { id: "c03_css_edit", pack: Some("code"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "src/styles/app.css"}]}), errors: 0, loaded: &[], expected_skill: Some("modern-web-guidance") },
+            Scenario { id: "c04_tsx_view", pack: Some("code"), tool: "batch_inspect", args: json!({"outline_paths": ["src/views/Dashboard.tsx"]}), errors: 0, loaded: &[], expected_skill: Some("modern-web-guidance") },
+            Scenario { id: "c05_html_file", pack: Some("code"), tool: "write_file_jailed", args: json!({"path": "index.html"}), errors: 0, loaded: &[], expected_skill: Some("modern-web-guidance") },
+            Scenario { id: "c06_repeated_error", pack: Some("code"), tool: "run_command", args: json!({"command": "cargo test"}), errors: 2, loaded: &[], expected_skill: Some("investigate-first") },
+            Scenario { id: "c07_scrapling_tool", pack: Some("code"), tool: "scrapling__browser_fetch_once", args: json!({"url": "https://example.com"}), errors: 0, loaded: &[], expected_skill: Some("scrapling") },
+            Scenario { id: "c08_agent_reach_tool", pack: Some("code"), tool: "agent_reach__reach_read", args: json!({"url": "https://github.com/a/b"}), errors: 0, loaded: &[], expected_skill: Some("agent-reach") },
+            Scenario { id: "c09_codebase_memory", pack: Some("code"), tool: "codebase_memory__trace_call_path", args: json!({}), errors: 0, loaded: &[], expected_skill: Some("codebase-memory") },
+            Scenario { id: "c10_default_pack_is_code", pack: None, tool: "batch_inspect", args: json!({"read_slices": [{"path": ".github/workflows/test.yml"}]}), errors: 0, loaded: &[], expected_skill: Some("greenci") },
+            // NotebookAir positive triggers (11-18)
+            Scenario { id: "n11_bib_file", pack: Some("notebook"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "refs/library.bib"}]}), errors: 0, loaded: &[], expected_skill: Some("bibliography-csl-export") },
+            Scenario { id: "n12_csl_file", pack: Some("notebook"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "styles/apa.csl"}]}), errors: 0, loaded: &[], expected_skill: Some("bibliography-csl-export") },
+            Scenario { id: "n13_notebook_bib_tool", pack: Some("notebook"), tool: "notebook__notebook_bib", args: json!({"action": "verify"}), errors: 0, loaded: &[], expected_skill: Some("bibliography-csl-export") },
+            Scenario { id: "n14_notebook_matrix", pack: Some("notebook"), tool: "notebook__notebook_matrix", args: json!({"action": "extract"}), errors: 0, loaded: &[], expected_skill: Some("literature-matrix-gap") },
+            Scenario { id: "n15_notebook_ledger", pack: Some("notebook"), tool: "notebook__notebook_ledger", args: json!({"action": "audit_draft"}), errors: 0, loaded: &[], expected_skill: Some("claim-evidence-ledger") },
+            Scenario { id: "n16_pdf_visual_render", pack: Some("notebook"), tool: "notebook__notebook_read", args: json!({"view": "render_page", "page": 4}), errors: 0, loaded: &[], expected_skill: Some("pdf-visual-inspector") },
+            Scenario { id: "n17_thesis_draft_bab", pack: Some("notebook"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "drafts/bab2.md"}]}), errors: 0, loaded: &[], expected_skill: Some("thesis-chapter-drafter") },
+            Scenario { id: "n18_notebook_qa_pdf", pack: Some("notebook"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "papers/smith2025.pdf"}]}), errors: 0, loaded: &[], expected_skill: Some("research-notebook-qa") },
+            // Negative / suppression / pack-isolation scenarios (19-24)
+            Scenario { id: "x19_skip_list_skills", pack: Some("code"), tool: "list_skills", args: json!({"compact": true}), errors: 3, loaded: &[], expected_skill: None },
+            Scenario { id: "x20_skip_load_skill", pack: Some("notebook"), tool: "load_skill", args: json!({"name": "research-notebook-qa"}), errors: 0, loaded: &[], expected_skill: None },
+            Scenario { id: "x21_suppressed_when_loaded", pack: Some("code"), tool: "batch_inspect", args: json!({"read_slices": [{"path": ".github/workflows/ci.yml"}]}), errors: 0, loaded: &["greenci"], expected_skill: None },
+            Scenario { id: "x22_rust_file_no_false_hint", pack: Some("code"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "src-tauri/src/main.rs"}]}), errors: 0, loaded: &[], expected_skill: None },
+            Scenario { id: "x23_notebook_ignores_ci_yml", pack: Some("notebook"), tool: "batch_inspect", args: json!({"read_slices": [{"path": ".github/workflows/ci.yml"}]}), errors: 0, loaded: &[], expected_skill: None },
+            Scenario { id: "x24_code_ignores_bib_file", pack: Some("code"), tool: "batch_inspect", args: json!({"read_slices": [{"path": "refs/library.bib"}]}), errors: 0, loaded: &[], expected_skill: None },
+        ];
+
+        assert_eq!(scenarios.len(), 24);
+        for sc in &scenarios {
+            let loaded: HashSet<String> = sc.loaded.iter().map(|s| (*s).to_string()).collect();
+            let mut suggested = HashSet::new();
+            let hint = compute_contextual_skill_hint(
+                sc.pack,
+                sc.tool,
+                &sc.args,
+                sc.errors,
+                &loaded,
+                &mut suggested,
+            );
+            match sc.expected_skill {
+                Some(expected) => {
+                    let h = hint.unwrap_or_else(|| {
+                        panic!("Scenario '{}' expected skill '{}', got None", sc.id, expected)
+                    });
+                    assert!(
+                        h.contains(expected),
+                        "Scenario '{}' expected '{}', got: {}",
+                        sc.id,
+                        expected,
+                        h
+                    );
+                    // Verify dedupe: immediate second call with same suggested set must return None
+                    let second = compute_contextual_skill_hint(
+                        sc.pack,
+                        sc.tool,
+                        &sc.args,
+                        sc.errors,
+                        &loaded,
+                        &mut suggested,
+                    );
+                    assert!(
+                        second.is_none(),
+                        "Scenario '{}' must dedupe second hint, got: {:?}",
+                        sc.id,
+                        second
+                    );
+                }
+                None => {
+                    assert!(
+                        hint.is_none(),
+                        "Scenario '{}' expected None, got: {:?}",
+                        sc.id,
+                        hint
+                    );
+                }
+            }
+        }
     }
 }

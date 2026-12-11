@@ -1,6 +1,6 @@
 ---
 name: agent-reach
-description: Read-only web & platform research across YouTube, Web, Reddit, Bilibili, and GitHub via the Airlock Agent Reach MCP plugin. Use when reading URLs, searching videos/subtitles, inspecting GitHub repos/issues/PRs, browsing Reddit threads/comments, or querying Bilibili.
+description: Use when reading static web URLs, YouTube transcripts, GitHub issues/PRs, Reddit, or Bilibili (read-only). Do NOT use for Cloudflare/JS-heavy SPAs (use scrapling) or local repo files.
 ---
 
 # Agent Reach — Airlock Plugin Skill (YouTube, Web, Reddit, Bilibili, GitHub)

@@ -1,6 +1,6 @@
 ---
 name: literature-matrix-gap
-description: Elicit-style 2-phase literature synthesis matrix extraction across 10-50 papers with pilot schema confirmation, async extraction, and gap analysis via notebook_matrix.
+description: Use when building multi-paper literature matrices and research gap tables across 10-50 papers via notebook_matrix. Do NOT use for single-paper Q&A or citation formatting.
 license: MIT
 metadata:
   plugin: airlock-notebook

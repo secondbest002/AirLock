@@ -1,6 +1,6 @@
 ---
 name: academic-fact-check
-description: End-to-end thesis (BAB I-V) citation, statistical, and verbatim quote auditing combining notebook_bib(verify) retraction checks with notebook_ledger(audit_draft) Levenshtein >= 0.90 gate.
+description: Use when auditing thesis (BAB I-V) citations, statistics, and verbatim quotes via notebook_bib(verify) and notebook_ledger(audit_draft). Do NOT use for initial Q&A or drafting new chapters.
 license: MIT
 metadata:
   plugin: airlock-notebook

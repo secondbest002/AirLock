@@ -1,6 +1,6 @@
 ---
 name: greenci
-description: Local GitHub Actions CI verification via the Airlock greenci lazy stdio MCP plugin. Use when diagnosing local CI readiness, running .github/workflows/ci.yml jobs locally before pushing, rerunning failed CI steps, or recording pre-push verification evidence.
+description: Use when running or debugging .github/workflows/ci.yml jobs locally before pushing via greenci MCP. Do NOT use for remote GitHub Actions logs (use gh CLI) or non-CI builds.
 ---
 
 # greenci — Airlock Local GitHub Actions Verifier

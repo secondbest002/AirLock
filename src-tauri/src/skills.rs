@@ -1858,4 +1858,77 @@ mod tests {
         assert!(revoked.is_empty());
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn test_bundled_plugin_skills_hygiene_and_negative_triggers() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let plugins_dir = manifest_dir
+            .parent()
+            .expect("repo root parent of src-tauri")
+            .join("plugins");
+        assert!(
+            plugins_dir.is_dir(),
+            "Expected bundled plugins directory at {}",
+            plugins_dir.display()
+        );
+
+        let mut skill_files = Vec::new();
+        for plugin_entry in fs::read_dir(&plugins_dir).unwrap().flatten() {
+            let skills_root = plugin_entry.path().join("skills");
+            if !skills_root.is_dir() {
+                continue;
+            }
+            for skill_entry in fs::read_dir(&skills_root).unwrap().flatten() {
+                let skill_md = skill_entry.path().join("SKILL.md");
+                if skill_md.is_file() {
+                    skill_files.push(skill_md);
+                }
+            }
+        }
+        skill_files.sort();
+        assert!(
+            skill_files.len() >= 11,
+            "Expected at least 11 bundled plugin SKILL.md files, found {}",
+            skill_files.len()
+        );
+
+        for skill_md in &skill_files {
+            let raw = fs::read_to_string(skill_md).unwrap();
+            let line_count = raw.lines().count();
+            assert!(
+                line_count <= 400,
+                "Bundled skill {} exceeds 400 lines ({} lines)",
+                skill_md.display(),
+                line_count
+            );
+
+            let parsed = parse_skill_markdown(&raw, None).unwrap_or_else(|e| {
+                panic!("Failed to parse frontmatter in {}: {e}", skill_md.display())
+            });
+            assert!(
+                !parsed.name.trim().is_empty(),
+                "Empty skill name in {}",
+                skill_md.display()
+            );
+            assert!(
+                parsed.description.chars().count() <= 240,
+                "Skill '{}' description exceeds 240 chars ({} chars)",
+                parsed.name,
+                parsed.description.chars().count()
+            );
+            let desc_lower = parsed.description.to_ascii_lowercase();
+            assert!(
+                desc_lower.contains("use when"),
+                "Skill '{}' description must include 'Use when' trigger: {}",
+                parsed.name,
+                parsed.description
+            );
+            assert!(
+                desc_lower.contains("do not use"),
+                "Skill '{}' description must include 'Do NOT use' negative trigger: {}",
+                parsed.name,
+                parsed.description
+            );
+        }
+    }
 }

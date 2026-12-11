@@ -1,6 +1,6 @@
 ---
 name: pdf-visual-inspector
-description: Visual triage and crop inspection protocol for PDF charts, equations, multi-column tables, and scanned pages using notebook__notebook_read(view="render_page") and delegate_local_agent.
+description: Use when inspecting PDF charts, equations, multi-column tables, or scanned pages via notebook_read(view="render_page"). Do NOT use for clean searchable text PDFs.
 license: MIT
 metadata:
   plugin: airlock-notebook

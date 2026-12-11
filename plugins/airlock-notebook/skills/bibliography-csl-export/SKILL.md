@@ -1,6 +1,6 @@
 ---
 name: bibliography-csl-export
-description: Better BibTeX citekey normalization, two-stage DOI/retraction verification, APA 7th Indonesia / IEEE / BibTeX export, and manuscript compilation via notebook_bib and notebook_doc.
+description: Use when normalizing BibTeX citekeys, verifying DOIs/retractions, or exporting APA 7th/IEEE/BibTeX via notebook_bib and notebook_doc. Do NOT use for content Q&A or literature synthesis.
 license: MIT
 metadata:
   plugin: airlock-notebook

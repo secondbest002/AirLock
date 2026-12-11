@@ -1,6 +1,6 @@
 ---
 name: scrapling
-description: Opt-in read-only stealth web fetch, Cloudflare Turnstile/SPA rendering, and CSS/XPath Markdown extraction via the Airlock Scrapling MCP plugin. Use as the escalation tier when agent-reach is blocked or returns an empty JS shell, or when structured CSS/XPath extraction is needed.
+description: Use when agent-reach is blocked by Cloudflare/anti-bot or returns an empty JS/SPA shell, or when CSS/XPath extraction is needed. Do NOT use for static pages or GitHub/YouTube/Reddit (use agent-reach).
 ---
 
 # Scrapling — Airlock Stealth Web Fetch & RAG Markdown Skill

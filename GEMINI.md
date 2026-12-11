@@ -1,1 +1,3 @@
-Sebelum menyelesaikan tugas teknis, desain, atau analisis masalah, panggil `list_skills` untuk memeriksa katalog skill yang tersedia dan muat skill yang relevan dengan `load_skill` sebelum menjawab atau mengedit kode.
+- Before non-trivial coding, UI, CI, or research tasks, call `list_skills(compact=true)` (if not yet checked) and `load_skill` for any matching skill before editing or answering.
+- Offload heavy Rust/Tauri checks (`cargo test`, `cargo clippy`, release builds) to GitHub Actions CI (`gh run watch`) rather than compiling locally on low-power hardware.
+- Keep commits scoped strictly to task files; never stage unrelated WIP files.

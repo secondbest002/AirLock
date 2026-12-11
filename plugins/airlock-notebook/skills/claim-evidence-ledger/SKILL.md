@@ -1,6 +1,6 @@
 ---
 name: claim-evidence-ledger
-description: Ledger-first claim logging with stance tracking (supports | refutes | neutral | gap) and Levenshtein >= 0.90 verbatim quote grounding via notebook_ledger.
+description: Use when logging grounded claims with stance (supports|refutes|neutral|gap) and verbatim quotes via notebook_ledger. Do NOT use for quick factual Q&A or final BibTeX export.
 license: MIT
 metadata:
   plugin: airlock-notebook

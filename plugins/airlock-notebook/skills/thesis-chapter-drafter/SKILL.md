@@ -1,6 +1,6 @@
 ---
 name: thesis-chapter-drafter
-description: Disciplined BAB I-V thesis section drafting from verified ledger claims only, enforcing outline approval, [@citekey] syntax, immediate audit_draft, and cross-chapter consistency checks.
+description: Use when drafting or revising BAB I-V thesis chapters from verified ledger claims with [@citekey] syntax and audit_draft. Do NOT use for ungrounded brainstorming or code editing.
 license: MIT
 metadata:
   plugin: airlock-notebook

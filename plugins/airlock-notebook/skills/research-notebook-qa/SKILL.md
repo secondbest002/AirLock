@@ -1,6 +1,6 @@
 ---
 name: research-notebook-qa
-description: PaperQA2-style grounded Q&A and evidence synthesis over local research notebooks using NotebookAir compound tools with provenance [CiteKey, hal. N] citations and GAP tracking.
+description: Use when answering research questions or synthesizing local literature with [CiteKey, hal. N] provenance via notebook__* tools. Do NOT use for software/code tasks or BibTeX export.
 license: MIT
 metadata:
   plugin: airlock-notebook
