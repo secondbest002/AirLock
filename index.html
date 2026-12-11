@@ -1278,13 +1278,22 @@
                     <p class="card-desc">SHA-256 snapshot rollback</p>
                   </div>
                   <div class="btn-row audit-pane-actions">
-                    <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs" popovertarget="rp-popover" title="Manage named restore points">+ Point</button>
-                    <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs">Refresh</button>
+                    <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs audit-hdr-btn" popovertarget="rp-popover" title="Manage named restore points">
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                      <span>Point</span>
+                    </button>
+                    <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs audit-hdr-btn">
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65"/><path d="M13.5 3v2.8h-2.8"/></svg>
+                      <span>Refresh</span>
+                    </button>
                   </div>
                 </div>
                 <div class="audit-filter-stack">
                   <label for="audit-search-input" class="sr-only">Search audit entries</label>
-                  <input id="audit-search-input" type="search" class="mono-input" placeholder="Search file, tool, or summary..." />
+                  <div class="audit-search-wrap">
+                    <svg class="audit-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+                    <input id="audit-search-input" type="search" class="mono-input" placeholder="Search file, tool, or summary..." />
+                  </div>
                   <div class="audit-filter-row">
                     <label for="audit-source-filter" class="sr-only">Filter audit source</label>
                     <select id="audit-source-filter" class="mono-select">
@@ -1295,7 +1304,7 @@
                     </select>
                     <label for="audit-revertable-only" class="inline-check">
                       <input id="audit-revertable-only" type="checkbox" />
-                      <span>Revertable</span>
+                      <span>Revertable only</span>
                     </label>
                   </div>
                   <div id="audit-pack-filters" class="audit-pack-filters" role="group" aria-label="Filter by pack">
@@ -1330,12 +1339,13 @@
                 <div class="diff-pane-header">
                   <div class="diff-pane-title-wrap">
                     <div class="diff-title-row">
+                      <svg class="diff-title-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 7v1.5a2 2 0 0 1-2 2H6"/></svg>
                       <h2 id="diff-title" class="card-heading">Visual Diff Inspector</h2>
-                      <div id="diff-stats" class="diff-stats" hidden aria-label="Diff statistics"></div>
                     </div>
                     <p id="diff-meta" class="card-desc diff-meta-line">Select an audit entry on the left to inspect details or revert.</p>
                   </div>
                   <div class="diff-actions-row">
+                    <div id="diff-stats" class="diff-stats" hidden aria-label="Diff statistics"></div>
                     <div class="diff-mode-toggle" role="group" aria-label="Diff view mode">
                       <button id="btn-diff-unified" type="button" class="diff-mode-btn active" aria-pressed="true">Unified</button>
                       <button id="btn-diff-split" type="button" class="diff-mode-btn" aria-pressed="false">Split</button>

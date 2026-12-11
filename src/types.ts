@@ -149,6 +149,7 @@ export interface AuditEntry {
   reverted: boolean;
   tokens_saved: number;
   original_blob_hash?: string | null;
+  post_edit_hash?: string | null;
   group_id?: string | null;
   move_from_path?: string | null;
   workspace_id?: string | null;

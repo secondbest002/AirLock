@@ -186,27 +186,44 @@ function renderDiffStats(added: number, removed: number): void {
   delSpan.className = "diffstat-del";
   delSpan.textContent = `-${removed}`;
 
-  const blocksWrap = document.createElement("span");
-  blocksWrap.className = "diffstat-blocks";
-  blocksWrap.setAttribute("aria-hidden", "true");
+  statsEl.replaceChildren(addSpan, delSpan);
+}
 
-  const total = added + removed;
-  const addBlocks = total > 0 ? Math.round((added / total) * 5) : 0;
-  const clampedAdd = added > 0 && addBlocks === 0 ? 1 : added === 0 ? 0 : Math.min(5, addBlocks);
-  const delBlocks = removed > 0 ? Math.max(1, Math.min(5 - clampedAdd, 5)) : 0;
+function formatAuditShortTime(timestamp: string): string {
+  const match = timestamp.match(/(\d{2}:\d{2})(?::\d{2})?/);
+  return match ? match[1] : timestamp;
+}
 
-  for (let i = 0; i < 5; i++) {
-    const blk = document.createElement("span");
-    blk.className =
-      i < clampedAdd
-        ? "diffstat-block is-add"
-        : i < clampedAdd + delBlocks
-          ? "diffstat-block is-del"
-          : "diffstat-block is-neutral";
-    blocksWrap.appendChild(blk);
+function formatAuditPath(targetPath: string | null): string {
+  if (!targetPath) return "";
+  return targetPath.replace(/\\/g, "/");
+}
+
+function formatAuditShortHash(entry: AuditEntry): string {
+  const hash = entry.post_edit_hash || entry.original_blob_hash;
+  if (hash && hash.length >= 7) {
+    return hash.slice(0, 7);
   }
+  if (entry.group_id) {
+    return entry.group_id.length > 10 ? entry.group_id.slice(0, 10) : entry.group_id;
+  }
+  return entry.id.length > 7 ? entry.id.slice(-7) : entry.id;
+}
 
-  statsEl.replaceChildren(addSpan, delSpan, blocksWrap);
+function countDiffStats(diffText: string | null): { added: number; removed: number } {
+  if (!diffText) return { added: 0, removed: 0 };
+  let added = 0;
+  let removed = 0;
+  const lines = diffText.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      added++;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      removed++;
+    }
+  }
+  return { added, removed };
 }
 
 function matchesAuditFilter(entry: AuditEntry): boolean {
@@ -259,38 +276,79 @@ function buildAuditItem(
   dot.setAttribute("aria-hidden", "true");
   btn.appendChild(dot);
 
+  const relPath = formatAuditPath(entry.target_path);
+
   const top = document.createElement("div");
   top.className = "audit-item-top";
 
-  const baseFile = entry.target_path
-    ? entry.target_path.split(/[\\/]/).pop() || entry.target_path
-    : "";
   const nameSpan = document.createElement("span");
   nameSpan.className = "audit-tool-name";
-  nameSpan.textContent = baseFile || entry.tool_name;
-  nameSpan.title = entry.target_path || `${entry.tool_name} [${entry.source}]`;
+  nameSpan.textContent = relPath || entry.tool_name;
+  nameSpan.title = relPath
+    ? `${relPath}${entry.summary ? ` — ${entry.summary}` : ""}`
+    : `${entry.tool_name} [${entry.source}]`;
 
   const timeSpan = document.createElement("span");
-  timeSpan.className = "audit-item-time";
-  timeSpan.textContent = entry.reverted ? "REVERTED" : entry.timestamp;
+  timeSpan.className = `audit-item-time${entry.reverted ? " is-reverted" : ""}`;
+  timeSpan.textContent = entry.reverted ? "REVERTED" : formatAuditShortTime(entry.timestamp);
+  timeSpan.title = entry.timestamp;
 
   top.append(nameSpan, timeSpan);
 
-  const summary = document.createElement("div");
-  summary.className = "audit-summary";
-  summary.textContent = baseFile ? `${entry.tool_name} · ${entry.summary}` : entry.summary;
+  const mid = document.createElement("div");
+  mid.className = "audit-item-mid";
 
-  btn.append(top, summary);
-  const metaParts: string[] = [];
-  if (entry.workspace_alias) metaParts.push(`@${entry.workspace_alias}`);
-  if (entry.group_id) metaParts.push(entry.group_id);
-  if (entry.tokens_saved > 0) metaParts.push(`-${entry.tokens_saved.toLocaleString()} tok`);
-  if (metaParts.length > 0) {
-    const metaRow = document.createElement("div");
-    metaRow.className = "audit-meta-inline";
-    metaRow.textContent = metaParts.join(" · ");
-    btn.appendChild(metaRow);
+  const toolPill = document.createElement("span");
+  toolPill.className = "audit-tool-pill";
+  toolPill.textContent = entry.tool_name;
+  mid.appendChild(toolPill);
+
+  const { added, removed } = countDiffStats(entry.diff_text);
+  if (added > 0 || removed > 0) {
+    const statWrap = document.createElement("span");
+    statWrap.className = "audit-item-diffstat";
+    if (added > 0) {
+      const addEl = document.createElement("span");
+      addEl.className = "diffstat-add";
+      addEl.textContent = `+${added}`;
+      statWrap.appendChild(addEl);
+    }
+    if (removed > 0) {
+      const delEl = document.createElement("span");
+      delEl.className = "diffstat-del";
+      delEl.textContent = `-${removed}`;
+      statWrap.appendChild(delEl);
+    }
+    mid.appendChild(statWrap);
+  } else if (entry.tokens_saved > 0) {
+    const tokEl = document.createElement("span");
+    tokEl.className = "audit-item-diffstat is-muted";
+    tokEl.textContent = `-${entry.tokens_saved.toLocaleString()} tok`;
+    mid.appendChild(tokEl);
   }
+
+  const bottom = document.createElement("div");
+  bottom.className = "audit-item-bottom";
+
+  const selectedLabel = document.createElement("span");
+  selectedLabel.className = "audit-selected-label";
+  selectedLabel.textContent = "SELECTED";
+
+  const metaRow = document.createElement("span");
+  metaRow.className = "audit-meta-inline";
+  const shortHash = formatAuditShortHash(entry);
+  const metaParts: string[] = [entry.source];
+  if (shortHash) metaParts.push(shortHash);
+  metaRow.textContent = metaParts.join(" · ");
+  const titleParts: string[] = [entry.source];
+  if (entry.workspace_alias) titleParts.push(`@${entry.workspace_alias}`);
+  if (entry.group_id) titleParts.push(entry.group_id);
+  if (entry.summary) titleParts.push(entry.summary);
+  metaRow.title = titleParts.join(" · ");
+
+  bottom.append(selectedLabel, metaRow);
+
+  btn.append(top, mid, bottom);
   return btn;
 }
 
@@ -353,11 +411,44 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
     return;
   }
 
-  const wsPrefix = entry.workspace_alias ? `@${entry.workspace_alias} · ` : "";
-  titleEl.textContent = entry.target_path
-    ? `${entry.tool_name}: ${entry.target_path}`
-    : entry.tool_name;
-  metaEl.textContent = `${wsPrefix}${entry.timestamp} · ${entry.summary} · Hemat ~${entry.tokens_saved} token`;
+  const relPath = formatAuditPath(entry.target_path);
+  titleEl.textContent = relPath || entry.tool_name;
+  titleEl.title = relPath || entry.tool_name;
+
+  metaEl.replaceChildren();
+  const metaChunks: string[] = [entry.source, entry.tool_name];
+  if (entry.workspace_alias) {
+    metaChunks.push(`@${entry.workspace_alias}`);
+  }
+  const baseMeta = document.createElement("span");
+  baseMeta.textContent = metaChunks.join(" · ");
+  metaEl.appendChild(baseMeta);
+
+  if (entry.reverted) {
+    const sep = document.createElement("span");
+    sep.className = "diff-meta-sep";
+    sep.textContent = "·";
+    const badge = document.createElement("span");
+    badge.className = "diff-meta-status is-reverted";
+    badge.textContent = "Reverted";
+    metaEl.append(sep, badge);
+  } else if (entry.can_revert || entry.original_blob_hash || entry.post_edit_hash) {
+    const sep = document.createElement("span");
+    sep.className = "diff-meta-sep";
+    sep.textContent = "·";
+    const verified = document.createElement("span");
+    verified.className = "diff-meta-verified";
+    verified.innerHTML = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75 13 3.75v4.1c0 3.1-2.1 5.45-5 6.4-2.9-.95-5-3.3-5-6.4v-4.1l5-2Z"/><path d="m5.75 8.2 1.55 1.55 3.1-3.25"/></svg><span>SHA-256 verified</span>`;
+    metaEl.append(sep, verified);
+  } else if (entry.tokens_saved > 0) {
+    const sep = document.createElement("span");
+    sep.className = "diff-meta-sep";
+    sep.textContent = "·";
+    const tok = document.createElement("span");
+    tok.textContent = `-${entry.tokens_saved.toLocaleString()} tok`;
+    metaEl.append(sep, tok);
+  }
+  metaEl.title = `${entry.timestamp} · ${entry.summary}`;
   revertBtn.disabled = !(entry.can_revert && !entry.reverted);
 
   if (entry.group_id) {
