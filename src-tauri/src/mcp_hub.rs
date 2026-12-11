@@ -2059,7 +2059,7 @@ rl.on("line", (line) => {
             .iter()
             .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
             .collect();
-        assert_eq!(names, vec!["scrapling__make_request", "scrapling__browser_fetch_once"]);
+        assert_eq!(names, vec!["scrapling__browser_fetch_once", "scrapling__make_request"]);
         assert!(cfg.is_tool_allowed("browser_actions"));
         assert!(!cfg.is_tool_eager("browser_actions"));
     }
