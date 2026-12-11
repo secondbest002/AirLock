@@ -1056,6 +1056,7 @@ async fn test_mcp_hub_http_aggregation_end_to_end() {
         enabled: true,
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
+        eager_tools: Vec::new(),
         idle_timeout_secs: 0,
         lazy: false,
     };
@@ -1246,6 +1247,7 @@ async fn test_mcp_hub_http_session_id_and_404_reinit() {
         enabled: true,
         tools_include: Vec::new(),
         tools_exclude: Vec::new(),
+        eager_tools: Vec::new(),
         idle_timeout_secs: 0,
         lazy: false,
     };
@@ -3048,6 +3050,7 @@ async fn test_mcp_http_pack_query_header_cors_and_oauth_metadata() {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: false,
         });
@@ -3067,6 +3070,7 @@ async fn test_mcp_http_pack_query_header_cors_and_oauth_metadata() {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: false,
         });

@@ -854,7 +854,7 @@ impl McpHubManager {
                 let Some(orig_name) = tool.get("name").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                if !cfg.is_tool_allowed(orig_name) {
+                if !cfg.is_tool_allowed(orig_name) || !cfg.is_tool_eager(orig_name) {
                     continue;
                 }
                 let orig_desc = tool
@@ -1525,6 +1525,7 @@ rl.on("line", (line) => {
             pack_id: None,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: false,
         };
@@ -1613,6 +1614,7 @@ rl.on("line", (line) => {
             enabled: true,
             tools_include: vec!["*_issue*".to_string(), "list_*".to_string()],
             tools_exclude: vec!["delete_*".to_string()],
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: false,
         };
@@ -1701,6 +1703,7 @@ rl.on("line", (line) => {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 60,
             lazy: false,
         };
@@ -1759,6 +1762,7 @@ rl.on("line", (line) => {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: true,
         };
@@ -1846,6 +1850,7 @@ rl.on("line", (line) => {
                 enabled: true,
                 tools_include: Vec::new(),
                 tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
                 idle_timeout_secs: 60,
                 lazy: false,
             });
@@ -1897,6 +1902,7 @@ rl.on("line", (line) => {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 60,
             lazy: false,
         };
@@ -1988,6 +1994,7 @@ rl.on("line", (line) => {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 60,
             lazy: false,
         };
@@ -2011,5 +2018,56 @@ rl.on("line", (line) => {
             "Expected last_error to contain stderr, got: {:?}",
             rt.last_error
         );
+    }
+
+    #[tokio::test]
+    async fn test_downstream_eager_tools_defers_non_eager_from_tools_list() {
+        let hub = McpHubManager::default();
+        let cfg = DownstreamMcpConfig {
+            id: "srv-eager".to_string(),
+            name: "Scrapling".to_string(),
+            namespace: "scrapling".to_string(),
+            transport: "stdio".to_string(),
+            url: String::new(),
+            bearer_token: String::new(),
+            command: "scrapling".to_string(),
+            args: vec!["mcp".to_string()],
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            pack_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            eager_tools: vec!["make_request".to_string(), "browser_fetch*".to_string()],
+            idle_timeout_secs: 0,
+            lazy: true,
+        };
+        {
+            let mut rt_map = hub.runtimes.write().await;
+            rt_map.insert(
+                cfg.id.clone(),
+                DownstreamRuntime {
+                    status: "connected".to_string(),
+                    last_error: None,
+                    tools: vec![
+                        json!({"name": "make_request", "description": "HTTP fetch"}),
+                        json!({"name": "browser_fetch_once", "description": "Stealth fetch"}),
+                        json!({"name": "browser_actions", "description": "Chained browser actions"}),
+                        json!({"name": "close_session", "description": "Close session"}),
+                    ],
+                    last_checked: String::new(),
+                    last_used_epoch_secs: 0,
+                },
+            );
+        }
+        let tools = hub.list_aggregated_tools(&[cfg.clone()]).await;
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(names, vec!["scrapling__make_request", "scrapling__browser_fetch_once"]);
+        assert!(cfg.is_tool_allowed("browser_actions"));
+        assert!(!cfg.is_tool_eager("browser_actions"));
     }
 }

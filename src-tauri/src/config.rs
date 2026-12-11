@@ -244,12 +244,32 @@ pub struct DownstreamMcpConfig {
     #[serde(default)]
     pub tools_exclude: Vec<String>,
     #[serde(default)]
+    pub eager_tools: Vec<String>,
+    #[serde(default)]
     pub idle_timeout_secs: u64,
     #[serde(default)]
     pub lazy: bool,
 }
 
 impl DownstreamMcpConfig {
+    /// Returns true if `raw_tool_name` should be exposed eagerly in `tools/list`.
+    /// When `eager_tools` is empty, all allowed tools are exposed eagerly (default).
+    /// When non-empty, only matching tools appear in `tools/list`, while other allowed
+    /// tools remain discoverable via `discover_tools` and callable via `tools/call`.
+    pub fn is_tool_eager(&self, raw_tool_name: &str) -> bool {
+        let eager_patterns: Vec<&str> = self
+            .eager_tools
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if eager_patterns.is_empty() {
+            return true;
+        }
+        eager_patterns
+            .iter()
+            .any(|pat| crate::security::wildcard_match(pat, raw_tool_name))
+    }
     /// Returns true if `raw_tool_name` passes optional `tools_include` / `tools_exclude`
     /// glob filters. When `tools_include` is non-empty, the tool must match at least one
     /// include pattern; any match in `tools_exclude` denies the tool.

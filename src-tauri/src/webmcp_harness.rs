@@ -21,6 +21,7 @@ const PER_FILE_EDIT_LOOP_THRESHOLD: u32 = 3;
 const EFFICIENCY_ESCALATION_FILE_THRESHOLD: usize = 3;
 const MAX_HINTS_PER_CALL: usize = 2;
 const MAX_TOTAL_HINT_CHARS: usize = 340;
+const MAX_WORKSPACE_RULES_INJECT_CHARS: usize = 600;
 
 #[derive(Debug, Clone, Default)]
 struct WorkspaceHarnessState {
@@ -44,6 +45,8 @@ struct SessionHarnessState {
     file_edit_counts: HashMap<String, u32>,
     unverified_edits: u32,
     touched_files_since_verify: HashSet<String>,
+    loaded_skills: HashSet<String>,
+    suggested_skills: HashSet<String>,
 }
 
 impl SessionHarnessState {
@@ -59,6 +62,8 @@ impl SessionHarnessState {
             file_edit_counts: HashMap::new(),
             unverified_edits: 0,
             touched_files_since_verify: HashSet::new(),
+            loaded_skills: HashSet::new(),
+            suggested_skills: HashSet::new(),
         }
     }
 }
@@ -310,6 +315,92 @@ fn evict_stale_or_lru(store: &mut HarnessStore, now: Instant) {
     }
 }
 
+fn collect_path_hints_from_args(args: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+        out.push(p.to_ascii_lowercase());
+    }
+    for key in ["outline_paths"] {
+        if let Some(arr) = args.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(p) = item.as_str() {
+                    out.push(p.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    for key in ["read_slices", "symbol_reads", "files"] {
+        if let Some(arr) = args.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                    out.push(p.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn compute_contextual_skill_hint(
+    tool_pack: Option<&str>,
+    tool_name: &str,
+    args: &Value,
+    consecutive_error_count: u32,
+    loaded_skills: &HashSet<String>,
+    suggested_skills: &mut HashSet<String>,
+) -> Option<String> {
+    if matches!(tool_name, "list_skills" | "load_skill" | "read_skill_resource") {
+        return None;
+    }
+    let pack = tool_pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "code".to_string());
+    let paths = collect_path_hints_from_args(args);
+    let mut matched: Vec<&'static str> = Vec::new();
+
+    if pack == "notebook" {
+        if paths.iter().any(|p| p.ends_with(".bib") || p.ends_with(".csl")) {
+            matched.push("bibliography-csl-export");
+        } else if tool_name.contains("notebook") || paths.iter().any(|p| p.ends_with(".pdf")) {
+            matched.push("research-notebook-qa");
+        }
+    } else {
+        if paths.iter().any(|p| p.contains(".github/workflows/")) {
+            matched.push("greenci");
+        }
+        if paths.iter().any(|p| {
+            p.ends_with(".css")
+                || p.ends_with(".tsx")
+                || p.ends_with(".jsx")
+                || p.ends_with(".html")
+                || p.contains("src/views/")
+        }) {
+            matched.push("modern-web-guidance");
+        }
+        if consecutive_error_count >= 2 {
+            matched.push("investigate-first");
+        }
+    }
+
+    let fresh: Vec<&'static str> = matched
+        .into_iter()
+        .filter(|sk| !loaded_skills.contains(*sk) && !suggested_skills.contains(*sk))
+        .take(2)
+        .collect();
+    if fresh.is_empty() {
+        return None;
+    }
+    for sk in &fresh {
+        suggested_skills.insert((*sk).to_string());
+    }
+    let joined = fresh.join(", ");
+    Some(format!(
+        "[SKILL_HINT: Context matches skill(s): {joined}. Call load_skill(\"{}\") if not loaded.]",
+        fresh[0]
+    ))
+}
+
 impl WebMcpHarnessManager {
     pub async fn after_tool_call(
         &self,
@@ -320,13 +411,14 @@ impl WebMcpHarnessManager {
         args: &Value,
         out: &mut ToolOutput,
     ) {
-        self.after_tool_call_with_mode(
+        self.after_tool_call_with_context(
             state,
             session_id,
             ws,
             tool_name,
             args,
             WebMcpExecutionMode::Chat,
+            None,
             out,
         )
         .await;
@@ -343,19 +435,40 @@ impl WebMcpHarnessManager {
         mode: WebMcpExecutionMode,
         out: &mut ToolOutput,
     ) {
+        self.after_tool_call_with_context(state, session_id, ws, tool_name, args, mode, None, out)
+            .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn after_tool_call_with_context(
+        &self,
+        state: &AppState,
+        session_id: Option<&str>,
+        ws: Option<&ResolvedWorkspace>,
+        tool_name: &str,
+        args: &Value,
+        mode: WebMcpExecutionMode,
+        tool_pack: Option<&str>,
+        out: &mut ToolOutput,
+    ) {
         let enabled = state.config.read().await.webmcp_session_harness;
         if !enabled {
             return;
         }
 
-        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return;
-        };
-
         let ws_key = ws
             .map(|w| w.id.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("_global");
+        let pack_key = tool_pack
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("code");
+        let effective_sid = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.to_string(),
+            None => format!("webmcp_stateless:{pack_key}:{ws_key}"),
+        };
+        let sid = effective_sid.as_str();
         let is_failure = out.is_error || extract_nonzero_exit_code(&out.text).is_some();
 
         // Check outside the write lock whether we need a one-shot checkpoint anchor, workspace rules, or compact profile.
@@ -394,8 +507,11 @@ impl WebMcpHarnessManager {
                 )
                 .map(|raw| {
                     let trimmed = raw.trim();
-                    let clipped = if trimmed.chars().count() > 1600 {
-                        let head: String = trimmed.chars().take(1597).collect();
+                    let clipped = if trimmed.chars().count() > MAX_WORKSPACE_RULES_INJECT_CHARS {
+                        let head: String = trimmed
+                            .chars()
+                            .take(MAX_WORKSPACE_RULES_INJECT_CHARS.saturating_sub(3))
+                            .collect();
                         format!("{head}...")
                     } else {
                         trimmed.to_string()
@@ -702,14 +818,35 @@ impl WebMcpHarnessManager {
                 }
             };
 
+            if tool_name == "load_skill" && !is_failure {
+                if let Some(sk_name) = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    sess.loaded_skills.insert(sk_name.to_ascii_lowercase());
+                }
+            }
+
+            let skill_nudge = compute_contextual_skill_hint(
+                tool_pack,
+                tool_name,
+                args,
+                sess.consecutive_error_count,
+                &sess.loaded_skills,
+                &mut sess.suggested_skills,
+            );
+
             // Assemble prioritized hints bounded to <= 2 lines and <= 340 chars total
-            let mut candidates: Vec<String> = Vec::with_capacity(8);
+            let mut candidates: Vec<String> = Vec::with_capacity(9);
             for opt in [
                 escalate_nudge,
                 edit_loop_nudge,
                 error_nudge,
                 verify_gate_nudge,
                 read_nudge,
+                skill_nudge,
                 blueprint_nudge,
                 rot_nudge,
                 anchor_nudge,
@@ -1484,6 +1621,78 @@ mod tests {
         assert!(
             !out2.text.contains("=== OWNER & PROJECT PROFILE ==="),
             "Second batch_inspect must NOT re-inject profile banner, got:\n{}",
+            out2.text
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_webmcp_harness_stateless_fallback_and_contextual_skill_hint() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_harness_stateless_skill_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        std::fs::write(temp_dir.join("GEMINI.md"), "Always verify before finishing.").unwrap();
+
+        let state = AppState::new_with_paths(
+            temp_dir.clone(),
+            temp_dir.join("data"),
+            temp_dir.join("config.json"),
+        );
+        let ws = crate::workspace::resolve_workspace(&state, None, None)
+            .await
+            .unwrap();
+        let mgr = WebMcpHarnessManager::default();
+
+        // 1. Stateless WebMCP call (session_id = None) reading a GitHub workflow triggers rules + [SKILL_HINT: ... greenci]
+        let mut out1 = ToolOutput {
+            text: "workflow read ok".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call_with_context(
+            &state,
+            None,
+            Some(&ws),
+            "batch_inspect",
+            &json!({"read_slices": [{"path": ".github/workflows/ci.yml"}]}),
+            WebMcpExecutionMode::Task,
+            Some("code"),
+            &mut out1,
+        )
+        .await;
+        assert!(out1.text.contains("=== WORKSPACE RULES"), "got:\n{}", out1.text);
+        assert!(
+            out1.text.contains("[SKILL_HINT:") && out1.text.contains("greenci"),
+            "Expected greenci skill hint, got:\n{}",
+            out1.text
+        );
+
+        // 2. Second stateless call on same workspace must NOT re-inject rules or duplicate greenci hint
+        let mut out2 = ToolOutput {
+            text: "workflow read 2".to_string(),
+            is_error: false,
+            extra_content: Vec::new(),
+        };
+        mgr.after_tool_call_with_context(
+            &state,
+            None,
+            Some(&ws),
+            "batch_inspect",
+            &json!({"read_slices": [{"path": ".github/workflows/release-windows.yml"}]}),
+            WebMcpExecutionMode::Task,
+            Some("code"),
+            &mut out2,
+        )
+        .await;
+        assert!(
+            !out2.text.contains("=== WORKSPACE RULES"),
+            "Stateless fallback must dedupe workspace rules, got:\n{}",
+            out2.text
+        );
+        assert!(
+            !out2.text.contains("[SKILL_HINT:"),
+            "Skill hint must not spam twice, got:\n{}",
             out2.text
         );
 

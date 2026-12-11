@@ -1835,6 +1835,7 @@ mod tests {
             enabled: true,
             tools_include: Vec::new(),
             tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
             idle_timeout_secs: 0,
             lazy: false,
         });

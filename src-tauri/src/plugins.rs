@@ -198,6 +198,12 @@ pub struct PluginMcpServerDef {
     pub lazy: bool,
     #[serde(default)]
     pub idle_timeout_secs: u64,
+    #[serde(default)]
+    pub tools_include: Vec<String>,
+    #[serde(default)]
+    pub tools_exclude: Vec<String>,
+    #[serde(default)]
+    pub eager_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1109,8 +1115,9 @@ pub fn materialize_plugin_mcp_configs_with_runtime(
             plugin_id: Some(plugin.id.clone()),
             pack_id: effective_pack_id.clone(),
             enabled: true,
-            tools_include: Vec::new(),
-            tools_exclude: Vec::new(),
+            tools_include: def.tools_include.clone(),
+            tools_exclude: def.tools_exclude.clone(),
+            eager_tools: def.eager_tools.clone(),
             idle_timeout_secs: def.idle_timeout_secs,
             lazy: def.lazy,
         });
@@ -5124,6 +5131,7 @@ fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));
                 enabled: true,
                 tools_include: Vec::new(),
                 tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
                 idle_timeout_secs: 60,
                 lazy: false,
             });

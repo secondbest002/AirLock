@@ -2497,10 +2497,11 @@ pub(crate) async fn exec_list_skills(
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    let compact = args
-        .get("compact")
+    let compact_explicit = args.get("compact").and_then(|v| v.as_bool());
+    let include_explicit = args
+        .get("include_explicit")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or_else(|| query_filter.is_some());
 
     let entries = state.skills_for_context(pinned_ws).await;
     let pack_policy = crate::plugins::resolve_pack_policy(state, tool_pack).await;
@@ -2514,7 +2515,8 @@ pub(crate) async fn exec_list_skills(
         .collect();
     let total_active = active_all.len();
 
-    let active: Vec<_> = active_all
+    let mut hidden_explicit = 0usize;
+    let mut active: Vec<_> = active_all
         .into_iter()
         .filter(|s| {
             if let Some(ref sc) = scope_filter {
@@ -2534,9 +2536,22 @@ pub(crate) async fn exec_list_skills(
                     return false;
                 }
             }
+            if !include_explicit && s.summary.disable_model_invocation {
+                hidden_explicit = hidden_explicit.saturating_add(1);
+                return false;
+            }
             true
         })
         .collect();
+
+    // Prioritize Plugin & Workspace skills before Global skills so pack/repo workflows stay visible first.
+    active.sort_by_key(|s| match s.summary.scope {
+        crate::skills::SkillScope::Plugin => 0u8,
+        crate::skills::SkillScope::Workspace => 1u8,
+        crate::skills::SkillScope::Global => 2u8,
+    });
+
+    let compact = compact_explicit.unwrap_or_else(|| source == "WebMCP" && active.len() > 15);
 
     let output = if total_active == 0 {
         "Tidak ada Agent Skill (SKILL.md) aktif yang terdeteksi.".to_string()
@@ -2591,13 +2606,20 @@ pub(crate) async fn exec_list_skills(
         } else {
             format!("Active Agent Skills ({} of {}):", active.len(), total_active)
         };
+        let hidden_tip = if hidden_explicit > 0 {
+            format!(
+                "\n(+{hidden_explicit} explicit-only skills hidden; pass include_explicit=true or query=\"...\" to view.)"
+            )
+        } else {
+            String::new()
+        };
         let filter_tip = if active.len() > 20 && !compact {
             "\nTip: Pass compact=true, query=\"...\", or scope=\"workspace|plugin|global\" to view large catalogs without truncation."
         } else {
             ""
         };
         format!(
-            "{header}\n{}\n\nUse load_skill(name) to read full instructions.{filter_tip}",
+            "{header}\n{}\n\nUse load_skill(name) to read full instructions.{hidden_tip}{filter_tip}",
             lines.join("\n")
         )
     };

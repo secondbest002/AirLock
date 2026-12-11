@@ -630,7 +630,8 @@ pub fn mcp_tools_list() -> Value {
                 "properties": {
                     "query": { "type": "string", "description": "Optional case-insensitive filter on skill name or description" },
                     "scope": { "type": "string", "enum": ["workspace", "plugin", "global"], "description": "Optional scope filter" },
-                    "compact": { "type": "boolean", "description": "If true, emits single-line compact catalog entries so large catalogs fit within WebMCP output limits" }
+                    "compact": { "type": "boolean", "description": "If true, emits single-line compact catalog entries so large catalogs fit within WebMCP output limits (auto-enabled on WebMCP when >15 skills)" },
+                    "include_explicit": { "type": "boolean", "description": "If true, includes explicit-only skills in the unfiltered listing (default false when query is omitted)" }
                 }
             },
             "annotations": {

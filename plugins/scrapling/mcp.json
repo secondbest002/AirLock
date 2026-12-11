@@ -6,6 +6,7 @@
       "args": ["mcp"],
       "lazy": true,
       "idle_timeout_secs": 300,
+      "eager_tools": ["make_request", "browser_fetch_once", "browser_fetch"],
       "env": {
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",

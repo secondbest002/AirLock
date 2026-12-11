@@ -319,6 +319,9 @@ fn is_webmcp_control_line(trimmed: &str) -> bool {
         "WEBMCP_NEXT_SESSION_PROMPT:",
         "ANTIGRAVITY_HANDOFF_PROMPT:",
         "[HARNESS_HINT:",
+        "[HARNESS_GATE:",
+        "[HARNESS_ESCALATE:",
+        "[SKILL_HINT:",
         "[WebMCP Image Guard:",
     ];
     PREFIXES.iter().any(|p| trimmed.starts_with(p))
@@ -790,7 +793,7 @@ async fn execute_tool_core(
         }
     }
 
-    if source == "WebMCP" && session_id.is_some() {
+    if source == "WebMCP" {
         if let Some(ref args_ref) = args_snapshot {
             let req_ws = args_ref.get("workspace").and_then(|v| v.as_str());
             let is_multi_ws = state
@@ -822,13 +825,14 @@ async fn execute_tool_core(
             };
             state
                 .webmcp_harness
-                .after_tool_call_with_mode(
+                .after_tool_call_with_context(
                     state,
                     session_id,
                     ws_opt.as_ref(),
                     tool_name,
                     args_ref,
                     execution_mode,
+                    tool_pack,
                     &mut out,
                 )
                 .await;
@@ -1755,6 +1759,7 @@ mod discover_tests {
                 enabled: true,
                 tools_include: Vec::new(),
                 tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
                 idle_timeout_secs: 0,
                 lazy: false,
             });
@@ -1774,6 +1779,7 @@ mod discover_tests {
                 enabled: true,
                 tools_include: Vec::new(),
                 tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
                 idle_timeout_secs: 0,
                 lazy: false,
             });

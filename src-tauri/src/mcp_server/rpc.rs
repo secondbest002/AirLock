@@ -185,37 +185,34 @@ async fn build_mcp_initialize_instructions(
         }
     };
 
+    const MAX_INIT_INSTRUCTIONS_CHARS: usize = 820;
+
     let delegate_line = if enable_delegation {
-        "\n5. DELEGATE HEAVY LOOPS: Use `delegate_local_agent(goal=..., mode='read_only')` to offload deep multi-step codebase exploration cleanly without polluting this chat context."
+        "\n4. DELEGATE: Offload deep sweeps to `delegate_local_agent(mode='read_only')`."
     } else {
         ""
     };
-    let next_idx = if enable_delegation { 6 } else { 5 };
-    let skills_rules_line = if expose_skills {
-        format!(
-            "\n{next_idx}. SKILLS & RULES: Call `list_skills` then `load_skill(name)` (and `read_skill_resource`) before specialized/UI/design/architecture tasks; read rules via `airlock://instructions`."
-        )
+    let skills_first_line = if expose_skills {
+        "1. SKILLS FIRST: Call `list_skills(compact=true)` -> `load_skill(name)` before UI/arch/debug/CI tasks."
     } else {
-        format!(
-            "\n{next_idx}. RULES: Check global & workspace rules via resource `airlock://instructions`."
-        )
+        "1. RULES: Read global & workspace rules via `airlock://instructions`."
     };
 
     let handoff_clause = match execution_mode {
         WebMcpExecutionMode::Chat => {
-            "Use skill 'airlock-blueprint-workflow' (1 blueprint/turn, end active turns with 2-4 choices); save `session_checkpoint(op='save', stage=...)` & copy `WEBMCP_NEXT_SESSION_PROMPT` + `ANTIGRAVITY_HANDOFF_PROMPT` verbatim."
+            "Skill 'airlock-blueprint-workflow' (1 blueprint/turn, 2-4 choices); output `WEBMCP_NEXT_SESSION_PROMPT` + `ANTIGRAVITY_HANDOFF_PROMPT` verbatim."
         }
         WebMcpExecutionMode::Task => {
-            "Use skill 'airlock-task-workflow' (autonomous milestone execution: finish full research+blueprint, hostile review, or implement+verify before stopping; pause only on design ambiguity or destructive risk); save `session_checkpoint(op='save', stage=...)` at milestone end to refresh `.airlock/HANDOFF.md`."
+            "Skill 'airlock-task-workflow' (autonomous milestones; verify before stopping); save `session_checkpoint(op='save', stage=...)`."
         }
         WebMcpExecutionMode::Efficiency => {
-            "EFFICIENCY MODE: Minimize round-trips & token output. Batch reads in 1 `batch_inspect`, apply tight `multi_surgical_edit`, skip redundant exploration; escalate to Accuracy discipline if >3 files or >=2 errors."
+            "EFFICIENCY: 1 `batch_inspect` + tight `multi_surgical_edit`; escalate if >3 files or >=2 errors."
         }
         WebMcpExecutionMode::Accuracy => {
-            "ACCURACY MODE (Zero-Assumption): Verify symbols/callers via `lsp_query` before editing, always use `post_check_lsp: true` & targeted `verify_command`, and never claim success without observed test/typecheck output."
+            "ACCURACY: Verify via `lsp_query` + `post_check_lsp: true` + targeted `verify_command`."
         }
         WebMcpExecutionMode::Hardcore => {
-            "HARDCORE MODE (Deep Architecture/Debugging): Run impact analysis (`lsp_query`), atomic `multi_surgical_edit` with full verify pipeline, and mandatory `session_checkpoint(op='save')` per phase."
+            "HARDCORE: `lsp_query` impact + `multi_surgical_edit` full verify + mandatory `session_checkpoint`."
         }
     };
     let mode_tag = match execution_mode {
@@ -234,28 +231,27 @@ async fn build_mcp_initialize_instructions(
         } => {
             let domain_skills_line = if expose_skills && pack_policy.allows_builtin("list_skills")
             {
-                "\n3. SKILLS & MEMORY: Call `list_skills` -> `load_skill(name)` (and `read_skill_resource`) before specialized domain workflows; persist state via `session_checkpoint` & `memory_ops`."
+                "1. SKILLS FIRST: Call `list_skills(compact=true)` -> `load_skill(name)` and cite provenance."
             } else {
-                "\n3. STATE & MEMORY: Persist multi-turn state via `session_checkpoint` (`op='save'|'load'`) & `memory_ops`."
+                "1. GROUNDED WORKFLOW: Follow domain playbooks and cite provenance."
             };
             let domain_delegate_line =
                 if enable_delegation && pack_policy.allows_builtin("delegate_local_agent") {
-                    "\n4. LOCAL DELEGATION: Offload heavy verification via `delegate_local_agent(goal=..., mode='read_only')` without flooding this chat."
+                    "\n4. DELEGATE: Offload heavy verification via `delegate_local_agent(mode='read_only')`."
                 } else {
                     ""
                 };
             let body_lines = if !*has_active_provider {
                 format!(
-                    "WARNING: No enabled plugin/MCP server is registered for pack '{pack_id}'. \
-                    Install and enable a plugin declaring pack.id='{pack_id}' in AirLock -> Plugins, then reconnect.\n\
-                    1. WORKSPACE: Inspect mounted workspace paths with `list_workspaces`.\n\
-                    2. CHECKPOINT: Save session context with `session_checkpoint` once the pack plugin is enabled.{domain_skills_line}{domain_delegate_line}"
+                    "WARNING: No enabled plugin/MCP server is registered for pack '{pack_id}'. Enable it in AirLock -> Plugins, then reconnect.\n\
+                    {domain_skills_line}\n\
+                    2. WORKSPACE & STATE: `list_workspaces`, `session_checkpoint`, `memory_ops`.{domain_delegate_line}"
                 )
             } else {
                 format!(
-                    "1. DOMAIN TOOLS FIRST: Use active `{pack_id}` MCP tools for domain indexing, search, and verification; inspect mounted paths with `list_workspaces`.\n\
-                    2. GROUNDED WORKFLOW: Follow domain `SKILL.md` playbooks and cite provenance.{domain_skills_line}{domain_delegate_line}\n\
-                    5. HANDOFF: Save `session_checkpoint(op='save', stage=...)` at milestone end to preserve state across turns."
+                    "{domain_skills_line}\n\
+                    2. DOMAIN TOOLS: Use `{pack_id}` MCP tools + `list_workspaces`.\n\
+                    3. STATE & HANDOFF: Save `session_checkpoint(op='save', stage=...)` & `memory_ops`.{domain_delegate_line}"
                 )
             };
             format!(
@@ -273,27 +269,28 @@ async fn build_mcp_initialize_instructions(
                 McpToolProfile::Compact => format!(
                     "AIRLOCK WEBMCP PROTOCOL (Profile: compact{mode_tag}{pack_tag}):\n\
                     Active workspace(s): {ws_summary}.\n\
-                    1. BATCH INSPECT: Start with `batch_inspect` (overview, find_patterns, outline_paths, searches, read_slices, symbol_reads). Issue independent read-only calls in parallel.\n\
-                    2. ATOMIC EDITS: Use `multi_surgical_edit` (with `post_check_lsp: true` and/or `verify_command` when verifying); avoid re-reading edited files.\n\
-                    3. COMMANDS & JOBS: Use `run_command` (`action='run'` auto-promotes at {auto_promote_secs}s; `action='poll'` waits {poll_wait_secs}s automatically). NEVER run `sleep`.\n\
-                    4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across turns. {handoff_clause}{delegate_line}{skills_rules_line}"
+                    {skills_first_line}\n\
+                    2. INSPECT & EDIT: `batch_inspect` (parallel reads); `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`).\n\
+                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}{delegate_line}"
                 ),
                 McpToolProfile::Full => format!(
                     "AIRLOCK MCP PROTOCOL (Profile: full{mode_tag}{pack_tag}):\n\
                     Active workspace(s): {ws_summary}.\n\
-                    1. MINIMIZE ROUND-TRIPS: Prefer `batch_inspect` (with `read_slices`/`symbol_reads`) and issue independent read-only calls in parallel.\n\
-                    2. ATOMIC EDITS: Prefer `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`) or `surgical_edit`; avoid re-reading edited files.\n\
-                    3. LONG COMMANDS: `run_command` / `run_command_compressed` auto-promotes after {auto_promote_secs}s; `poll` waits {poll_wait_secs}s. NEVER run `sleep`.\n\
-                    4. CHECKPOINTS & HANDOFF: Use `session_checkpoint` (`op='save'|'load'`) across multi-turn sessions. {handoff_clause}{delegate_line}{skills_rules_line}"
+                    {skills_first_line}\n\
+                    2. INSPECT & EDIT: `batch_inspect` (parallel reads); `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`).\n\
+                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}{delegate_line}"
                 ),
             }
         }
     };
 
-    if body.chars().count() > 1200 {
-        let mut clipped: String = body.chars().take(1197).collect();
+    if body.chars().count() > MAX_INIT_INSTRUCTIONS_CHARS {
+        let mut clipped: String = body
+            .chars()
+            .take(MAX_INIT_INSTRUCTIONS_CHARS.saturating_sub(3))
+            .collect();
         if let Some(last_nl) = clipped.rfind('\n') {
-            if last_nl > 300 {
+            if last_nl > 240 {
                 clipped.truncate(last_nl);
             }
         }
@@ -1582,6 +1579,7 @@ mod init_instructions_tests {
                 enabled: true,
                 tools_include: Vec::new(),
                 tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
                 idle_timeout_secs: 0,
                 lazy: false,
             });
@@ -1811,6 +1809,61 @@ mod init_instructions_tests {
         assert!(unscoped_names.contains(&"github__list_issues".to_string()));
         assert!(unscoped_names.contains(&"notebook__notebook_search".to_string()));
 
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_initialize_instructions_budget_and_skills_priority() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_init_budget_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let state = Arc::new(AppState::new(base_dir.clone()));
+        {
+            let mut cfg = state.config.write().await;
+            cfg.webmcp_expose_skills = true;
+            cfg.webmcp_enable_delegation = true;
+        }
+        for mode in [
+            WebMcpExecutionMode::Chat,
+            WebMcpExecutionMode::Task,
+            WebMcpExecutionMode::Efficiency,
+            WebMcpExecutionMode::Accuracy,
+            WebMcpExecutionMode::Hardcore,
+        ] {
+            for profile in [McpToolProfile::Compact, McpToolProfile::Full] {
+                let ctx = RpcRequestContext {
+                    pinned_ws: None,
+                    tool_profile: profile,
+                    execution_mode: mode,
+                    tool_surface: McpToolSurface::Implement,
+                    tool_pack: Some("code"),
+                    source: "WebMCP",
+                    session_id: Some("sess-budget"),
+                    principal: None,
+                };
+                let resp = handle_single_rpc_with_request_context(
+                    &state,
+                    &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                    ctx,
+                )
+                .await
+                .unwrap();
+                let instr = resp["result"]["instructions"].as_str().unwrap();
+                assert!(
+                    instr.chars().count() <= 820,
+                    "Instructions exceeded 820 chars ({}) for {:?}/{:?}:\n{instr}",
+                    instr.chars().count(),
+                    profile,
+                    mode
+                );
+                let skills_pos = instr.find("list_skills").expect("missing list_skills");
+                let inspect_pos = instr.find("batch_inspect").expect("missing batch_inspect");
+                assert!(
+                    skills_pos < inspect_pos,
+                    "SKILLS FIRST must precede batch_inspect:\n{instr}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 }
