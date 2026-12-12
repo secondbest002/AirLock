@@ -15,9 +15,9 @@ pub(crate) use rpc::{
 use crate::oauth;
 use crate::state::AppState;
 use crate::tools::{mcp_tools_list, mcp_tools_list_for_profile};
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{header, HeaderName, HeaderValue, Method};
-use axum::response::IntoResponse;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http::{
@@ -42,11 +42,83 @@ pub async fn total_tools_count(state: &AppState) -> usize {
     builtin_count + hub_count
 }
 
+const ICON_ICO_BYTES: &[u8] = include_bytes!("../../icons/icon.ico");
+const ICON_AIRLOCK_PNG_BYTES: &[u8] = include_bytes!("../../icons/mcp-airlock.png");
+const ICON_CODEAIR_PNG_BYTES: &[u8] = include_bytes!("../../icons/mcp-codeair.png");
+const ICON_NOTEBOOKAIR_PNG_BYTES: &[u8] = include_bytes!("../../icons/mcp-notebookair.png");
+const ICON_AIRLOCK_SVG_BYTES: &[u8] = include_bytes!("../../icons/airlock.svg");
+const ICON_CODEAIR_SVG_BYTES: &[u8] = include_bytes!("../../icons/codeair.svg");
+const ICON_NOTEBOOKAIR_SVG_BYTES: &[u8] = include_bytes!("../../icons/notebookair.svg");
+
+#[derive(serde::Deserialize, Default)]
+struct IconQuery {
+    pack: Option<String>,
+}
+
+fn static_icon_response(bytes: &'static [u8], content_type: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+fn icon_png_for_pack(pack: Option<&str>) -> &'static [u8] {
+    match pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("code" | "codeair") => ICON_CODEAIR_PNG_BYTES,
+        Some("notebook" | "notebookair") => ICON_NOTEBOOKAIR_PNG_BYTES,
+        _ => ICON_AIRLOCK_PNG_BYTES,
+    }
+}
+
+fn icon_svg_for_pack(pack: Option<&str>) -> &'static [u8] {
+    match pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("code" | "codeair") => ICON_CODEAIR_SVG_BYTES,
+        Some("notebook" | "notebookair") => ICON_NOTEBOOKAIR_SVG_BYTES,
+        _ => ICON_AIRLOCK_SVG_BYTES,
+    }
+}
+
+async fn handle_favicon_ico() -> Response {
+    static_icon_response(ICON_ICO_BYTES, "image/x-icon")
+}
+
+async fn handle_icon_png(Query(q): Query<IconQuery>) -> Response {
+    static_icon_response(icon_png_for_pack(q.pack.as_deref()), "image/png")
+}
+
+async fn handle_icon_svg(Query(q): Query<IconQuery>) -> Response {
+    static_icon_response(icon_svg_for_pack(q.pack.as_deref()), "image/svg+xml")
+}
+
+async fn handle_pack_icon_asset(Path(asset): Path<String>) -> Response {
+    let lower = asset.trim().to_ascii_lowercase();
+    if let Some(stem) = lower.strip_suffix(".svg") {
+        static_icon_response(icon_svg_for_pack(Some(stem)), "image/svg+xml")
+    } else if let Some(stem) = lower.strip_suffix(".png") {
+        static_icon_response(icon_png_for_pack(Some(stem)), "image/png")
+    } else if lower == "favicon.ico" {
+        static_icon_response(ICON_ICO_BYTES, "image/x-icon")
+    } else {
+        static_icon_response(icon_png_for_pack(Some(&lower)), "image/png")
+    }
+}
+
 async fn handle_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let tools = total_tools_count(&state).await;
     Json(json!({
         "status": "ok",
-        "service": "smart-tauri-hub",
+        "service": "airlock",
         "brand": "airlock",
         "version": env!("CARGO_PKG_VERSION"),
         "portable": crate::snapshots::is_portable_mode(),
@@ -148,6 +220,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/health", get(handle_health))
+        .route("/favicon.ico", get(handle_favicon_ico))
+        .route("/favicon.png", get(handle_icon_png))
+        .route("/icon.png", get(handle_icon_png))
+        .route("/icon.svg", get(handle_icon_svg))
+        .route("/icons/:asset", get(handle_pack_icon_asset))
         .route(
             "/api/approvals/pending",
             get(crate::approval_channel::handle_list_pending_approvals),
@@ -350,7 +427,10 @@ pub async fn run_self_diagnostic(state: &AppState) -> DiagnosticReport {
         .await
     {
         Ok(r) if r.status().is_success() => match r.json::<Value>().await {
-            Ok(v) => v["result"]["serverInfo"]["name"] == "smart-tauri-hub",
+            Ok(v) => v["result"]["serverInfo"]["name"]
+                .as_str()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false),
             Err(e) => {
                 notes.push(format!("Respons initialize tidak valid: {e}"));
                 false

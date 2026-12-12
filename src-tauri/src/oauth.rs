@@ -50,6 +50,28 @@ fn build_protected_resource_url(base: &str, suffix: Option<&str>, raw_query: Opt
     }
 }
 
+fn extract_pack_from_raw_query(raw_query: Option<&str>) -> Option<String> {
+    let q = raw_query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k.eq_ignore_ascii_case("pack") {
+                if let Some(norm) = crate::config::normalize_pack_id(v) {
+                    return Some(norm);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn oauth_pack_branding(raw_query: Option<&str>) -> (&'static str, &'static str) {
+    match extract_pack_from_raw_query(raw_query).as_deref() {
+        Some("code") => ("CodeAir", "code"),
+        Some("notebook") => ("NotebookAir", "notebook"),
+        _ => ("AirLock", "airlock"),
+    }
+}
+
 pub async fn handle_oauth_protected_resource(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -57,8 +79,11 @@ pub async fn handle_oauth_protected_resource(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, None, raw_query.as_deref());
+    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref());
     Json(json!({
         "resource": resource_url,
+        "resource_name": resource_name,
+        "logo_uri": format!("{base}/icons/{icon_stem}.png"),
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp"]
@@ -73,8 +98,11 @@ pub async fn handle_oauth_protected_resource_suffix(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, Some(&suffix), raw_query.as_deref());
+    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref());
     Json(json!({
         "resource": resource_url,
+        "resource_name": resource_name,
+        "logo_uri": format!("{base}/icons/{icon_stem}.png"),
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp"]
@@ -84,10 +112,13 @@ pub async fn handle_oauth_protected_resource_suffix(
 pub async fn handle_oauth_authorization_server(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
+    let (_, icon_stem) = oauth_pack_branding(raw_query.as_deref());
     Json(json!({
         "issuer": base,
+        "logo_uri": format!("{base}/icons/{icon_stem}.png"),
         "authorization_endpoint": format!("{base}/oauth/authorize"),
         "token_endpoint": format!("{base}/oauth/token"),
         "registration_endpoint": format!("{base}/oauth/register"),

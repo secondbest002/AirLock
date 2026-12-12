@@ -560,7 +560,56 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
         .json()
         .await
         .unwrap();
-    assert_eq!(mcp_init["result"]["serverInfo"]["name"], "smart-tauri-hub");
+    assert_eq!(mcp_init["result"]["serverInfo"]["name"], "airlock");
+    assert_eq!(mcp_init["result"]["serverInfo"]["title"], "AirLock");
+    assert_eq!(
+        mcp_init["result"]["serverInfo"]["icons"][0]["src"],
+        format!("{base}/icons/airlock.png")
+    );
+
+    // Verify pack-aware serverInfo & public icon endpoints
+    let code_init: Value = client
+        .post(format!("{base}/mcp?pack=code"))
+        .bearer_auth(&access_token)
+        .json(&json!({"jsonrpc":"2.0","id":101,"method":"initialize"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(code_init["result"]["serverInfo"]["name"], "codeair");
+    assert_eq!(code_init["result"]["serverInfo"]["title"], "CodeAir");
+    assert_eq!(
+        code_init["result"]["serverInfo"]["icons"][0]["src"],
+        format!("{base}/icons/code.png")
+    );
+
+    let nb_init: Value = client
+        .post(format!("{base}/mcp?pack=notebook"))
+        .bearer_auth(&access_token)
+        .json(&json!({"jsonrpc":"2.0","id":102,"method":"initialize"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nb_init["result"]["serverInfo"]["name"], "notebookair");
+    assert_eq!(nb_init["result"]["serverInfo"]["title"], "NotebookAir");
+    assert_eq!(
+        nb_init["result"]["serverInfo"]["icons"][0]["src"],
+        format!("{base}/icons/notebook.png")
+    );
+
+    let icon_resp = client.get(format!("{base}/icons/code.png")).send().await.unwrap();
+    assert_eq!(icon_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        icon_resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let fav_resp = client.get(format!("{base}/favicon.ico")).send().await.unwrap();
+    assert_eq!(fav_resp.status(), reqwest::StatusCode::OK);
 
     let mcp_list: Value = client
         .post(format!("{base}/mcp?profile=full"))

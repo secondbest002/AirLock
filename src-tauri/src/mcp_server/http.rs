@@ -61,6 +61,7 @@ async fn execute_rpc_batch_hybrid(
     source: &'static str,
     session_id: Option<String>,
     principal: Option<AuthPrincipal>,
+    base_url: Option<String>,
 ) -> Vec<Value> {
     let len = messages.len();
     let mut results: Vec<Option<Value>> = vec![None; len];
@@ -82,6 +83,7 @@ async fn execute_rpc_batch_hybrid(
                     source,
                     session_id: session_id.as_deref(),
                     principal: principal.as_ref(),
+                    base_url: base_url.as_deref(),
                 };
                 results[idx] =
                     handle_single_rpc_with_request_context(&state, &messages[idx], ctx).await;
@@ -94,6 +96,7 @@ async fn execute_rpc_batch_hybrid(
                     let pack_owned = tool_pack.clone();
                     let sid_owned = session_id.clone();
                     let principal_owned = principal.clone();
+                    let base_owned = base_url.clone();
                     set.spawn(async move {
                         let ctx = RpcRequestContext {
                             pinned_ws: pin_owned.as_deref(),
@@ -104,6 +107,7 @@ async fn execute_rpc_batch_hybrid(
                             source,
                             session_id: sid_owned.as_deref(),
                             principal: principal_owned.as_ref(),
+                            base_url: base_owned.as_deref(),
                         };
                         let out =
                             handle_single_rpc_with_request_context(&st, &msg_owned, ctx).await;
@@ -127,6 +131,7 @@ async fn execute_rpc_batch_hybrid(
                 source,
                 session_id: session_id.as_deref(),
                 principal: principal.as_ref(),
+                base_url: base_url.as_deref(),
             };
             results[idx] =
                 handle_single_rpc_with_request_context(&state, &messages[idx], ctx).await;
@@ -451,6 +456,8 @@ async fn process_mcp_post(
         .find_map(|m| m.get("id").cloned())
         .unwrap_or(Value::Null);
 
+    let request_base_url = Some(compute_base_url(&state, &headers).await);
+
     let outs = if !is_init && effective_sse_keepalive && accepts_sse && has_tools_call {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<Vec<Value>>();
         let st_bg = Arc::clone(&state);
@@ -459,6 +466,7 @@ async fn process_mcp_post(
         let pack_bg = tool_pack.clone();
         let sid_bg = session_id.clone();
         let principal_bg = Some(principal.clone());
+        let base_bg = request_base_url.clone();
         tokio::spawn(async move {
             let res = execute_rpc_batch_hybrid(
                 st_bg,
@@ -471,6 +479,7 @@ async fn process_mcp_post(
                 "WebMCP",
                 sid_bg,
                 principal_bg,
+                base_bg,
             )
             .await;
             let _ = tx.send(res);
@@ -557,6 +566,7 @@ async fn process_mcp_post(
             "WebMCP",
             session_id.clone(),
             Some(principal),
+            request_base_url,
         )
         .await
     };

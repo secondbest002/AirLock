@@ -16,6 +16,7 @@ pub(crate) struct RpcRequestContext<'a> {
     pub source: &'a str,
     pub session_id: Option<&'a str>,
     pub principal: Option<&'a AuthPrincipal>,
+    pub base_url: Option<&'a str>,
 }
 
 async fn is_mutating_tool_call(
@@ -349,6 +350,95 @@ fn require_task_id<'a>(params: &'a Value, rpc_id: &Value) -> Result<&'a str, Val
         })
 }
 
+async fn resolve_pack_server_info(
+    state: &AppState,
+    tool_pack: Option<&str>,
+    base_url: Option<&str>,
+) -> Value {
+    let normalized_pack = tool_pack.and_then(crate::config::normalize_pack_id);
+    let (name, title, version, icon_stem) = if let Some(ref pack_id) = normalized_pack {
+        let packs = crate::packs::list_airpacks(state).await;
+        if let Some(desc) = packs.into_iter().find(|p| p.pack_id == *pack_id) {
+            let slug: String = desc
+                .display_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            let slug = if slug.is_empty() {
+                format!("airlock-{pack_id}")
+            } else {
+                slug
+            };
+            let stem = match pack_id.as_str() {
+                "code" => "code",
+                "notebook" => "notebook",
+                _ => "airlock",
+            };
+            (slug, desc.display_name, desc.version, stem)
+        } else {
+            match pack_id.as_str() {
+                "code" => (
+                    "codeair".to_string(),
+                    "CodeAir".to_string(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                    "code",
+                ),
+                "notebook" => (
+                    "notebookair".to_string(),
+                    "NotebookAir".to_string(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                    "notebook",
+                ),
+                other => (
+                    format!("airlock-{other}"),
+                    format!("AirLock ({other})"),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                    "airlock",
+                ),
+            }
+        }
+    } else {
+        (
+            "airlock".to_string(),
+            "AirLock".to_string(),
+            env!("CARGO_PKG_VERSION").to_string(),
+            "airlock",
+        )
+    };
+
+    let resolved_base = match base_url {
+        Some(b) if !b.trim().is_empty() => Some(b.trim_end_matches('/').to_string()),
+        _ => state
+            .tunnel_url
+            .read()
+            .await
+            .as_ref()
+            .map(|u| u.trim_end_matches('/').to_string()),
+    };
+
+    let mut info = json!({
+        "name": name,
+        "title": title,
+        "version": version
+    });
+    if let Some(base) = resolved_base {
+        info["icons"] = json!([
+            {
+                "src": format!("{base}/icons/{icon_stem}.png"),
+                "mimeType": "image/png",
+                "sizes": ["256x256"]
+            },
+            {
+                "src": format!("{base}/icons/{icon_stem}.svg"),
+                "mimeType": "image/svg+xml",
+                "sizes": ["any"]
+            }
+        ]);
+    }
+    info
+}
+
 pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Option<Value> {
     handle_single_rpc_with_request_context(
         state,
@@ -362,6 +452,7 @@ pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Opt
             source: "Stdio",
             session_id: None,
             principal: None,
+            base_url: None,
         },
     )
     .await
@@ -385,6 +476,7 @@ pub(crate) async fn handle_single_rpc_with_context(
             source: "WebMCP",
             session_id: None,
             principal: None,
+            base_url: None,
         },
     )
     .await
@@ -424,6 +516,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 &pack_policy,
             )
             .await;
+            let server_info = resolve_pack_server_info(state, ctx.tool_pack, ctx.base_url).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -446,10 +539,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                             "io.modelcontextprotocol/skills": { "listChanged": true }
                         }
                     },
-                    "serverInfo": {
-                        "name": "smart-tauri-hub",
-                        "version": "0.1.0"
-                    },
+                    "serverInfo": server_info,
                     "instructions": instructions
                 }
             })
@@ -477,15 +567,13 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             let guardrail_mode = state.guardrail_mode.read().await.clone();
             let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
             let skills_list = build_skills_rpc_list(state, pinned_ws, &pack_policy).await;
+            let server_info = resolve_pack_server_info(state, ctx.tool_pack, ctx.base_url).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
                 "result": {
                     "protocolVersions": ["2025-03-26", "2026-06-01"],
-                    "serverInfo": {
-                        "name": "smart-tauri-hub",
-                        "version": "0.1.0"
-                    },
+                    "serverInfo": server_info,
                     "capabilities": {
                         "tools": { "listChanged": true },
                         "resources": { "subscribe": true, "listChanged": true },
@@ -1179,6 +1267,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: None,
             principal: Some(&principal),
+            base_url: None,
         };
 
         // 1. tools/list hides mutating write_file_jailed and keeps batch_inspect
@@ -1254,6 +1343,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: Some("sess-sub-1"),
             principal: None,
+            base_url: None,
         };
 
         let sub_resp = handle_single_rpc_with_request_context(
@@ -1317,6 +1407,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: None,
             principal: None,
+            base_url: None,
         };
         let audit_list = handle_single_rpc_with_request_context(
             &state,
@@ -1407,6 +1498,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: None,
             principal: None,
+            base_url: None,
         };
         let downstream_denied = handle_single_rpc_with_request_context(
             &state,
@@ -1442,6 +1534,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: None,
             principal: Some(&principal),
+            base_url: None,
         };
         let scoped_discover = handle_single_rpc_with_request_context(
             &state,
@@ -1605,6 +1698,7 @@ mod init_instructions_tests {
             source: "WebMCP",
             session_id: None,
             principal: None,
+            base_url: None,
         };
         let nb_list = handle_single_rpc_with_request_context(
             &state,
@@ -1839,6 +1933,7 @@ mod init_instructions_tests {
                     source: "WebMCP",
                     session_id: Some("sess-budget"),
                     principal: None,
+                    base_url: None,
                 };
                 let resp = handle_single_rpc_with_request_context(
                     &state,

@@ -362,7 +362,7 @@ impl StdioMcpProcess {
                     "capabilities": {
                         "elicitation": {}
                     },
-                    "clientInfo": { "name": "smart-tauri-hub", "version": "0.1.0" }
+                    "clientInfo": { "name": "airlock", "version": env!("CARGO_PKG_VERSION") }
                 }),
                 15,
             )
@@ -612,7 +612,7 @@ impl McpHubManager {
                                     "capabilities": {
                                         "elicitation": {}
                                     },
-                                    "clientInfo": { "name": "smart-tauri-hub", "version": "0.1.0" }
+                                    "clientInfo": { "name": "airlock", "version": env!("CARGO_PKG_VERSION") }
                                 }
                             }),
                         )
