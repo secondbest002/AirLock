@@ -51,22 +51,26 @@ function isCodeAuditEntry(entry: AuditEntry): boolean {
 
 function renderOverview(container: HTMLElement, snap: DashboardSnapshot): void {
   const activeWs = getActiveCodeWorkspace(snap);
+  const enabledWsCount = snap.workspaces.filter((w) => w.enabled).length;
   const lspServers = snap.active_lsp_servers ?? [];
   const warmLspCount = lspServers.filter((s) => s.status === "running" || s.status === "warm").length;
   const diagTotal = lspServers.reduce((acc, s) => acc + (s.diagnostics_count ?? 0), 0);
   const openDocsTotal = lspServers.reduce((acc, s) => acc + (s.open_docs_count ?? 0), 0);
   const jobs = snap.background_jobs ?? [];
   const runningJobs = jobs.filter((j) => j.status === "running").length;
+  const completedJobs = jobs.filter((j) => j.status === "completed").length;
 
-  // Top KPI Row (3 flat monochrome cards)
+  // Top KPI Row (4 compact monochrome cards matching Unified_Codeair header)
   const kpiGrid = createEl("div", "codeair-kpi-grid");
 
-  // KPI 1: Git & Branch
+  // KPI 1: Active Workspaces
   const kpiGit = createEl("div", "card codeair-kpi-card");
   const kpiGitHdr = createEl("div", "codeair-kpi-hdr");
+  const wsDot = createEl("span", `codeair-status-dot${enabledWsCount > 0 ? " ok" : ""}`);
+  wsDot.setAttribute("aria-hidden", "true");
   kpiGitHdr.append(
-    createEl("span", "codeair-kpi-label", "Git & Branch"),
-    createEl("span", "rail-pill", snap.git_branch ?? "detached")
+    createEl("span", "codeair-kpi-label", "Active Workspaces"),
+    wsDot
   );
   kpiGit.append(
     kpiGitHdr,
@@ -74,24 +78,24 @@ function renderOverview(container: HTMLElement, snap: DashboardSnapshot): void {
     createEl(
       "div",
       "codeair-kpi-sub",
-      `${snap.workspaces.filter((w) => w.enabled).length} mounted code workspace(s) · Guardrail ${snap.guardrail_mode}`
+      `${enabledWsCount} mounted · ${snap.git_branch ?? "detached"} · ${snap.guardrail_mode}`
     )
   );
 
-  // KPI 2: LSP & AST Engine
+  // KPI 2: LSP Intelligence
   const kpiLsp = createEl("div", "card codeair-kpi-card");
   const kpiLspHdr = createEl("div", "codeair-kpi-hdr");
-  kpiLspHdr.append(
-    createEl("span", "codeair-kpi-label", "LSP & AST Engine"),
-    createEl("span", "rail-pill", warmLspCount > 0 ? "Warm" : "Idle")
-  );
   const langNames =
     lspServers.length > 0
       ? Array.from(new Set(lspServers.map((s) => s.lang_id))).slice(0, 3).join(" + ")
       : "On-demand";
+  kpiLspHdr.append(
+    createEl("span", "codeair-kpi-label", "LSP Intelligence"),
+    createEl("span", "rail-pill", langNames)
+  );
   kpiLsp.append(
     kpiLspHdr,
-    createEl("div", "codeair-kpi-val", langNames),
+    createEl("div", "codeair-kpi-val", warmLspCount > 0 ? "Ready" : "Idle"),
     createEl(
       "div",
       "codeair-kpi-sub",
@@ -99,24 +103,37 @@ function renderOverview(container: HTMLElement, snap: DashboardSnapshot): void {
     )
   );
 
-  // KPI 3: Session Checkpoint
+  // KPI 3: Running Jobs
+  const kpiJobs = createEl("div", "card codeair-kpi-card");
+  const kpiJobsHdr = createEl("div", "codeair-kpi-hdr");
+  kpiJobsHdr.append(
+    createEl("span", "codeair-kpi-label", "Running Jobs"),
+    createEl("span", "rail-pill", `${completedJobs} completed`)
+  );
+  kpiJobs.append(
+    kpiJobsHdr,
+    createEl("div", "codeair-kpi-val", `${runningJobs} active`),
+    createEl("div", "codeair-kpi-sub", "Background command jobs")
+  );
+
+  // KPI 4: Checkpoints & Savings
   const kpiCp = createEl("div", "card codeair-kpi-card");
   const kpiCpHdr = createEl("div", "codeair-kpi-hdr");
   kpiCpHdr.append(
-    createEl("span", "codeair-kpi-label", "Session Checkpoint"),
-    createEl("span", "rail-pill", runningJobs > 0 ? `${runningJobs} running` : "Synced")
+    createEl("span", "codeair-kpi-label", "Checkpoints"),
+    createEl("span", "rail-pill", ".airlock/HANDOFF.md")
   );
   kpiCp.append(
     kpiCpHdr,
-    createEl("div", "codeair-kpi-val mono-text", ".airlock/HANDOFF.md"),
+    createEl("div", "codeair-kpi-val", `${snap.audit_logs.length} events`),
     createEl(
       "div",
       "codeair-kpi-sub",
-      `${snap.metrics.tokens_saved_total.toLocaleString("en-US")} tokens saved · ${snap.audit_logs.length} audit events`
+      `${snap.metrics.tokens_saved_total.toLocaleString("en-US")} tokens saved`
     )
   );
 
-  kpiGrid.append(kpiGit, kpiLsp, kpiCp);
+  kpiGrid.append(kpiGit, kpiLsp, kpiJobs, kpiCp);
   container.appendChild(kpiGrid);
 
   // Bottom 2-Column Split Grid
@@ -517,12 +534,23 @@ export function renderCodeAirView(snap: DashboardSnapshot): void {
     subtitle.textContent = "Software engineering workspaces, LSP intelligence, and checkpoints.";
   }
 
+  const enabledWsCount = snap.workspaces.filter((w) => w.enabled).length;
+  const lspServers = snap.active_lsp_servers ?? [];
+  const warmLspCount = lspServers.filter(
+    (s) => s.status === "running" || s.status === "warm"
+  ).length;
+  const statusPill = document.getElementById("codeair-status-pill");
+  if (statusPill) {
+    statusPill.textContent = `LSP: ${warmLspCount > 0 ? "Active" : "Idle"} · ${enabledWsCount} Workspace${enabledWsCount === 1 ? "" : "s"}`;
+  }
+
   document
     .querySelectorAll<HTMLButtonElement>('#codeair-subtabs [data-codeair-subtab]')
     .forEach((btn) => {
       const active = btn.dataset.codeairSubtab === activeSubTab;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.toggleAttribute("focusgroupstart", active);
     });
 
   const body = document.getElementById("codeair-body");
@@ -559,25 +587,49 @@ export function initCodeAirView(
   if (initialized) return;
   initialized = true;
 
-  document
-    .querySelectorAll<HTMLButtonElement>("#codeair-subtabs [data-codeair-subtab]")
-    .forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = btn.dataset.codeairSubtab as CodeAirSubTab | undefined;
-        if (!next) return;
-        activeSubTab = next;
-        const snap = getSnapRef?.();
-        if (snap) renderCodeAirView(snap);
-        if (next === "checkpoints") {
-          void loadCodeAirHandoffs();
-        }
-      });
+  const subtabBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>("#codeair-subtabs [data-codeair-subtab]")
+  );
+  subtabBtns.forEach((btn, idx) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.codeairSubtab as CodeAirSubTab | undefined;
+      if (!next) return;
+      activeSubTab = next;
+      const snap = getSnapRef?.();
+      if (snap) renderCodeAirView(snap);
+      if (next === "checkpoints") {
+        void loadCodeAirHandoffs();
+      }
+      btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
+
+    btn.addEventListener("keydown", (event) => {
+      let targetIdx: number | null = null;
+      if (event.key === "ArrowRight") {
+        targetIdx = (idx + 1) % subtabBtns.length;
+      } else if (event.key === "ArrowLeft") {
+        targetIdx = (idx - 1 + subtabBtns.length) % subtabBtns.length;
+      } else if (event.key === "Home") {
+        targetIdx = 0;
+      } else if (event.key === "End") {
+        targetIdx = subtabBtns.length - 1;
+      }
+      if (targetIdx !== null && subtabBtns[targetIdx]) {
+        event.preventDefault();
+        subtabBtns[targetIdx].click();
+        subtabBtns[targetIdx].focus();
+      }
+    });
+  });
 
   document.getElementById("btn-codeair-copy-url")?.addEventListener("click", () => {
     const snap = getSnapRef?.();
     if (!snap) return;
     void copyToClipboard(buildCodeAirWebMcpUrl(snap), "CodeAir WebMCP URL (?pack=code)");
+  });
+
+  document.getElementById("btn-codeair-refresh")?.addEventListener("click", () => {
+    void onRefreshRef?.();
   });
 
   document.getElementById("btn-codeair-handoff")?.addEventListener("click", () => {

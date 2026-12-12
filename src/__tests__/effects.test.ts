@@ -3,6 +3,7 @@ import {
   getColorScheme,
   getUiDensity,
   getUiMode,
+  initAppearanceEngine,
   isFullMode,
   loadAppearance,
   onUiModeChange,
@@ -11,6 +12,7 @@ import {
   saveUiDensity,
   saveUiMode,
   toggleUiMode,
+  UI_MODE_META,
 } from "../effects";
 
 describe("appearance engine (system / dark / light & density)", () => {
@@ -105,5 +107,45 @@ describe("appearance engine (system / dark / light & density)", () => {
     expect(observed).toEqual(["full", "gemini"]);
 
     unsubscribe();
+  });
+
+  it("uses Focus/Full labels and binds #rail-mode-popover toggle buttons", () => {
+    expect(UI_MODE_META.gemini.label).toBe("Focus");
+    expect(UI_MODE_META.full.label).toBe("Full");
+
+    document.body.innerHTML = `
+      <div id="toast-region"></div>
+      <span id="theme-name-label"></span>
+      <div id="theme-studio-popover"></div>
+      <button id="btn-rail-mode-popover" type="button" aria-expanded="false"></button>
+      <div id="rail-mode-popover">
+        <button type="button" class="appearance-seg-btn" data-ui-mode-choice="gemini" aria-pressed="true">Focus</button>
+        <button type="button" class="appearance-seg-btn" data-ui-mode-choice="full" aria-pressed="false">Full</button>
+      </div>
+    `;
+
+    initAppearanceEngine();
+
+    const focusBtn = document.querySelector<HTMLButtonElement>(
+      '#rail-mode-popover [data-ui-mode-choice="gemini"]'
+    )!;
+    const fullBtn = document.querySelector<HTMLButtonElement>(
+      '#rail-mode-popover [data-ui-mode-choice="full"]'
+    )!;
+
+    expect(focusBtn.classList.contains("active")).toBe(true);
+    expect(fullBtn.classList.contains("active")).toBe(false);
+
+    fullBtn.click();
+    expect(getUiMode()).toBe("full");
+    expect(fullBtn.classList.contains("active")).toBe(true);
+    expect(fullBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(focusBtn.classList.contains("active")).toBe(false);
+    expect(focusBtn.getAttribute("aria-pressed")).toBe("false");
+
+    focusBtn.click();
+    expect(getUiMode()).toBe("gemini");
+    expect(focusBtn.classList.contains("active")).toBe(true);
+    expect(fullBtn.classList.contains("active")).toBe(false);
   });
 });

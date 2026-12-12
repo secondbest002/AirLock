@@ -136,6 +136,7 @@ function setupBp27Dom(): void {
       <h1 id="heading-codeair">CodeAir</h1>
       <p id="codeair-workspace-subtitle"></p>
       <button id="btn-codeair-copy-url" type="button">Copy ?pack=code</button>
+      <button id="btn-codeair-refresh" type="button">Refresh</button>
       <button id="btn-codeair-handoff" type="button">Handoff</button>
       <div id="codeair-subtabs" class="subtab-bar">
         <button type="button" class="subtab-btn active" data-codeair-subtab="overview" aria-selected="true">Overview</button>
@@ -144,6 +145,7 @@ function setupBp27Dom(): void {
         <button type="button" class="subtab-btn" data-codeair-subtab="jobs" aria-selected="false">Jobs</button>
         <button type="button" class="subtab-btn" data-codeair-subtab="checkpoints" aria-selected="false">Checkpoints</button>
       </div>
+      <span id="codeair-status-pill"></span>
       <div id="codeair-body"></div>
     </section>
 
@@ -257,9 +259,18 @@ describe("BP-27 CodeAir Native Studio, Cross-Pack Handoff Modal & Audit Pack Fil
     renderCodeAirView(snap);
 
     const body = document.getElementById("codeair-body")!;
+    expect(document.getElementById("codeair-status-pill")!.textContent).toBe(
+      "LSP: Active · 1 Workspace"
+    );
     expect(body.textContent).toContain("@tauri-mcp-hub");
     expect(body.textContent).toContain("rust");
     expect(body.textContent).toContain("multi_surgical_edit");
+
+    // Click Refresh button
+    document.getElementById("btn-codeair-refresh")!.click();
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalled();
+    });
 
     // Click Revert button on the code audit entry
     const revertBtn = Array.from(body.querySelectorAll("button")).find(

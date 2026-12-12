@@ -1,7 +1,7 @@
 {
   "name": "airlock-notebook",
   "version": "0.2.0",
-  "description": "NotebookAir academic & thesis research MCP engine for indexing, grounded retrieval, citation auditing, and evidence synthesis inside Airlock workspaces.",
+  "description": "Academic corpus, grounded retrieval, and claim evidence ledger.",
   "author": "Airlock",
   "tags": [
     "notebook",

@@ -597,6 +597,34 @@ function handlePackBridgeMessage(event: MessageEvent): void {
     return;
   }
 
+  if (msgType === "airlock:copy_text") {
+    const text = typeof event.data.text === "string" ? event.data.text.trim() : "";
+    if (!text || text.length > 512) {
+      replyToBridge(targetWin, expectedNonce, requestId, false, {
+        error: "Teks yang disalin kosong atau melebihi batas 512 karakter.",
+      });
+      return;
+    }
+    const rawLabel = typeof event.data.label === "string" ? event.data.label.trim() : "";
+    const label = rawLabel && rawLabel.length <= 64 ? rawLabel : "Text";
+    void copyToClipboard(text, label)
+      .then(() => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, true, {
+            result: { copied: true },
+          });
+        }
+      })
+      .catch((err) => {
+        if (activeNonce === expectedNonce && activeIframe?.contentWindow === targetWin) {
+          replyToBridge(targetWin, expectedNonce, requestId, false, {
+            error: String(err),
+          });
+        }
+      });
+    return;
+  }
+
   if (msgType === "airlock:pick_pack_workspace_folder") {
     const snap = getSnapRef();
     const activePlg = getUiCapablePlugins(snap).find((p) => p.id === pinnedPluginId);

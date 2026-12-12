@@ -971,7 +971,7 @@ impl McpHubManager {
         state: &AppState,
         source: &str,
         namespaced_name: &str,
-        args: Value,
+        mut args: Value,
         pinned_ws: Option<&str>,
     ) -> ToolOutput {
         let Some((ns, raw_tool)) = namespaced_name.split_once("__") else {
@@ -1007,9 +1007,37 @@ impl McpHubManager {
             .get("workspace")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let resolved_ws = if pinned_ws.is_some() || requested_ws.is_some() {
-            match crate::workspace::resolve_workspace(state, requested_ws, pinned_ws).await {
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let domain_pack_id = cfg
+            .pack_id
+            .as_deref()
+            .and_then(crate::config::normalize_pack_id)
+            .filter(|p| p != "code");
+        let resolved_ws = if let Some(ref pack_key) = domain_pack_id {
+            match crate::packs::resolve_domain_pack_workspace(
+                state,
+                pack_key,
+                requested_ws.as_deref(),
+                pinned_ws,
+            )
+            .await
+            {
+                Ok(ws) => {
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.insert(
+                            "workspace".to_string(),
+                            Value::String(ws.clean_path.clone()),
+                        );
+                    }
+                    Some(ws)
+                }
+                Err(err) => return ToolOutput::error(err),
+            }
+        } else if pinned_ws.is_some() || requested_ws.is_some() {
+            match crate::workspace::resolve_workspace(state, requested_ws.as_deref(), pinned_ws)
+                .await
+            {
                 Ok(ws) => Some(ws),
                 Err(err) => return ToolOutput::error(err),
             }
@@ -2062,5 +2090,88 @@ rl.on("line", (line) => {
         assert_eq!(names, vec!["scrapling__browser_fetch_once", "scrapling__make_request"]);
         assert!(cfg.is_tool_allowed("browser_actions"));
         assert!(!cfg.is_tool_eager("browser_actions"));
+    }
+
+    #[tokio::test]
+    async fn test_domain_pack_downstream_tool_rejects_codeair_workspace() {
+        let tmp = std::env::temp_dir().join("airlock_domain_pack_downstream_isol_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo_dir = tmp.join("code-repo");
+        let research_dir = tmp.join("research-nb");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&research_dir).unwrap();
+
+        let mut state_raw = AppState::new(repo_dir.clone());
+        state_raw.data_dir = Some(tmp.join("data"));
+        let state = Arc::new(state_raw);
+
+        let clean_repo = crate::workspace::clean_path_string(&std::fs::canonicalize(&repo_dir).unwrap());
+        let clean_research =
+            crate::workspace::clean_path_string(&std::fs::canonicalize(&research_dir).unwrap());
+
+        {
+            let mut cfg = state.config.write().await;
+            cfg.workspaces.push(crate::workspace::WorkspaceProfile {
+                id: "ws-repo".to_string(),
+                alias: "my-repo".to_string(),
+                path: clean_repo,
+                enabled: true,
+                guardrail_override: None,
+                allow_sensitive_override: None,
+                extra_sensitive_patterns: Vec::new(),
+                pinned: false,
+            });
+            cfg.downstream_mcps.push(DownstreamMcpConfig {
+                id: "srv-nb-isol".to_string(),
+                name: "NotebookAir".to_string(),
+                namespace: "notebook".to_string(),
+                transport: "http".to_string(),
+                url: "http://127.0.0.1:9".to_string(),
+                bearer_token: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                env: HashMap::new(),
+                headers: HashMap::new(),
+                plugin_id: None,
+                pack_id: Some("notebook".to_string()),
+                enabled: true,
+                tools_include: Vec::new(),
+                tools_exclude: Vec::new(),
+                eager_tools: Vec::new(),
+                idle_timeout_secs: 60,
+                lazy: false,
+            });
+        }
+        {
+            let mut rt_map = state.mcp_hub.runtimes.write().await;
+            let rt = rt_map.entry("srv-nb-isol".to_string()).or_default();
+            rt.tools = vec![json!({
+                "name": "notebook_search",
+                "annotations": { "readOnlyHint": true }
+            })];
+        }
+
+        crate::plugins::add_pack_workspace(&state, "notebook", &clean_research, Some("Penelitian"))
+            .await
+            .unwrap();
+
+        let out = state
+            .mcp_hub
+            .call_downstream_tool_for_workspace(
+                &state,
+                "WebMCP",
+                "notebook__notebook_search",
+                json!({ "workspace": "@my-repo" }),
+                None,
+            )
+            .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("1 Workspace = 1 Primary Pack"),
+            "Expected strict 1:1 pack isolation error, got: {}",
+            out.text
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

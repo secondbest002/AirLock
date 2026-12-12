@@ -198,12 +198,26 @@ pub fn normalize_clean_path(path: &Path) -> Result<(PathBuf, String), String> {
     Ok((canon, clean))
 }
 
-pub fn paths_equal(a: &str, b: &str) -> bool {
+fn normalize_compare_path(raw: &str) -> String {
+    let stripped = raw.trim();
+    let stripped = stripped.strip_prefix(r"\\?\").unwrap_or(stripped);
     if cfg!(target_os = "windows") {
-        a.trim().eq_ignore_ascii_case(b.trim())
+        let mut norm = stripped.replace('/', "\\");
+        while norm.len() > 3 && norm.ends_with('\\') {
+            norm.pop();
+        }
+        norm.to_ascii_lowercase()
     } else {
-        a.trim() == b.trim()
+        let mut norm = stripped.to_string();
+        while norm.len() > 1 && norm.ends_with('/') {
+            norm.pop();
+        }
+        norm
     }
+}
+
+pub fn paths_equal(a: &str, b: &str) -> bool {
+    normalize_compare_path(a) == normalize_compare_path(b)
 }
 
 pub fn sanitize_alias(raw: &str) -> String {
@@ -631,5 +645,21 @@ mod tests {
         assert!(err.contains("ditolak"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_paths_equal_normalizes_separators_prefix_and_trailing_slashes() {
+        if cfg!(target_os = "windows") {
+            assert!(paths_equal(
+                r"\\?\D:\tauri-mcp-hub\",
+                "d:/tauri-mcp-hub"
+            ));
+            assert!(paths_equal(r"C:\", "c:/"));
+            assert!(!paths_equal(r"D:\repo-a", r"D:\repo-b"));
+        } else {
+            assert!(paths_equal("/tmp/my-repo/", "/tmp/my-repo"));
+            assert!(paths_equal("/", "/"));
+            assert!(!paths_equal("/tmp/repo-a", "/tmp/repo-b"));
+        }
     }
 }

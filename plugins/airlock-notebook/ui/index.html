@@ -51,9 +51,6 @@
           <button type="button" id="btn-remove-ws" class="nb-btn nb-btn-ghost" hidden title="Remove selected notebook folder">
             Remove
           </button>
-          <button type="button" id="btn-refresh" class="nb-btn nb-btn-icon" title="Refresh workspace" aria-label="Refresh workspace">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </button>
         </section>
       </div>
 
@@ -78,6 +75,21 @@
                   No documents loaded yet.
                 </span>
               </div>
+              <div class="nb-toolbar-right">
+                <span class="nb-search-wrap">
+                  <svg class="nb-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7.5"></circle>
+                    <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+                  </svg>
+                  <input id="corpus-search" type="search" class="nb-search-input" placeholder="Search corpus..." aria-label="Search indexed corpus" />
+                </span>
+                <select id="corpus-filter" class="nb-filter-select" aria-label="Filter corpus by status">
+                  <option value="all" selected>All status</option>
+                  <option value="clear">Clear</option>
+                  <option value="flagged">Warning / Retracted</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </div>
             </div>
 
             <div class="nb-table-wrap">
@@ -94,6 +106,10 @@
                 </thead>
                 <tbody id="corpus-body"></tbody>
               </table>
+              <div id="corpus-footer" class="nb-table-footer" hidden>
+                <span id="corpus-showing" class="nb-muted-text"></span>
+                <div id="corpus-pagination" class="nb-pagination" aria-label="Corpus pagination"></div>
+              </div>
             </div>
           </div>
         </section>

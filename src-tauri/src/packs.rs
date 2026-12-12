@@ -194,6 +194,131 @@ pub async fn assert_path_pack_exclusive(
     Ok(())
 }
 
+/// Resolves the active or requested workspace strictly inside the given domain pack
+/// (`pack_workspaces.json`), enforcing `1 Workspace = 1 Primary Pack` at tool execution time.
+pub async fn resolve_domain_pack_workspace(
+    state: &AppState,
+    pack_id: &str,
+    requested: Option<&str>,
+    pinned_connection_ws: Option<&str>,
+) -> Result<crate::workspace::ResolvedWorkspace, String> {
+    let key = crate::config::normalize_pack_id(pack_id)
+        .filter(|k| k != "code")
+        .ok_or_else(|| format!("pack_id domain tidak valid: '{pack_id}'"))?;
+
+    let pack_state = crate::plugins::list_pack_workspaces(state, &key).await?;
+    if pack_state.workspaces.is_empty() {
+        return Err(format!(
+            "Pack '{}' belum memiliki workspace terdaftar (1 Workspace = 1 Primary Pack). Tambahkan folder di AirLock -> Apps -> {} terlebih dahulu.",
+            key, key
+        ));
+    }
+
+    let matches_entry = |entry: &crate::plugins::PackWorkspaceEntry, raw_query: &str| -> bool {
+        let trimmed = raw_query.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let clean_alias = trimmed.strip_prefix('@').unwrap_or(trimmed).trim();
+        if entry.id == trimmed
+            || (!clean_alias.is_empty()
+                && (entry.name.eq_ignore_ascii_case(clean_alias)
+                    || crate::workspace::sanitize_alias(&entry.name)
+                        .eq_ignore_ascii_case(clean_alias)))
+            || paths_equal(&entry.path, trimmed)
+        {
+            return true;
+        }
+        let q_path = Path::new(trimmed);
+        if q_path.exists() {
+            if let Ok(canon) = std::fs::canonicalize(q_path) {
+                let canon_str = clean_path_string(&canon);
+                return paths_equal(&entry.path, &canon_str);
+            }
+        }
+        false
+    };
+
+    let pin_key = pinned_connection_ws
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let req_key = requested.map(str::trim).filter(|s| !s.is_empty());
+
+    let selected = if let Some(pin) = pin_key {
+        let pin_entry = pack_state
+            .workspaces
+            .iter()
+            .find(|w| matches_entry(w, pin))
+            .ok_or_else(|| {
+                format!(
+                    "Workspace ter-pin '{}' bukan milik pack '{}' (1 Workspace = 1 Primary Pack). Daftarkan folder khusus di pack '{}' atau gunakan Cross-Pack Handoff.",
+                    pin, key, key
+                )
+            })?;
+        if let Some(req) = req_key {
+            let req_entry = pack_state
+                .workspaces
+                .iter()
+                .find(|w| matches_entry(w, req))
+                .ok_or_else(|| {
+                    format!(
+                        "Workspace '{}' bukan milik pack '{}' (1 Workspace = 1 Primary Pack). Daftarkan folder khusus di pack '{}' atau gunakan Cross-Pack Handoff.",
+                        req, key, key
+                    )
+                })?;
+            if req_entry.id != pin_entry.id {
+                return Err(format!(
+                    "Koneksi pack '{}' di-pin ke workspace '{}'; akses lintas-workspace ke '{}' ditolak.",
+                    key, pin_entry.name, req
+                ));
+            }
+        }
+        pin_entry
+    } else if let Some(req) = req_key {
+        pack_state
+            .workspaces
+            .iter()
+            .find(|w| matches_entry(w, req))
+            .ok_or_else(|| {
+                format!(
+                    "Workspace '{}' bukan milik pack '{}' (1 Workspace = 1 Primary Pack). Daftarkan folder khusus di pack '{}' atau gunakan Cross-Pack Handoff.",
+                    req, key, key
+                )
+            })?
+    } else {
+        let active_id = pack_state.active_id.as_deref().unwrap_or("");
+        pack_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == active_id)
+            .unwrap_or(&pack_state.workspaces[0])
+    };
+
+    let (canon_root, clean_path) =
+        crate::workspace::normalize_clean_path(Path::new(&selected.path)).map_err(|_| {
+            format!(
+                "Folder workspace '{}' untuk pack '{}' tidak ditemukan di disk: {}",
+                selected.name, key, selected.path
+            )
+        })?;
+
+    let global_guardrail = state.guardrail_mode.read().await.clone();
+    let global_allow_sensitive = state
+        .allow_sensitive_reads
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let global_patterns = state.config.read().await.sensitive_deny_patterns.clone();
+
+    Ok(crate::workspace::ResolvedWorkspace {
+        id: selected.id.clone(),
+        alias: crate::workspace::sanitize_alias(&selected.name),
+        canon_root,
+        clean_path,
+        effective_guardrail: crate::workspace::effective_guardrail_mode(&global_guardrail, None),
+        effective_allow_sensitive: global_allow_sensitive,
+        effective_sensitive_patterns: global_patterns,
+    })
+}
+
 /// Returns all workspaces belonging to a specific `pack_id` in unified format.
 pub async fn list_workspaces_by_pack(
     state: &AppState,
@@ -436,5 +561,72 @@ mod tests {
         assert_eq!(infer_audit_pack_id("webmcp:pack=notebook", "list_workspaces"), "notebook");
         assert_eq!(infer_audit_pack_id("ui", "guardrail_seal"), "core");
         assert_eq!(infer_audit_pack_id("webmcp", "multi_surgical_edit"), "code");
+    }
+
+    #[tokio::test]
+    async fn test_resolve_domain_pack_workspace_enforces_pack_isolation() {
+        let tmp = std::env::temp_dir().join(format!(
+            "airlock_packs_runtime_isol_{}",
+            AppState::generate_token()
+        ));
+        let repo_dir = tmp.join("my-repo");
+        let research_dir = tmp.join("my-research");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(&research_dir).unwrap();
+
+        let mut state = AppState::new(repo_dir.clone());
+        state.data_dir = Some(tmp.join("data"));
+        let clean_repo = clean_path_string(&fs::canonicalize(&repo_dir).unwrap());
+        let clean_research = clean_path_string(&fs::canonicalize(&research_dir).unwrap());
+
+        {
+            let mut cfg = state.config.write().await;
+            cfg.workspaces = vec![WorkspaceProfile {
+                id: "ws-repo".to_string(),
+                alias: "my-repo".to_string(),
+                path: clean_repo.clone(),
+                enabled: true,
+                guardrail_override: None,
+                allow_sensitive_override: None,
+                extra_sensitive_patterns: vec![],
+                pinned: false,
+            }];
+        }
+
+        // Before adding a notebook workspace, resolving fails cleanly.
+        let empty_err = resolve_domain_pack_workspace(&state, "notebook", None, None)
+            .await
+            .unwrap_err();
+        assert!(empty_err.contains("1 Workspace = 1 Primary Pack"));
+
+        crate::plugins::add_pack_workspace(&state, "notebook", &clean_research, Some("Penelitian"))
+            .await
+            .unwrap();
+
+        // Default and alias resolution succeed inside notebook pack.
+        let resolved_def = resolve_domain_pack_workspace(&state, "notebook", None, None)
+            .await
+            .unwrap();
+        assert_eq!(resolved_def.clean_path, clean_research);
+
+        let resolved_alias =
+            resolve_domain_pack_workspace(&state, "notebook", Some("@Penelitian"), None)
+                .await
+                .unwrap();
+        assert_eq!(resolved_alias.clean_path, clean_research);
+
+        // Passing CodeAir alias or folder path to notebook pack MUST be rejected.
+        let err_alias = resolve_domain_pack_workspace(&state, "notebook", Some("@my-repo"), None)
+            .await
+            .unwrap_err();
+        assert!(err_alias.contains("1 Workspace = 1 Primary Pack"));
+
+        let err_path =
+            resolve_domain_pack_workspace(&state, "notebook", Some(&clean_repo), None)
+                .await
+                .unwrap_err();
+        assert!(err_path.contains("1 Workspace = 1 Primary Pack"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

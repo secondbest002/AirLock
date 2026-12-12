@@ -91,8 +91,8 @@ export const DENSITY_META: Record<UiDensity, { label: string }> = {
 export const UI_MODE_ORDER: readonly UiMode[] = ["gemini", "full"];
 
 export const UI_MODE_META: Record<UiMode, { label: string; desc: string }> = {
-  gemini: { label: "Gemini Focus", desc: "Streamlined UI for Gemini Web & Antigravity" },
-  full: { label: "Full Mode", desc: "All clients, Local Agent, Monitor & Automations" },
+  gemini: { label: "Focus", desc: "Core essentials only (Bridge, Hub, Audit & Apps)" },
+  full: { label: "Full", desc: "All views including Monitor, Automations & OAuth" },
 };
 
 const COLOR_SCHEME_STORAGE_KEY = "airlock_color_scheme";
@@ -457,18 +457,18 @@ function buildAppearancePopover(): void {
 
   densitySection.append(densityLabel, densityTrack);
 
-  // UI Mode section (Gemini Focus vs Full Mode)
+  // UI Mode section (Focus vs Full)
   const modeSection = document.createElement("section");
   modeSection.className = "appearance-section";
 
   const modeLabel = document.createElement("div");
   modeLabel.className = "appearance-label";
-  modeLabel.textContent = "Workspace Mode";
+  modeLabel.textContent = "Interface Mode";
 
   const modeTrack = document.createElement("div");
   modeTrack.className = "appearance-seg-track appearance-seg-track-2";
   modeTrack.setAttribute("role", "group");
-  modeTrack.setAttribute("aria-label", "Workspace UI mode");
+  modeTrack.setAttribute("aria-label", "Interface mode");
 
   for (const mode of UI_MODE_ORDER) {
     const btn = document.createElement("button");
@@ -486,32 +486,34 @@ function buildAppearancePopover(): void {
   popover.append(header, schemeSection, densitySection, modeSection);
 }
 
+function bindRailModePopover(): void {
+  const railPop = document.getElementById("rail-mode-popover");
+  if (!railPop || railPop.dataset.bound === "true") return;
+  railPop.dataset.bound = "true";
+
+  railPop.querySelectorAll<HTMLButtonElement>("[data-ui-mode-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.uiModeChoice === "full" ? "full" : "gemini";
+      saveUiMode(mode);
+    });
+  });
+
+  railPop.addEventListener("toggle", (event) => {
+    const open = (event as Event & { newState?: string }).newState === "open";
+    const trigger = document.getElementById("btn-rail-mode-popover");
+    if (trigger) {
+      trigger.classList.toggle("is-open", open);
+      trigger.setAttribute("aria-expanded", String(open));
+    }
+  });
+}
+
 function syncUiModeControls(): void {
   document.querySelectorAll<HTMLButtonElement>("[data-ui-mode-choice]").forEach((btn) => {
     const active = btn.dataset.uiModeChoice === currentUiMode;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
-  const footerBtn = document.getElementById("btn-rail-ui-mode");
-  if (footerBtn) {
-    const full = currentUiMode === "full";
-    footerBtn.setAttribute("aria-pressed", String(full));
-    footerBtn.title = full
-      ? "Full Mode active — click to switch to Gemini Focus Mode"
-      : "Gemini Focus Mode active — click to show Full Mode";
-    const labelEl = footerBtn.querySelector<HTMLElement>("[data-ui-mode-label]");
-    if (labelEl) {
-      labelEl.textContent = full ? "Full Mode" : "Gemini Focus";
-    }
-    const badgeEl = footerBtn.querySelector<HTMLElement>("[data-ui-mode-badge]");
-    if (badgeEl) {
-      badgeEl.textContent = full ? "FULL" : "FOCUS";
-    }
-  }
-  const miniModeEl = document.getElementById("rail-footer-mini-mode");
-  if (miniModeEl) {
-    miniModeEl.textContent = currentUiMode === "full" ? "FULL" : "FOCUS";
-  }
 }
 
 function attachAppearanceListeners(): void {
@@ -550,6 +552,7 @@ function attachAppearanceListeners(): void {
 export function initAppearanceEngine(): void {
   loadAppearance();
   buildAppearancePopover();
+  bindRailModePopover();
   attachAppearanceListeners();
   syncAppearanceUI();
 }

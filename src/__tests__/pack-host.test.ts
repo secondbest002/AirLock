@@ -336,4 +336,91 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
       "*"
     );
   });
+
+  it("handles airlock:copy_text with nonce validation and rejects empty text", async () => {
+    renderPackHostView(latestSnap!);
+    switchTab("pack:plg_notebook_1");
+
+    const iframe = document.querySelector<HTMLIFrameElement>("#pack-host-stage iframe")!;
+    const postSpy = vi.fn();
+    const fakeIframeWindow = { postMessage: postSpy } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      value: fakeIframeWindow,
+      configurable: true,
+    });
+
+    iframe.dispatchEvent(new Event("load"));
+    const initCall = postSpy.mock.calls.find(([msg]) => msg?.type === "airlock:init");
+    const activeNonce = initCall![0].nonce as string;
+    postSpy.mockClear();
+
+    // 1. Invalid nonce ignored
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: fakeIframeWindow,
+        origin: "null",
+        data: {
+          type: "airlock:copy_text",
+          nonce: "bad-nonce",
+          requestId: "req-copy-bad",
+          text: "@kaplan2020scaling",
+        },
+      })
+    );
+    expect(writeTextMock).not.toHaveBeenCalled();
+
+    // 2. Empty text returns ok: false
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: fakeIframeWindow,
+        origin: "null",
+        data: {
+          type: "airlock:copy_text",
+          nonce: activeNonce,
+          requestId: "req-copy-empty",
+          text: "   ",
+        },
+      })
+    );
+    expect(writeTextMock).not.toHaveBeenCalled();
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "airlock:response",
+        nonce: activeNonce,
+        requestId: "req-copy-empty",
+        ok: false,
+      }),
+      "*"
+    );
+    postSpy.mockClear();
+
+    // 3. Valid text copies to clipboard and replies ok: true
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: fakeIframeWindow,
+        origin: "null",
+        data: {
+          type: "airlock:copy_text",
+          nonce: activeNonce,
+          requestId: "req-copy-ok",
+          text: "@kaplan2020scaling",
+          label: "Citekey",
+        },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith("@kaplan2020scaling");
+      expect(postSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "airlock:response",
+          nonce: activeNonce,
+          requestId: "req-copy-ok",
+          ok: true,
+          result: { copied: true },
+        }),
+        "*"
+      );
+    });
+  });
 });

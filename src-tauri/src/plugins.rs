@@ -3851,6 +3851,185 @@ pub async fn list_bundled_plugins(state: &AppState) -> Vec<BundledPluginCandidat
     candidates
 }
 
+/// Refreshes bundled local plugin `ui/` assets and `plugin.json` metadata in-place
+/// when the bundled workspace copy is newer, leaving user `.venv`, secrets, and runtime
+/// files untouched.
+pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
+    let candidates = list_bundled_plugins(state).await;
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let plugins_root = state.plugins_dir();
+    let Ok(canon_plugins_root) = fs::canonicalize(&plugins_root) else {
+        return 0;
+    };
+
+    let installed = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins.clone()
+    };
+    if installed.is_empty() {
+        return 0;
+    }
+
+    let cand_by_name: HashMap<String, &BundledPluginCandidate> = candidates
+        .iter()
+        .map(|c| (c.name.to_ascii_lowercase(), c))
+        .collect();
+
+    let mut updates: HashMap<String, InstalledPluginRecord> = HashMap::new();
+
+    for rec in &installed {
+        let is_local = rec.source_kind == "local"
+            || rec.source == "local"
+            || rec.source.starts_with("local:");
+        if !is_local {
+            continue;
+        }
+        let Some(cand) = cand_by_name.get(&rec.name.to_ascii_lowercase()) else {
+            continue;
+        };
+        let Ok(src_dir) = fs::canonicalize(&cand.path) else {
+            continue;
+        };
+        let Ok(dst_dir) = fs::canonicalize(&rec.install_dir) else {
+            continue;
+        };
+        if !dst_dir.starts_with(&canon_plugins_root) || dst_dir == canon_plugins_root {
+            continue;
+        }
+        if src_dir == dst_dir {
+            continue;
+        }
+        let Ok((manifest, _)) = load_or_synthesize_manifest(&src_dir) else {
+            continue;
+        };
+
+        let mut changed = false;
+
+        if let Some(ref ui_manifest) = manifest.ui {
+            let entry_trim = ui_manifest.entry.trim();
+            let valid_entry = !entry_trim.is_empty()
+                && !entry_trim.contains('\\')
+                && !entry_trim.contains('\0')
+                && !entry_trim.contains(':')
+                && !Path::new(entry_trim).components().any(|c| {
+                    matches!(
+                        c,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                });
+            if valid_entry {
+                if let Some(ui_rel_dir) = Path::new(entry_trim)
+                    .parent()
+                    .filter(|p| p.components().any(|c| matches!(c, Component::Normal(_))))
+                {
+                    let src_ui = src_dir.join(ui_rel_dir);
+                    let dst_ui = dst_dir.join(ui_rel_dir);
+                    if let Ok(canon_src_ui) = fs::canonicalize(&src_ui) {
+                        if canon_src_ui.is_dir() && canon_src_ui.starts_with(&src_dir) {
+                            let src_hashes = compute_owned_file_hashes(&canon_src_ui).ok();
+                            let dst_hashes = if dst_ui.is_dir() {
+                                compute_owned_file_hashes(&dst_ui).ok()
+                            } else if !dst_ui.exists() {
+                                Some(BTreeMap::new())
+                            } else {
+                                None
+                            };
+                            if src_hashes.is_some() && src_hashes != dst_hashes {
+                                let can_replace = if dst_ui.exists() {
+                                    let is_symlink = fs::symlink_metadata(&dst_ui)
+                                        .map(|m| m.file_type().is_symlink())
+                                        .unwrap_or(true);
+                                    if is_symlink {
+                                        false
+                                    } else if let Ok(canon_dst_ui) = fs::canonicalize(&dst_ui) {
+                                        if canon_dst_ui.starts_with(&dst_dir)
+                                            && canon_dst_ui != dst_dir
+                                        {
+                                            fs::remove_dir_all(&canon_dst_ui).is_ok()
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    true
+                                };
+                                if can_replace {
+                                    let mut file_count = 0usize;
+                                    let mut total_bytes = 0u64;
+                                    if copy_plugin_tree_recursive(
+                                        &canon_src_ui,
+                                        &canon_src_ui,
+                                        &dst_ui,
+                                        &mut file_count,
+                                        &mut total_bytes,
+                                    )
+                                    .is_ok()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let src_manifest = src_dir.join("plugin.json");
+        let dst_manifest = dst_dir.join("plugin.json");
+        if src_manifest.is_file() {
+            if let Ok(src_bytes) = fs::read(&src_manifest) {
+                let dst_bytes = fs::read(&dst_manifest).unwrap_or_default();
+                if src_bytes != dst_bytes && fs::write(&dst_manifest, &src_bytes).is_ok() {
+                    changed = true;
+                }
+            }
+        }
+
+        let new_hash = compute_plugin_manifest_hash(&dst_dir);
+        let meta_differs = rec.description != manifest.description
+            || rec.version != manifest.version
+            || rec.ui != manifest.ui
+            || rec.manifest_sha256 != new_hash;
+
+        if changed || meta_differs {
+            let mut updated = rec.clone();
+            updated.description = manifest.description;
+            updated.version = manifest.version;
+            updated.ui = manifest.ui;
+            updated.manifest_sha256 = new_hash;
+            if let Ok(owned) = compute_owned_file_hashes(&dst_dir) {
+                updated.owned_files = owned;
+            }
+            if let Ok(meta_json) = serde_json::to_string_pretty(&updated) {
+                let _ = fs::write(dst_dir.join(".airlock-meta.json"), meta_json);
+            }
+            updates.insert(updated.id.clone(), updated);
+        }
+    }
+
+    if updates.is_empty() {
+        return 0;
+    }
+
+    let synced_count = updates.len();
+    {
+        let mut cfg = state.config.write().await;
+        for rec in &mut cfg.installed_plugins {
+            if let Some(updated) = updates.get(&rec.id) {
+                *rec = updated.clone();
+            }
+        }
+    }
+    state.save_config_state().await;
+    synced_count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5353,6 +5532,106 @@ fs.writeFileSync(path.join(process.env.UV_PROJECT_ENVIRONMENT,'pkg.bin'),Buffer.
 
         let usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
         assert_eq!(usage.runtime_bytes, 512, "marker file must not inflate runtime_bytes");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() {
+        let base = std::env::temp_dir().join("smart_mcp_sync_bundled_ui_test");
+        let _ = fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let bundled_pkg = base.join("plugins").join("airlock-notebook");
+        let bundled_ui = bundled_pkg.join("ui");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&bundled_ui).unwrap();
+
+        fs::write(
+            bundled_pkg.join("plugin.json"),
+            r#"{
+              "name": "airlock-notebook",
+              "version": "0.2.0",
+              "description": "Old bundled description",
+              "ui": {
+                "entry": "ui/index.html",
+                "title": "NotebookAir",
+                "icon": "book-open",
+                "nav_group": "apps"
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(bundled_ui.join("index.html"), "<html>STALE_UI</html>").unwrap();
+
+        let state = AppState::new_persistent(
+            base.clone(),
+            data_dir.join("auth.json"),
+            data_dir.join("config.json"),
+        );
+
+        let preview =
+            inspect_plugin_source(&state, "local", bundled_pkg.to_str().unwrap(), None)
+                .await
+                .unwrap();
+        let rec = confirm_install_plugin(
+            &state,
+            &preview.staging_id,
+            false,
+            HashMap::new(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let install_dir = PathBuf::from(&rec.install_dir);
+        fs::create_dir_all(install_dir.join(".venv")).unwrap();
+        fs::write(install_dir.join(".venv").join("marker.txt"), "keep-venv").unwrap();
+
+        // Update bundled source UI & manifest description without changing plugin version
+        fs::write(
+            bundled_pkg.join("plugin.json"),
+            r#"{
+              "name": "airlock-notebook",
+              "version": "0.2.0",
+              "description": "Academic corpus, grounded retrieval, and claim evidence ledger.",
+              "ui": {
+                "entry": "ui/index.html",
+                "title": "NotebookAir",
+                "icon": "book-open",
+                "nav_group": "apps"
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(bundled_ui.join("index.html"), "<html>FRESH_UI_CONTENT</html>").unwrap();
+
+        let synced = sync_bundled_plugin_ui_assets(&state).await;
+        assert_eq!(synced, 1);
+
+        let updated_html = fs::read_to_string(install_dir.join("ui").join("index.html")).unwrap();
+        assert_eq!(updated_html, "<html>FRESH_UI_CONTENT</html>");
+        assert_eq!(
+            fs::read_to_string(install_dir.join(".venv").join("marker.txt")).unwrap(),
+            "keep-venv"
+        );
+
+        let cfg_desc = {
+            let cfg = state.config.read().await;
+            cfg.installed_plugins
+                .iter()
+                .find(|p| p.id == rec.id)
+                .map(|p| p.description.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            cfg_desc,
+            "Academic corpus, grounded retrieval, and claim evidence ledger."
+        );
+
+        // Second pass must be idempotent
+        assert_eq!(sync_bundled_plugin_ui_assets(&state).await, 0);
 
         let _ = fs::remove_dir_all(&base);
     }

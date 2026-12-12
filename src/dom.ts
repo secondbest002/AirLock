@@ -127,11 +127,10 @@ export function positionGuardrailGlider(): void {
   const glider = document.getElementById("guardrail-glider");
   const activeBtn = track?.querySelector<HTMLElement>(".guardrail-btn.active");
   if (!track || !glider || !activeBtn) return;
-  const trackW = track.clientWidth;
-  if (!trackW) return;
-  const x = activeBtn.offsetLeft;
-  const sx = activeBtn.offsetWidth / trackW;
-  glider.style.transform = `translateX(${x}px) scaleX(${sx})`;
+  const buttons = Array.from(track.querySelectorAll<HTMLElement>(".guardrail-btn"));
+  const activeIdx = Math.max(0, buttons.indexOf(activeBtn));
+  glider.style.setProperty("--guardrail-idx", String(activeIdx));
+  glider.style.transform = `translateX(${activeIdx * 100}%)`;
 }
 
 export function switchTab(tabName: string): void {

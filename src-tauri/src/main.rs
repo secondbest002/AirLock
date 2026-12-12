@@ -108,6 +108,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 *state_for_handle.app_handle.write().await = Some(handle);
                 plugins::cleanup_stale_staging(&state_for_handle.plugins_dir());
+                let _ = plugins::sync_bundled_plugin_ui_assets(&state_for_handle).await;
                 let _ = state_for_handle.refresh_skills().await;
                 let _ = mcp_server::start_server(state_for_handle.clone()).await;
                 tunnel::sync_existing_tailscale_funnel(state_for_handle.clone()).await;

@@ -2,6 +2,7 @@
   "use strict";
 
   const TAB_IDS = ["tab-corpus", "tab-evidence"];
+  const PAGE_SIZE = 8;
   const pendingRequests = new Map();
 
   const state = {
@@ -17,16 +18,22 @@
     activeTabId: "tab-corpus",
     requestSeq: 0,
     syncPollTimer: null,
+    documents: [],
+    searchQuery: "",
+    filterStatus: "all",
+    currentPage: 1,
+    lastSyncedLabel: "",
   };
 
   function byId(id) {
     return document.getElementById(id);
   }
 
-  function setStatus(message) {
+  function setStatus(message, visible) {
     const el = byId("global-status");
     if (el) {
       el.textContent = message;
+      el.hidden = !visible;
     }
   }
 
@@ -251,11 +258,11 @@
       const res = await callHost("airlock:pick_pack_workspace_folder", {}, 120000);
       if (res && !res.cancelled && res.packWorkspaces) {
         applyPackWorkspaces(res.packWorkspaces);
-        setStatus("Notebook workspace added.");
+        setStatus("Notebook workspace added.", false);
         await loadAllData();
       }
     } catch (err) {
-      setStatus("Failed to add folder: " + (err instanceof Error ? err.message : String(err)));
+      setStatus("Failed to add folder: " + (err instanceof Error ? err.message : String(err)), true);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -270,7 +277,7 @@
         await loadAllData();
       }
     } catch (err) {
-      setStatus("Failed to switch workspace: " + (err instanceof Error ? err.message : String(err)));
+      setStatus("Failed to switch workspace: " + (err instanceof Error ? err.message : String(err)), true);
     }
   }
 
@@ -287,63 +294,204 @@
         if (state.workspace) {
           await loadAllData();
         } else {
-          const tbody = byId("corpus-body");
-          if (tbody) {
-            tbody.replaceChildren(
-              makeEmptyRow(
-                6,
-                "No Notebook Workspace configured. Click + Add Folder to select a research or PDF directory."
-              )
-            );
-          }
-          setStatus("Workspace removed. Add a folder to begin.");
+          state.documents = [];
+          renderCorpusView();
+          setStatus("Workspace removed. Add a folder to begin.", true);
         }
       }
     } catch (err) {
-      setStatus("Failed to remove workspace: " + (err instanceof Error ? err.message : String(err)));
+      setStatus("Failed to remove workspace: " + (err instanceof Error ? err.message : String(err)), true);
     } finally {
       if (btn) btn.disabled = false;
     }
   }
 
-  function renderCorpus(data) {
+  function createPdfDocIcon() {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("class", "nb-doc-icon");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.75");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svgNs, "path");
+    path.setAttribute("d", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z");
+    const poly = document.createElementNS(svgNs, "polyline");
+    poly.setAttribute("points", "14 2 14 8 20 8");
+    const l1 = document.createElementNS(svgNs, "line");
+    l1.setAttribute("x1", "8");
+    l1.setAttribute("y1", "13");
+    l1.setAttribute("x2", "16");
+    l1.setAttribute("y2", "13");
+    const l2 = document.createElementNS(svgNs, "line");
+    l2.setAttribute("x1", "8");
+    l2.setAttribute("y1", "17");
+    l2.setAttribute("x2", "13");
+    l2.setAttribute("y2", "17");
+    svg.append(path, poly, l1, l2);
+    return svg;
+  }
+
+  function resolveRetractionMeta(status) {
+    const raw = (status || "unknown").trim().toLowerCase();
+    if (raw === "retracted") {
+      return { bucket: "flagged", variant: "danger", label: "Retracted" };
+    }
+    if (raw === "warning") {
+      return { bucket: "flagged", variant: "warn", label: "Warning" };
+    }
+    if (raw === "clear" || raw === "ok") {
+      return { bucket: "clear", variant: "ok", label: "Clear" };
+    }
+    return { bucket: "unknown", variant: "muted", label: "Unknown" };
+  }
+
+  function renderCorpusPagination(totalFiltered, totalPages) {
+    const footer = byId("corpus-footer");
+    const showingEl = byId("corpus-showing");
+    const pagEl = byId("corpus-pagination");
+    if (!footer || !showingEl || !pagEl) return;
+
+    if (totalFiltered === 0) {
+      footer.hidden = true;
+      pagEl.replaceChildren();
+      return;
+    }
+
+    const startIdx = (state.currentPage - 1) * PAGE_SIZE + 1;
+    const endIdx = Math.min(state.currentPage * PAGE_SIZE, totalFiltered);
+    const totalAll = state.documents.length;
+    showingEl.textContent =
+      totalFiltered === totalAll
+        ? "Showing " + String(startIdx) + "–" + String(endIdx) + " of " + String(totalFiltered) + " document(s)"
+        : "Showing " + String(startIdx) + "–" + String(endIdx) + " of " + String(totalFiltered) + " matching (" + String(totalAll) + " total)";
+
+    const btns = [];
+    const makePageBtn = (label, page, disabled, active) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "nb-page-btn" + (active ? " active" : "");
+      b.textContent = label;
+      b.disabled = disabled;
+      if (!disabled && !active) {
+        b.addEventListener("click", () => {
+          state.currentPage = page;
+          renderCorpusView();
+        });
+      }
+      return b;
+    };
+
+    btns.push(makePageBtn("<", state.currentPage - 1, state.currentPage <= 1, false));
+    for (let p = 1; p <= totalPages; p += 1) {
+      btns.push(makePageBtn(String(p), p, false, p === state.currentPage));
+    }
+    btns.push(makePageBtn(">", state.currentPage + 1, state.currentPage >= totalPages, false));
+
+    pagEl.replaceChildren(...btns);
+    footer.hidden = false;
+  }
+
+  function renderCorpusView() {
     const tbody = byId("corpus-body");
     const statusEl = byId("corpus-status");
-    const docs = Array.isArray(data.documents) ? data.documents : [];
+    const docs = state.documents;
 
     if (statusEl) {
-      statusEl.textContent =
-        docs.length === 0
-          ? "No documents indexed in this workspace."
-          : String(docs.length) + " indexed document(s).";
+      if (!state.workspace) {
+        statusEl.textContent = "Add a folder to begin.";
+      } else if (docs.length === 0) {
+        statusEl.textContent = "No documents indexed in this workspace.";
+      } else {
+        const syncedSuffix = state.lastSyncedLabel ? " · Last synced " + state.lastSyncedLabel : "";
+        statusEl.textContent = String(docs.length) + " indexed document(s)" + syncedSuffix;
+      }
     }
 
     if (!tbody) return;
+    if (!state.workspace) {
+      renderCorpusPagination(0, 1);
+      tbody.replaceChildren(
+        makeEmptyRow(6, "No Notebook Workspace configured. Click + Folder to select a research or PDF directory.")
+      );
+      return;
+    }
+
     if (docs.length === 0) {
+      renderCorpusPagination(0, 1);
       tbody.replaceChildren(
         makeEmptyRow(6, "Run Sync Local Corpus after placing PDFs in the workspace.")
       );
       return;
     }
 
-    const rows = docs.map((doc) => {
+    const q = state.searchQuery.trim().toLowerCase();
+    const filtered = docs.filter((doc) => {
+      const rMeta = resolveRetractionMeta(doc.retraction_status);
+      if (state.filterStatus !== "all" && rMeta.bucket !== state.filterStatus) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [doc.title, doc.filename, doc.author, doc.citekey, doc.rel_path]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+
+    if (filtered.length === 0) {
+      renderCorpusPagination(0, 1);
+      tbody.replaceChildren(
+        makeEmptyRow(6, "No matching documents for the current search or filter.")
+      );
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (state.currentPage > totalPages) state.currentPage = totalPages;
+    if (state.currentPage < 1) state.currentPage = 1;
+
+    const startOffset = (state.currentPage - 1) * PAGE_SIZE;
+    const pageDocs = filtered.slice(startOffset, startOffset + PAGE_SIZE);
+
+    const rows = pageDocs.map((doc) => {
       const tr = document.createElement("tr");
 
       const tdDoc = document.createElement("td");
+      const cellWrap = document.createElement("div");
+      cellWrap.className = "nb-doc-cell";
+      const infoWrap = document.createElement("div");
+      infoWrap.className = "nb-doc-info";
+
+      const primaryName = doc.filename || doc.title || "Untitled document";
       const titleDiv = document.createElement("div");
       titleDiv.className = "nb-doc-title";
-      titleDiv.textContent = doc.title || doc.filename || "Untitled document";
+      titleDiv.textContent = primaryName;
+
       const metaDiv = document.createElement("div");
       metaDiv.className = "nb-doc-meta";
-      const metaParts = [doc.author || "", doc.year ? String(doc.year) : "", doc.rel_path || ""]
-        .filter(Boolean)
-        .join(" · ");
-      metaDiv.textContent = metaParts || doc.filename || "";
-      tdDoc.append(titleDiv, metaDiv);
+      const secondaryTitle = doc.filename && doc.title && doc.title !== doc.filename ? doc.title : "";
+      const metaParts = [secondaryTitle, doc.author || "", doc.year ? String(doc.year) : ""]
+        .filter(Boolean);
+      if (metaParts.length === 0 && doc.rel_path) {
+        metaParts.push(doc.rel_path);
+      }
+      metaDiv.textContent = metaParts.join(" · ");
+
+      infoWrap.append(titleDiv, metaDiv);
+      cellWrap.append(createPdfDocIcon(), infoWrap);
+      tdDoc.appendChild(cellWrap);
 
       const tdCite = document.createElement("td");
-      tdCite.className = "nb-mono";
-      tdCite.textContent = doc.citekey || "—";
+      const citeChip = document.createElement("span");
+      citeChip.className = "nb-citekey-chip";
+      citeChip.textContent = doc.citekey || "—";
+      tdCite.appendChild(citeChip);
 
       const tdPages = document.createElement("td");
       tdPages.className = "nb-num";
@@ -353,38 +501,74 @@
       tdTier.appendChild(makeBadge(doc.parser_tier || "lite", "info"));
 
       const tdRetract = document.createElement("td");
-      const rStatus = doc.retraction_status || "unknown";
-      const rVariant =
-        rStatus === "retracted"
-          ? "danger"
-          : rStatus === "clear" || rStatus === "ok"
-          ? "ok"
-          : rStatus === "warning"
-          ? "warn"
-          : "muted";
-      const badge = makeBadge(rStatus, rVariant);
+      const rMeta = resolveRetractionMeta(doc.retraction_status);
+      const retractWrap = document.createElement("span");
+      retractWrap.className = "nb-retract-status";
+      const dot = document.createElement("span");
+      dot.className = "nb-retract-dot is-" + rMeta.variant;
+      dot.setAttribute("aria-hidden", "true");
+      const rText = document.createElement("span");
+      rText.textContent = rMeta.label;
       if (doc.retraction_note) {
-        badge.title = doc.retraction_note;
+        retractWrap.title = doc.retraction_note;
       }
-      tdRetract.appendChild(badge);
+      retractWrap.append(dot, rText);
+      tdRetract.appendChild(retractWrap);
 
       const tdAction = document.createElement("td");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "nb-btn nb-btn-secondary nb-btn-sm";
-      btn.textContent = "Preview Page";
-      btn.disabled = !doc.id;
-      btn.addEventListener("click", () => {
+      const actionGroup = document.createElement("div");
+      actionGroup.className = "nb-action-group";
+
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "nb-btn nb-btn-secondary nb-btn-sm";
+      viewBtn.textContent = "View";
+      viewBtn.disabled = !doc.id;
+      viewBtn.addEventListener("click", () => {
         activateTab("tab-evidence", false);
         loadPagePreview(doc.id, 1, doc.citekey || doc.filename || "Page 1");
       });
-      tdAction.appendChild(btn);
+
+      const citeBtn = document.createElement("button");
+      citeBtn.type = "button";
+      citeBtn.className = "nb-btn nb-btn-secondary nb-btn-sm";
+      citeBtn.textContent = "Cite";
+      citeBtn.disabled = !doc.citekey;
+      citeBtn.addEventListener("click", async () => {
+        if (!doc.citekey) return;
+        try {
+          await callHost("airlock:copy_text", {
+            text: "@" + doc.citekey,
+            label: "Citekey",
+          });
+          citeBtn.textContent = "Copied";
+          window.setTimeout(() => {
+            citeBtn.textContent = "Cite";
+          }, 1200);
+        } catch (err) {
+          setStatus("Copy citekey failed: " + (err instanceof Error ? err.message : String(err)), true);
+        }
+      });
+
+      actionGroup.append(viewBtn, citeBtn);
+      tdAction.appendChild(actionGroup);
 
       tr.append(tdDoc, tdCite, tdPages, tdTier, tdRetract, tdAction);
       return tr;
     });
 
     tbody.replaceChildren(...rows);
+    renderCorpusPagination(filtered.length, totalPages);
+  }
+
+  function renderCorpus(data) {
+    state.documents = Array.isArray(data && data.documents) ? data.documents : [];
+    state.currentPage = 1;
+    state.lastSyncedLabel = new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    renderCorpusView();
   }
 
   function renderStateSummary(stateData) {
@@ -553,20 +737,13 @@
   async function loadAllData() {
     if (!state.nonce) return;
     if (!state.workspace) {
-      const tbody = byId("corpus-body");
-      if (tbody) {
-        tbody.replaceChildren(
-          makeEmptyRow(
-            6,
-            "No Notebook Workspace configured. Click + Add Folder to select a research or PDF directory."
-          )
-        );
-      }
-      setStatus("Add a Notebook Workspace folder to index PDFs and evidence.");
+      state.documents = [];
+      renderCorpusView();
+      setStatus("Add a Notebook Workspace folder to index PDFs and evidence.", true);
       return;
     }
 
-    setStatus("Loading workspace corpus, state, ledger, and matrix...");
+    setStatus("Loading workspace corpus, state, ledger, and matrix...", false);
     const results = await Promise.allSettled([
       invokeTool("notebook_sync", { mode: "list_docs" }),
       invokeTool("notebook_job", { action: "state" }),
@@ -589,9 +766,9 @@
 
     const firstErr = results.find((r) => r.status === "rejected");
     if (firstErr && firstErr.status === "rejected") {
-      setStatus("Partial load: " + String(firstErr.reason));
+      setStatus("Partial load: " + String(firstErr.reason), true);
     } else {
-      setStatus("Workspace synchronized.");
+      setStatus("Workspace synchronized.", false);
     }
   }
 
@@ -751,8 +928,23 @@
     const syncBtn = byId("btn-sync-corpus");
     if (syncBtn) syncBtn.addEventListener("click", handleSyncCorpus);
 
-    const refreshBtn = byId("btn-refresh");
-    if (refreshBtn) refreshBtn.addEventListener("click", loadAllData);
+    const searchInput = byId("corpus-search");
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        state.searchQuery = searchInput.value || "";
+        state.currentPage = 1;
+        renderCorpusView();
+      });
+    }
+
+    const filterSelect = byId("corpus-filter");
+    if (filterSelect) {
+      filterSelect.addEventListener("change", () => {
+        state.filterStatus = filterSelect.value || "all";
+        state.currentPage = 1;
+        renderCorpusView();
+      });
+    }
 
     window.addEventListener("message", handleHostMessage);
     postToHost({ type: "airlock:ready" });
