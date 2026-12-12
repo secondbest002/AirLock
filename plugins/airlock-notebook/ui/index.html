@@ -40,17 +40,20 @@
         </nav>
 
         <section class="nb-ws-inline" aria-label="Notebook workspace selector">
-          <span class="nb-ws-select-wrap">
-            <svg class="nb-ws-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
-          </span>
-          <span id="ws-path-hint" class="nb-ws-path" title="" hidden></span>
-          <button type="button" id="btn-add-ws" class="nb-btn nb-btn-secondary">
-            + Folder
-          </button>
-          <button type="button" id="btn-remove-ws" class="nb-btn nb-btn-ghost" hidden title="Remove selected notebook folder">
-            Remove
-          </button>
+          <div class="nb-ws-cluster">
+            <span class="nb-ws-select-wrap">
+              <svg class="nb-ws-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
+            </span>
+            <span id="ws-path-hint" class="nb-ws-path" title="" hidden></span>
+            <button type="button" id="btn-add-ws" class="nb-ws-action-btn" title="Add notebook folder">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              <span>Folder</span>
+            </button>
+            <button type="button" id="btn-remove-ws" class="nb-ws-action-btn nb-ws-remove-btn" hidden title="Remove selected notebook folder" aria-label="Remove selected notebook folder">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
         </section>
       </div>
 

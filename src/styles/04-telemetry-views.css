@@ -154,6 +154,7 @@
   border-radius: 0;
   background: transparent;
   gap: 16px;
+  overflow: visible;
 }
 
 .bridge-subtab-list {
@@ -194,6 +195,359 @@
   height: 2px;
   border-radius: 1px;
   background: var(--text-primary);
+}
+
+.bridge-subtab-bar .subtab-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* ==========================================================================
+   MCP Bridge — OAuth Clients Redesign (Strict Graphite Monochrome + White Accent)
+   ========================================================================== */
+.oauth-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 20px 20px;
+}
+
+.oauth-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.oauth-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.oauth-kpi-cell + .oauth-kpi-cell {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.oauth-kpi-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.oauth-kpi-value {
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.oauth-kpi-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.oauth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 !important;
+}
+
+.oauth-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.oauth-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 220px;
+  max-width: 300px;
+}
+
+.oauth-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.oauth-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.oauth-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.oauth-search-input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.oauth-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.oauth-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.oauth-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.oauth-seg-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.oauth-seg-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.oauth-seg-btn.is-active .oauth-seg-count {
+  color: var(--text-primary);
+}
+
+.oauth-table-wrap {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.oauth-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.oauth-table th {
+  padding: 9px 12px;
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.oauth-table td {
+  padding: 11px 12px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.oauth-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.oauth-table tbody tr:hover {
+  background: var(--bg-surface);
+}
+
+.oauth-col-right {
+  text-align: right !important;
+}
+
+.oauth-client-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.oauth-client-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.oauth-client-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oauth-client-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-client-id-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oauth-client-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.oauth-copy-id-btn {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.oauth-copy-id-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.oauth-trust-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.oauth-trust-pill::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.oauth-trust-pill.is-trusted {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.oauth-trust-pill.is-trusted::before {
+  background: var(--accent);
+}
+
+.oauth-trust-pill.is-once {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+}
+
+.oauth-trust-pill.is-once::before {
+  background: transparent;
+  border: 1.5px solid var(--text-muted);
+}
+
+.oauth-tokens-text {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.oauth-tokens-text.is-active {
+  color: var(--text-primary);
+}
+
+.oauth-tokens-text.is-idle {
+  color: var(--text-muted);
+}
+
+.oauth-uri-cell {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-revoke-btn:hover {
+  border-color: var(--status-danger-border);
+  color: var(--status-danger);
+}
+
+@media (max-width: 780px) {
+  .oauth-kpi-strip {
+    grid-template-columns: 1fr;
+  }
+  .oauth-kpi-cell + .oauth-kpi-cell {
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 
 .bridge-inline-telemetry {

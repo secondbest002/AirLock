@@ -768,31 +768,87 @@
 
               <!-- SUBTAB 4: OAUTH CLIENTS -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="bridge" data-subpanel-key="oauth" hidden>
-                <div class="subpanel-section">
-                  <div class="section-hdr-row">
-                    <div>
-                      <h2 class="card-heading">Authorized OAuth Clients (Interactive Consent)</h2>
-                      <p class="card-desc">Every new OAuth connection requires in-app popup approval before receiving MCP access.</p>
+                <div class="oauth-panel-stack">
+                  <div class="oauth-kpi-strip" aria-label="OAuth clients summary">
+                    <div class="oauth-kpi-cell">
+                      <span class="oauth-kpi-label">Registered Clients</span>
+                      <strong id="oauth-kpi-total" class="oauth-kpi-value">0</strong>
+                      <span id="oauth-kpi-total-sub" class="oauth-kpi-sub">0 active · 0 idle</span>
                     </div>
-                    <button id="btn-revoke-all-oauth" type="button" class="btn btn-danger btn-xs">Revoke All</button>
+                    <div class="oauth-kpi-cell">
+                      <span class="oauth-kpi-label">Trust Policy</span>
+                      <strong id="oauth-kpi-trust" class="oauth-kpi-value">0 Trusted · 0 Once</strong>
+                      <span class="oauth-kpi-sub">Interactive consent enabled</span>
+                    </div>
+                    <div class="oauth-kpi-cell">
+                      <span class="oauth-kpi-label">Active Tokens</span>
+                      <strong id="oauth-kpi-tokens" class="oauth-kpi-value">0 Access · 0 Refresh</strong>
+                      <span class="oauth-kpi-sub">OAuth 2.1 PKCE S256</span>
+                    </div>
                   </div>
-                  <div class="traffic-table-wrap">
-                    <table class="traffic-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">Client</th>
-                          <th scope="col">Trust</th>
-                          <th scope="col">Active Tokens</th>
-                          <th scope="col">Redirect URI</th>
-                          <th scope="col">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody id="oauth-clients-body">
-                        <tr>
-                          <td colspan="5" class="traffic-empty">No OAuth clients registered yet.</td>
-                        </tr>
-                      </tbody>
-                    </table>
+
+                  <div class="subpanel-section oauth-card">
+                    <div class="section-hdr-row">
+                      <div>
+                        <h2 class="card-heading">Authorized OAuth Clients</h2>
+                        <p class="card-desc">Every new OAuth connection requires in-app approval before receiving MCP access.</p>
+                      </div>
+                      <button id="btn-revoke-all-oauth" type="button" class="btn btn-danger btn-xs">Revoke All</button>
+                    </div>
+
+                    <div class="oauth-toolbar">
+                      <div class="oauth-search-wrap">
+                        <svg class="oauth-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                          <circle cx="11" cy="11" r="7.5"></circle>
+                          <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+                        </svg>
+                        <input
+                          id="oauth-search"
+                          type="search"
+                          class="oauth-search-input"
+                          placeholder="Filter client, ID, or redirect URI..."
+                          aria-label="Filter OAuth clients"
+                        />
+                      </div>
+
+                      <div class="oauth-seg-group" role="group" aria-label="Filter OAuth clients by session state">
+                        <button type="button" class="oauth-seg-btn is-active" data-oauth-filter="all" aria-pressed="true">
+                          All <span id="oauth-count-all" class="oauth-seg-count">0</span>
+                        </button>
+                        <button type="button" class="oauth-seg-btn" data-oauth-filter="active" aria-pressed="false">
+                          Active <span id="oauth-count-active" class="oauth-seg-count">0</span>
+                        </button>
+                        <button type="button" class="oauth-seg-btn" data-oauth-filter="idle" aria-pressed="false">
+                          Idle <span id="oauth-count-idle" class="oauth-seg-count">0</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="oauth-table-wrap">
+                      <table class="oauth-table" aria-label="Authorized OAuth clients">
+                        <colgroup>
+                          <col style="width: 24%" />
+                          <col style="width: 13%" />
+                          <col style="width: 19%" />
+                          <col style="width: 31%" />
+                          <col style="width: 13%" />
+                        </colgroup>
+                        <thead>
+                          <tr>
+                            <th scope="col">Client</th>
+                            <th scope="col">Trust</th>
+                            <th scope="col">Active Tokens</th>
+                            <th scope="col">Redirect URI</th>
+                            <th scope="col" class="oauth-col-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody id="oauth-clients-body">
+                          <tr>
+                            <td colspan="5" class="traffic-empty">No OAuth clients registered yet.</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               </section>

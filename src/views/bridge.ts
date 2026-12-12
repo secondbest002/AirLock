@@ -350,17 +350,62 @@ function buildTrafficRow(item: HttpTrafficEntry): HTMLTableRowElement {
   return tr;
 }
 
-function renderOAuthClients(
-  clients: OAuthClientSummary[],
-  onSnapshot: (snap: DashboardSnapshot) => void
-): void {
+let cachedOAuthClients: OAuthClientSummary[] = [];
+let oauthSearchQuery = "";
+let oauthFilterMode: "all" | "active" | "idle" = "all";
+let lastOAuthOnSnapshot: ((snap: DashboardSnapshot) => void) | null = null;
+
+function shortClientId(id: string): string {
+  if (id.length <= 16) return id;
+  return `${id.slice(0, 8)}…${id.slice(-4)}`;
+}
+
+function formatRedirectUri(uris: string[]): { display: string; full: string } {
+  if (!uris || uris.length === 0) return { display: "—", full: "" };
+  const full = uris.join(", ");
+  const first = uris[0].replace(/^https?:\/\//i, "");
+  const suffix = uris.length > 1 ? ` (+${uris.length - 1})` : "";
+  return { display: `${first}${suffix}`, full };
+}
+
+function isOAuthClientActive(client: OAuthClientSummary): boolean {
+  return client.active_access_tokens > 0 || client.active_refresh_tokens > 0;
+}
+
+function renderOAuthClientsView(): void {
   const tbody = $("oauth-clients-body");
   tbody.innerHTML = "";
+
+  const clients = cachedOAuthClients;
+  const onSnapshot = lastOAuthOnSnapshot;
 
   const revokeAllBtn = $("btn-revoke-all-oauth") as HTMLButtonElement;
   revokeAllBtn.disabled = clients.length === 0;
   const oauthCountEl = document.getElementById("bridge-oauth-count");
   if (oauthCountEl) oauthCountEl.textContent = String(clients.length);
+
+  const activeCount = clients.filter(isOAuthClientActive).length;
+  const idleCount = clients.length - activeCount;
+  const trustedCount = clients.filter((c) => c.trusted).length;
+  const onceCount = clients.length - trustedCount;
+  const totalAccess = clients.reduce((sum, c) => sum + (c.active_access_tokens || 0), 0);
+  const totalRefresh = clients.reduce((sum, c) => sum + (c.active_refresh_tokens || 0), 0);
+
+  const kpiTotal = document.getElementById("oauth-kpi-total");
+  const kpiTotalSub = document.getElementById("oauth-kpi-total-sub");
+  const kpiTrust = document.getElementById("oauth-kpi-trust");
+  const kpiTokens = document.getElementById("oauth-kpi-tokens");
+  if (kpiTotal) kpiTotal.textContent = String(clients.length);
+  if (kpiTotalSub) kpiTotalSub.textContent = `${activeCount} active · ${idleCount} idle`;
+  if (kpiTrust) kpiTrust.textContent = `${trustedCount} Trusted · ${onceCount} Once`;
+  if (kpiTokens) kpiTokens.textContent = `${totalAccess} Access · ${totalRefresh} Refresh`;
+
+  const countAll = document.getElementById("oauth-count-all");
+  const countActive = document.getElementById("oauth-count-active");
+  const countIdle = document.getElementById("oauth-count-idle");
+  if (countAll) countAll.textContent = String(clients.length);
+  if (countActive) countActive.textContent = String(activeCount);
+  if (countIdle) countIdle.textContent = String(idleCount);
 
   if (clients.length === 0) {
     const tr = document.createElement("tr");
@@ -373,45 +418,111 @@ function renderOAuthClients(
     return;
   }
 
-  for (const client of clients) {
+  const q = oauthSearchQuery.trim().toLowerCase();
+  const filtered = clients.filter((client) => {
+    const active = isOAuthClientActive(client);
+    if (oauthFilterMode === "active" && !active) return false;
+    if (oauthFilterMode === "idle" && active) return false;
+    if (!q) return true;
+    const hay = [
+      client.client_name ?? "",
+      client.client_id,
+      client.trusted ? "trusted" : "once",
+      ...(client.redirect_uris ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (filtered.length === 0) {
     const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.className = "traffic-empty";
+    td.textContent = "No OAuth clients match the current filter.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  for (const client of filtered) {
+    const tr = document.createElement("tr");
+    const active = isOAuthClientActive(client);
 
     const tdClient = document.createElement("td");
-    const titleSpan = document.createElement("span");
-    titleSpan.textContent = client.client_name ? client.client_name : client.client_id;
-    tdClient.appendChild(titleSpan);
-    if (client.client_name) {
-      const idSub = document.createElement("span");
-      idSub.className = "client-sub";
-      idSub.textContent = client.client_id;
-      tdClient.appendChild(idSub);
-    }
+    const clientWrap = document.createElement("div");
+    clientWrap.className = "oauth-client-cell";
+
+    const displayName = client.client_name ? client.client_name : client.client_id;
+    const avatar = document.createElement("span");
+    avatar.className = "oauth-client-avatar";
+    avatar.textContent = displayName.trim().slice(0, 1).toUpperCase() || "O";
+
+    const meta = document.createElement("div");
+    meta.className = "oauth-client-meta";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "oauth-client-name";
+    nameEl.textContent = displayName;
+    nameEl.title = displayName;
+
+    const idRow = document.createElement("span");
+    idRow.className = "oauth-client-id-row";
+
+    const idText = document.createElement("code");
+    idText.className = "oauth-client-id";
+    idText.textContent = shortClientId(client.client_id);
+    idText.title = client.client_id;
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "oauth-copy-id-btn";
+    copyBtn.title = `Copy Client ID (${client.client_id})`;
+    copyBtn.setAttribute("aria-label", `Copy client ID ${client.client_id}`);
+    copyBtn.textContent = "Copy";
+    copyBtn.addEventListener("click", () => {
+      void copyToClipboard(client.client_id, "OAuth Client ID");
+    });
+
+    idRow.append(idText, copyBtn);
+    meta.append(nameEl, idRow);
+    clientWrap.append(avatar, meta);
+    tdClient.appendChild(clientWrap);
 
     const tdTrust = document.createElement("td");
-    const badge = document.createElement("span");
-    badge.className = `status-dot ${client.trusted ? "status-online" : "status-warn"}`;
-    badge.textContent = client.trusted ? "TRUSTED" : "ONCE";
-    tdTrust.appendChild(badge);
+    const pill = document.createElement("span");
+    pill.className = `oauth-trust-pill ${client.trusted ? "is-trusted" : "is-once"}`;
+    pill.textContent = client.trusted ? "TRUSTED" : "ONCE";
+    tdTrust.appendChild(pill);
 
     const tdTokens = document.createElement("td");
-    tdTokens.textContent = `${client.active_access_tokens} access · ${client.active_refresh_tokens} refresh`;
+    const tokenSpan = document.createElement("span");
+    tokenSpan.className = `oauth-tokens-text ${active ? "is-active" : "is-idle"}`;
+    tokenSpan.textContent = `${client.active_access_tokens} access · ${client.active_refresh_tokens} refresh`;
+    tdTokens.appendChild(tokenSpan);
 
     const tdRedirect = document.createElement("td");
-    tdRedirect.textContent =
-      client.redirect_uris.length > 0 ? client.redirect_uris.join(", ") : "—";
+    const uriInfo = formatRedirectUri(client.redirect_uris);
+    const uriEl = document.createElement("span");
+    uriEl.className = "oauth-uri-cell";
+    uriEl.textContent = uriInfo.display;
+    if (uriInfo.full) uriEl.title = uriInfo.full;
+    tdRedirect.appendChild(uriEl);
 
     const tdAction = document.createElement("td");
+    tdAction.className = "oauth-col-right";
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
-    revokeBtn.className = "btn btn-danger btn-xs";
+    revokeBtn.className = "btn btn-secondary btn-xs oauth-revoke-btn";
     revokeBtn.textContent = "Revoke";
     revokeBtn.addEventListener("click", async () => {
       try {
         const snap = await invoke<DashboardSnapshot>("revoke_oauth_client", {
           clientId: client.client_id,
         });
-        onSnapshot(snap);
-        setToast(`Client OAuth ${client.client_id} dicabut.`);
+        if (onSnapshot) onSnapshot(snap);
+        setToast(`Client OAuth ${shortClientId(client.client_id)} dicabut.`);
       } catch (err) {
         setToast(`Failed to revoke client: ${String(err)}`);
       }
@@ -421,6 +532,15 @@ function renderOAuthClients(
     tr.append(tdClient, tdTrust, tdTokens, tdRedirect, tdAction);
     tbody.appendChild(tr);
   }
+}
+
+function renderOAuthClients(
+  clients: OAuthClientSummary[],
+  onSnapshot: (snap: DashboardSnapshot) => void
+): void {
+  cachedOAuthClients = clients;
+  lastOAuthOnSnapshot = onSnapshot;
+  renderOAuthClientsView();
 }
 
 export function renderHttpTraffic(traffic: HttpTrafficEntry[]): void {
@@ -1149,6 +1269,27 @@ export function initBridgeView(
     } catch (err) {
       setToast(`Failed to revoke all OAuth clients: ${String(err)}`);
     }
+  });
+
+  const oauthSearchInput = document.getElementById("oauth-search") as HTMLInputElement | null;
+  if (oauthSearchInput) {
+    oauthSearchInput.addEventListener("input", () => {
+      oauthSearchQuery = oauthSearchInput.value || "";
+      renderOAuthClientsView();
+    });
+  }
+
+  document.querySelectorAll<HTMLButtonElement>("[data-oauth-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = (btn.dataset.oauthFilter as "all" | "active" | "idle") || "all";
+      oauthFilterMode = mode;
+      document.querySelectorAll<HTMLButtonElement>("[data-oauth-filter]").forEach((el) => {
+        const isActive = el.dataset.oauthFilter === mode;
+        el.classList.toggle("is-active", isActive);
+        el.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+      renderOAuthClientsView();
+    });
   });
 
   $("btn-copy-mcp-url").addEventListener("click", async () => {

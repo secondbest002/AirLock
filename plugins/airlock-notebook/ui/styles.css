@@ -238,10 +238,10 @@ body {
   font-size: 11.5px;
 }
 
-/* Unified Single-Row Nav + Workspace Selector */
+/* Unified Single-Row Nav + Segmented Workspace Folder Cluster */
 .nb-nav-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: nowrap;
@@ -252,8 +252,18 @@ body {
 .nb-ws-inline {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   flex-shrink: 0;
+  padding-bottom: 6px;
+}
+
+.nb-ws-cluster {
+  display: inline-flex;
+  align-items: stretch;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
 }
 
 .nb-ws-select-wrap {
@@ -270,8 +280,53 @@ body {
 }
 
 .nb-ws-select-wrap .nb-select {
-  min-width: 148px;
-  padding-left: 28px;
+  height: 100%;
+  min-width: 144px;
+  padding: 0 26px 0 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+.nb-ws-select-wrap .nb-select:focus {
+  outline: none;
+  background: var(--bg-elevated);
+}
+
+.nb-ws-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 9px;
+  border: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nb-ws-action-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.nb-ws-remove-btn {
+  width: 28px;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.nb-ws-remove-btn:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 /* Status Line */
