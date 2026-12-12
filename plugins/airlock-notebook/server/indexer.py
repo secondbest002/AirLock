@@ -10,9 +10,10 @@ import re
 import sqlite3
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import docx
 import fitz  # PyMuPDF
@@ -21,7 +22,24 @@ from db import connect_db, get_db_path, normalize_section_heading
 from workspace_resolver import resolve_jailed_path
 
 SUPPORTED_EXTS = frozenset({".pdf", ".docx", ".md", ".txt", ".csv"})
-SKIP_DIRS = frozenset({".airlock", ".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"})
+SKIP_DIRS = frozenset(
+    {
+        ".airlock",
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".idea",
+        ".vscode",
+    }
+)
+_GITMODULES_PATH_RE = re.compile(r"^\s*path\s*=\s*(.+?)\s*$", re.MULTILINE)
 LOW_TEXT_CHAR_THRESHOLD = 80
 CHUNK_MAX_CHARS = 1200
 CHUNK_OVERLAP_CHARS = 150
@@ -63,41 +81,176 @@ def _streaming_sha256(path: Path, chunk_size: int = 65536) -> str:
     return h.hexdigest()
 
 
+_WORKTREE_DOT_DIRS = frozenset({".worktrees", ".git-worktrees", ".wt"})
+
+
 def _should_skip_entry(name: str, is_dir: bool) -> bool:
     if is_dir:
+        if name in _WORKTREE_DOT_DIRS:
+            return False
         return name in SKIP_DIRS or name.startswith(".")
     if name.startswith("~$"):
         return True
     return False
 
 
+def _discover_git_child_trees(dir_path: Path, workspace_root: Path) -> list[Path]:
+    """Discover jailed git worktrees and submodule directories rooted inside `workspace_root`."""
+    root = workspace_root.resolve()
+    discovered: list[Path] = []
+    git_dirs: list[Path] = []
+
+    dot_git = dir_path / ".git"
+    # If dir_path is the workspace root and resides inside a parent git repo, also inspect
+    # the nearest ancestor .git so linked worktrees placed inside workspace_root are discovered.
+    candidate_dot_gits: list[tuple[Path, Path]] = [(dir_path, dot_git)]
+    if dir_path == root and not dot_git.exists():
+        for anc in dir_path.parents:
+            anc_git = anc / ".git"
+            if anc_git.exists():
+                candidate_dot_gits.append((anc, anc_git))
+                break
+
+    try:
+        for base_dir, cand_git in candidate_dot_gits:
+            if cand_git.is_dir():
+                resolved_main = cand_git.resolve()
+                if resolved_main not in git_dirs:
+                    git_dirs.append(resolved_main)
+            elif cand_git.is_file():
+                raw_txt = cand_git.read_text(encoding="utf-8", errors="replace")
+                for line in raw_txt.splitlines():
+                    if line.lower().startswith("gitdir:"):
+                        raw_gd = line.split(":", 1)[1].strip()
+                        if raw_gd:
+                            gd_path = Path(raw_gd).expanduser()
+                            if not gd_path.is_absolute():
+                                gd_path = base_dir / gd_path
+                            resolved_gd = gd_path.resolve()
+                            if resolved_gd.is_dir():
+                                if resolved_gd not in git_dirs:
+                                    git_dirs.append(resolved_gd)
+                                commondir_file = resolved_gd / "commondir"
+                                if commondir_file.is_file():
+                                    raw_cd = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                                    if raw_cd:
+                                        cd_path = Path(raw_cd).expanduser()
+                                        if not cd_path.is_absolute():
+                                            cd_path = resolved_gd / cd_path
+                                        resolved_cd = cd_path.resolve()
+                                        if resolved_cd.is_dir() and resolved_cd not in git_dirs:
+                                            git_dirs.append(resolved_cd)
+                        break
+    except OSError:
+        pass
+
+    for gd in git_dirs:
+        worktrees_dir = gd / "worktrees"
+        try:
+            if not worktrees_dir.is_dir():
+                continue
+            with os.scandir(worktrees_dir) as wt_entries:
+                for wt_entry in sorted(wt_entries, key=lambda e: e.name.lower()):
+                    if not wt_entry.is_dir(follow_symlinks=True):
+                        continue
+                    gitdir_file = Path(wt_entry.path) / "gitdir"
+                    if not gitdir_file.is_file():
+                        continue
+                    raw_target = gitdir_file.read_text(encoding="utf-8", errors="replace").strip()
+                    if not raw_target:
+                        continue
+                    target_p = Path(raw_target).expanduser()
+                    if not target_p.is_absolute():
+                        target_p = gitdir_file.parent / target_p
+                    wt_git = target_p.resolve()
+                    wt_root = wt_git.parent if wt_git.name == ".git" else wt_git
+                    if wt_root.is_dir() and wt_root.is_relative_to(root):
+                        discovered.append(wt_root)
+        except OSError:
+            continue
+
+    gitmodules_file = dir_path / ".gitmodules"
+    try:
+        if gitmodules_file.is_file():
+            gm_text = gitmodules_file.read_text(encoding="utf-8", errors="replace")
+            for match in _GITMODULES_PATH_RE.finditer(gm_text):
+                raw_sub = match.group(1).strip().strip('"').strip("'")
+                if not raw_sub:
+                    continue
+                sub_root = (dir_path / raw_sub).resolve()
+                if sub_root.is_dir() and sub_root.is_relative_to(root):
+                    discovered.append(sub_root)
+    except OSError:
+        pass
+
+    return discovered
+
+
 def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
-    """Walk workspace_root, skipping excluded dirs, ~$* lock files, and 0-byte files."""
+    """Walk workspace_root recursively, including jailed child trees, git worktrees, and submodules."""
     root = Path(workspace_root).resolve()
     found: list[tuple[Path, os.stat_result]] = []
+    queue: deque[Path] = deque([root])
+    visited_dirs: set[Path] = set()
+    seen_files: set[Path] = set()
 
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if not _should_skip_entry(d, is_dir=True)]
-        for fname in filenames:
-            if _should_skip_entry(fname, is_dir=False):
+    while queue:
+        current = queue.popleft()
+        try:
+            resolved_dir = current.resolve()
+        except OSError:
+            continue
+        if not resolved_dir.is_dir() or not resolved_dir.is_relative_to(root):
+            continue
+        if resolved_dir != root and resolved_dir.name in SKIP_DIRS:
+            continue
+        if resolved_dir in visited_dirs:
+            continue
+        visited_dirs.add(resolved_dir)
+
+        for git_child in _discover_git_child_trees(resolved_dir, root):
+            if git_child not in visited_dirs:
+                queue.append(git_child)
+
+        try:
+            with os.scandir(resolved_dir) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
+        except OSError:
+            continue
+
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
                 continue
-            fpath = Path(dirpath) / fname
-            if fpath.suffix.lower() not in SUPPORTED_EXTS:
-                continue
-            if fpath.is_symlink():
+            if is_dir:
+                if _should_skip_entry(entry.name, is_dir=True):
+                    continue
                 try:
-                    resolved = fpath.resolve()
-                    if not resolved.is_relative_to(root):
-                        continue
+                    child_real = Path(entry.path).resolve()
                 except OSError:
                     continue
+                if not child_real.is_relative_to(root) or child_real in visited_dirs:
+                    continue
+                queue.append(child_real)
+                continue
+
+            if _should_skip_entry(entry.name, is_dir=False):
+                continue
+            fpath = Path(entry.path)
+            if fpath.suffix.lower() not in SUPPORTED_EXTS:
+                continue
             try:
-                st = fpath.stat()
+                real_file = fpath.resolve()
+                if not real_file.is_relative_to(root) or real_file in seen_files:
+                    continue
+                st = real_file.stat()
             except OSError:
                 continue
             if st.st_size <= 0:
                 continue
-            found.append((fpath, st))
+            seen_files.add(real_file)
+            found.append((real_file, st))
 
     found.sort(key=lambda item: (item[1].st_size, str(item[0])))
     return found
@@ -982,6 +1135,7 @@ def sync_workspace(
     ocr_fallback: bool = False,
     parser_tier: str = "lite",
     cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
     """Run workspace indexing in incremental, local_pdf, background, status, list_docs, or reindex_file mode."""
     root = Path(workspace_root).resolve()
@@ -1074,6 +1228,16 @@ def sync_workspace(
     files = discover_files(root)
     live_paths = {str(p.resolve()) for p, _ in files}
 
+    rel_parents: set[str] = set()
+    max_depth = 0
+    for p, _ in files:
+        rel = p.resolve().relative_to(root)
+        depth = max(0, len(rel.parts) - 1)
+        if depth > max_depth:
+            max_depth = depth
+        if depth > 0:
+            rel_parents.add(rel.parent.as_posix())
+
     conn = connect_db(get_db_path(root))
     indexed = 0
     skipped = 0
@@ -1084,13 +1248,16 @@ def sync_workspace(
     try:
         deleted = _prune_deleted(conn, live_paths)
         deferred_zotero: list[dict[str, Any]] = []
+        total_files = len(files)
+        last_prog_ts = t0
         for idx, (fpath, st) in enumerate(files):
             if cancel_event is not None and cancel_event.is_set():
-                remaining = len(files) - idx
+                remaining = total_files - idx
                 break
             if idx > 0 and max_seconds > 0 and (time.monotonic() - t0) >= max_seconds:
-                remaining = len(files) - idx
+                remaining = total_files - idx
                 break
+            rel_lbl = fpath.resolve().relative_to(root).as_posix()
             try:
                 action, z_cnt = _index_single_file(
                     conn,
@@ -1108,7 +1275,18 @@ def sync_workspace(
                     skipped += 1
                 zotero_enriched_total += z_cnt
             except Exception as exc:
-                errors.append({"file": fpath.name, "error": str(exc)})
+                errors.append({"file": rel_lbl, "error": str(exc)})
+
+            if progress_cb is not None and total_files > 0:
+                now_ts = time.monotonic()
+                is_final = (idx + 1) == total_files
+                step = 1 if total_files <= 25 else 5
+                if is_final or (idx + 1) % step == 0 or (now_ts - last_prog_ts) >= 0.25:
+                    last_prog_ts = now_ts
+                    progress_cb(
+                        (idx + 1) / total_files,
+                        f"Syncing {idx + 1}/{total_files}: {rel_lbl}",
+                    )
 
         if deferred_zotero:
             with conn:
@@ -1126,6 +1304,9 @@ def sync_workspace(
     return {
         "mode": mode,
         "status": "partial" if remaining > 0 else "completed",
+        "discovered": len(files),
+        "subdirectories": len(rel_parents),
+        "max_depth": max_depth,
         "indexed": indexed,
         "skipped": skipped,
         "deleted": deleted,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -278,9 +279,18 @@ def build_research_state(workspace_root: Path) -> dict[str, Any]:
     drafts_dir = root / "drafts"
     draft_files = 0
     if drafts_dir.is_dir():
-        draft_files = sum(
-            1 for p in drafts_dir.iterdir() if p.is_file() and p.suffix.lower() in (".md", ".txt", ".docx")
-        )
+        drafts_base = drafts_dir.resolve()
+        for dirpath, dirnames, filenames in os.walk(drafts_base, followlinks=False):
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv")
+            ]
+            for fname in filenames:
+                if fname.startswith(".") or fname.startswith("~$"):
+                    continue
+                if Path(fname).suffix.lower() in (".md", ".txt", ".docx"):
+                    draft_files += 1
 
     state = {
         "v": "0.2.0",

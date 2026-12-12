@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -61,12 +62,28 @@ def _resolve_manuscript_dir(workspace_root: Path, manuscript_dir: str = "drafts"
 def _list_draft_files(mdir: Path) -> list[Path]:
     if not mdir.is_dir():
         return []
-    files = [
-        p
-        for p in mdir.iterdir()
-        if p.is_file() and p.suffix.lower() in (".md", ".txt") and not p.name.startswith(".")
-    ]
-    files.sort(key=lambda p: p.name.lower())
+    base = mdir.resolve()
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv")
+        )
+        for fname in sorted(filenames):
+            if fname.startswith(".") or fname.startswith("~$"):
+                continue
+            p = Path(dirpath) / fname
+            if p.suffix.lower() not in (".md", ".txt"):
+                continue
+            try:
+                resolved = p.resolve()
+                if not resolved.is_relative_to(base):
+                    continue
+            except OSError:
+                continue
+            files.append(resolved)
+    files.sort(key=lambda p: p.relative_to(base).as_posix().lower())
     return files
 
 

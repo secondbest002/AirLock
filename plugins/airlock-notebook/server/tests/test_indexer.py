@@ -209,3 +209,54 @@ def test_resolve_workspace_root_falls_back_to_default_airlock_workspace(
 
     monkeypatch.delenv("AIRLOCK_NOTEBOOK_DEFAULT_ROOT", raising=False)
     assert resolve_workspace_root(None, config_paths=[cfg_file]) == ws_default.resolve()
+
+
+def test_discover_and_sync_tracks_nested_subfolders_git_worktrees_and_submodules(tmp_path: Path) -> None:
+    ws = tmp_path / "research_repo"
+    ws.mkdir()
+
+    # Main repo .git with a linked worktree inside a custom hidden folder
+    git_dir = ws / ".git"
+    wt_meta = git_dir / "worktrees" / "draft-v2"
+    wt_meta.mkdir(parents=True)
+
+    hidden_wt = ws / ".custom-hidden-wt" / "draft-v2"
+    hidden_wt.mkdir(parents=True)
+    (hidden_wt / ".git").write_text(f"gitdir: {wt_meta.resolve()}\n", encoding="utf-8")
+    (wt_meta / "gitdir").write_text(str((hidden_wt / ".git").resolve()) + "\n", encoding="utf-8")
+    (hidden_wt / "worktree_note.md").write_text("# Worktree Draft\nEvidence from linked worktree.", encoding="utf-8")
+
+    # Standard .worktrees child tree
+    dot_wt = ws / ".worktrees" / "exp1"
+    dot_wt.mkdir(parents=True)
+    (dot_wt / "exp1_notes.md").write_text("# Experiment 1\nResults in .worktrees.", encoding="utf-8")
+
+    # Nested child git repository & deep subfolder
+    nested_repo = ws / "chapters" / "bab2" / "child-repo"
+    (nested_repo / ".git").mkdir(parents=True)
+    (nested_repo / "deep_paper.md").write_text("# Deep Paper\nNested inside child git repo.", encoding="utf-8")
+
+    # Git submodule declared in .gitmodules
+    sub_dir = ws / "refs" / "lit-submodule"
+    sub_dir.mkdir(parents=True)
+    (ws / ".gitmodules").write_text(
+        '[submodule "lit"]\n\tpath = refs/lit-submodule\n\turl = https://example.com/lit.git\n',
+        encoding="utf-8",
+    )
+    (sub_dir / "submodule_doc.txt").write_text("Submodule reference corpus entry.", encoding="utf-8")
+
+    found = discover_files(ws)
+    rel_paths = sorted(p.resolve().relative_to(ws.resolve()).as_posix() for p, _ in found)
+    assert rel_paths == [
+        ".custom-hidden-wt/draft-v2/worktree_note.md",
+        ".worktrees/exp1/exp1_notes.md",
+        "chapters/bab2/child-repo/deep_paper.md",
+        "refs/lit-submodule/submodule_doc.txt",
+    ]
+
+    res = sync_workspace(ws, mode="local_pdf")
+    assert res["status"] == "completed"
+    assert res["discovered"] == 4
+    assert res["indexed"] == 4
+    assert res["subdirectories"] == 4
+    assert res["max_depth"] == 3

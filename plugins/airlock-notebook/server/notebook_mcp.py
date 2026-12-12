@@ -59,7 +59,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "notebook_sync",
         "description": (
-            "Ingest or inspect research corpus (`local_pdf`, `zotero`, `doi`, `status`, `list_docs`, `reindex_file`). "
+            "Ingest or inspect research corpus (`local_pdf`, `zotero`, `doi`, `status`, `list_docs`, `reindex_file`) "
+            "recursively across child directories, git worktrees, and submodules. "
             "Supports `ocr_fallback`, `parser_tier` ('lite'|'docling'), and auto-promotes >12s work into async jobs."
         ),
         "inputSchema": {
@@ -351,8 +352,14 @@ def _handle_notebook_sync(args: dict[str, Any]) -> dict[str, Any]:
     mode = str(args.get("mode") or "local_pdf").strip().lower()
     ocr_fallback = bool(args.get("ocr_fallback", False))
     parser_tier = str(args.get("parser_tier") or "lite").strip().lower()
-    max_seconds = float(args.get("max_seconds") if args.get("max_seconds") is not None else SOFT_CEILING_SECS)
-    ceiling = min(SOFT_CEILING_SECS, max_seconds) if max_seconds > 0 else SOFT_CEILING_SECS
+    raw_max_seconds = args.get("max_seconds")
+    if raw_max_seconds is None:
+        ceiling = SOFT_CEILING_SECS
+        worker_max_seconds = 0.0
+    else:
+        explicit_max = float(raw_max_seconds)
+        ceiling = min(SOFT_CEILING_SECS, explicit_max) if explicit_max > 0 else SOFT_CEILING_SECS
+        worker_max_seconds = explicit_max
     force_async = bool(args.get("force_async", False))
     file_path = args.get("file_path")
 
@@ -360,7 +367,7 @@ def _handle_notebook_sync(args: dict[str, Any]) -> dict[str, Any]:
         res = sync_workspace(
             root,
             mode=mode,
-            max_seconds=max_seconds,
+            max_seconds=worker_max_seconds,
             file_path=file_path,
             ocr_fallback=ocr_fallback,
             parser_tier=parser_tier,
@@ -401,14 +408,15 @@ def _handle_notebook_sync(args: dict[str, Any]) -> dict[str, Any]:
             "linked_documents": len(links),
         }
 
-    def _worker(cancel_ev: Any, _progress: Any) -> dict[str, Any]:
+    def _worker(cancel_ev: Any, progress_cb: Any) -> dict[str, Any]:
         return sync_workspace(
             root,
             mode=mode,
-            max_seconds=max_seconds,
+            max_seconds=worker_max_seconds,
             ocr_fallback=ocr_fallback,
             parser_tier=parser_tier,
             cancel_event=cancel_ev,
+            progress_cb=progress_cb,
         )
 
     res = run_with_ceiling(root, f"sync_{mode}", _worker, ceiling_secs=ceiling, force_async=force_async)

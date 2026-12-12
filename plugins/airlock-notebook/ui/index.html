@@ -126,38 +126,82 @@
               <article class="nb-kpi-card">
                 <span class="nb-kpi-label">Indexed Docs</span>
                 <strong id="kpi-docs" class="nb-kpi-value nb-num">0</strong>
+                <span id="kpi-docs-sub" class="nb-kpi-sub">Workspace root &amp; child trees</span>
               </article>
               <article class="nb-kpi-card">
                 <span class="nb-kpi-label">Verified Claims</span>
                 <strong id="kpi-verified" class="nb-kpi-value nb-num">0</strong>
+                <span id="kpi-verified-sub" class="nb-kpi-sub">0% grounded</span>
               </article>
               <article class="nb-kpi-card">
                 <span class="nb-kpi-label">Unverified / Flagged</span>
                 <strong id="kpi-unverified" class="nb-kpi-value nb-num">0</strong>
+                <span id="kpi-unverified-pill" class="nb-mono-pill">0 need review</span>
               </article>
               <article class="nb-kpi-card">
                 <span class="nb-kpi-label">Matrix Fill</span>
                 <strong id="kpi-matrix" class="nb-kpi-value nb-num">0%</strong>
+                <div class="nb-progress-track" aria-hidden="true">
+                  <div id="kpi-matrix-bar" class="nb-progress-fill" style="width: 0%"></div>
+                </div>
+                <span id="kpi-matrix-sub" class="nb-kpi-sub">No matrix built yet</span>
               </article>
             </div>
 
             <div class="nb-split-grid">
               <section class="nb-card" aria-labelledby="ledger-heading">
                 <div class="nb-card-header">
-                  <h2 id="ledger-heading" class="nb-card-title">Claim Evidence Ledger</h2>
+                  <div class="nb-card-title-group">
+                    <h2 id="ledger-heading" class="nb-card-title">Claim Evidence Ledger</h2>
+                    <span id="ledger-total-pill" class="nb-mono-pill">0 total</span>
+                  </div>
+                  <span id="ledger-showing" class="nb-muted-text nb-num"></span>
                 </div>
+
+                <div class="nb-ledger-toolbar">
+                  <span class="nb-search-wrap nb-ledger-search-wrap">
+                    <svg class="nb-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                      <circle cx="11" cy="11" r="7.5"></circle>
+                      <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+                    </svg>
+                    <input
+                      id="ledger-search"
+                      type="search"
+                      class="nb-search-input"
+                      placeholder="Filter claims or citekey..."
+                      aria-label="Filter claims or citekey"
+                    />
+                  </span>
+
+                  <div class="nb-seg-group" role="group" aria-label="Filter claims by verification status">
+                    <button type="button" class="nb-seg-btn is-active" data-ledger-filter="all" aria-pressed="true">
+                      All <span id="ledger-count-all" class="nb-seg-count nb-num">0</span>
+                    </button>
+                    <button type="button" class="nb-seg-btn" data-ledger-filter="verified" aria-pressed="false">
+                      Verified <span id="ledger-count-verified" class="nb-seg-count nb-num">0</span>
+                    </button>
+                    <button type="button" class="nb-seg-btn" data-ledger-filter="flagged" aria-pressed="false">
+                      Flagged <span id="ledger-count-flagged" class="nb-seg-count nb-num">0</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div class="nb-table-wrap">
-                  <table class="nb-table" aria-label="Claim evidence ledger entries">
+                  <table class="nb-table nb-ledger-table" aria-label="Claim evidence ledger entries">
                     <thead>
                       <tr>
                         <th scope="col">ID</th>
                         <th scope="col">Claim</th>
                         <th scope="col">Citekey</th>
                         <th scope="col">Status</th>
-                        <th scope="col">Preview</th>
+                        <th scope="col">Actions</th>
                       </tr>
                     </thead>
-                    <tbody id="ledger-body"></tbody>
+                    <tbody id="ledger-body">
+                      <tr>
+                        <td colspan="5" class="nb-empty-cell">No claims recorded in the Evidence Ledger yet.</td>
+                      </tr>
+                    </tbody>
                   </table>
                 </div>
               </section>
@@ -165,7 +209,8 @@
               <aside class="nb-side-stack">
                 <section class="nb-card" aria-labelledby="matrix-heading">
                   <div class="nb-card-header">
-                    <h2 id="matrix-heading" class="nb-card-title">Literature Matrix Gaps</h2>
+                    <h2 id="matrix-heading" class="nb-card-title">Literature Matrix Coverage</h2>
+                    <span id="matrix-gap-pill" class="nb-mono-pill">0 gaps</span>
                   </div>
                   <div id="matrix-gap-summary" class="nb-gap-box">
                     <p class="nb-muted-text">No literature matrix built yet.</p>
@@ -180,10 +225,24 @@
                   <div class="nb-card-header">
                     <h2 id="preview-heading" class="nb-card-title">Page Evidence Preview</h2>
                   </div>
-                  <p id="crop-preview-meta" class="nb-muted-text">
-                    Select "Preview Page" or "Preview Crop" to inspect exact source page imagery.
-                  </p>
+                  <div class="nb-preview-toolbar">
+                    <span id="crop-preview-meta" class="nb-preview-meta nb-mono">No page selected</span>
+                    <div class="nb-zoom-group" role="group" aria-label="Preview zoom controls">
+                      <button type="button" id="btn-preview-zoom-out" class="nb-zoom-btn" title="Zoom out" aria-label="Zoom out">−</button>
+                      <button type="button" id="btn-preview-zoom-reset" class="nb-zoom-val nb-num" title="Reset zoom">100%</button>
+                      <button type="button" id="btn-preview-zoom-in" class="nb-zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
+                    </div>
+                  </div>
                   <div class="nb-preview-frame">
+                    <div id="crop-preview-empty" class="nb-preview-empty">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                        <line x1="16" y1="13" x2="8" y2="13"></line>
+                        <line x1="16" y1="17" x2="8" y2="17"></line>
+                      </svg>
+                      <p class="nb-muted-text">Select "Inspect" on a claim or "View" on a document to inspect exact source page imagery.</p>
+                    </div>
                     <img
                       id="crop-preview-img"
                       class="nb-preview-img"

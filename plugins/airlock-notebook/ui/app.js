@@ -23,6 +23,11 @@
     filterStatus: "all",
     currentPage: 1,
     lastSyncedLabel: "",
+    claims: [],
+    ledgerQuery: "",
+    ledgerFilter: "all",
+    selectedClaimId: null,
+    previewZoom: 100,
   };
 
   function byId(id) {
@@ -573,43 +578,112 @@
 
   function renderStateSummary(stateData) {
     const docsEl = byId("kpi-docs");
+    const docsSubEl = byId("kpi-docs-sub");
     const verEl = byId("kpi-verified");
+    const verSubEl = byId("kpi-verified-sub");
     const unvEl = byId("kpi-unverified");
+    const unvPillEl = byId("kpi-unverified-pill");
     const matEl = byId("kpi-matrix");
+    const matBarEl = byId("kpi-matrix-bar");
+    const matSubEl = byId("kpi-matrix-sub");
 
-    if (docsEl) docsEl.textContent = String(stateData.docs ?? 0);
-    if (verEl) verEl.textContent = String(stateData.verified ?? 0);
-    if (unvEl) unvEl.textContent = String(stateData.unverified ?? 0);
-    if (matEl) {
-      const pct = typeof stateData.matrix_fill_pct === "number" ? stateData.matrix_fill_pct : 0;
-      matEl.textContent = String(pct) + "%";
+    const docs = Number(stateData.docs ?? 0);
+    const verified = Number(stateData.verified ?? 0);
+    const unverified = Number(stateData.unverified ?? 0);
+    const totalClaims = verified + unverified;
+    const groundedPct = totalClaims > 0 ? Math.round((verified / totalClaims) * 100) : 0;
+    const matrixPct = typeof stateData.matrix_fill_pct === "number" ? Math.max(0, Math.min(100, stateData.matrix_fill_pct)) : 0;
+
+    if (docsEl) docsEl.textContent = String(docs);
+    if (docsSubEl) {
+      docsSubEl.textContent =
+        docs > 0 ? String(docs) + " document(s) indexed" : "Run Sync Local Corpus to index";
+    }
+    if (verEl) verEl.textContent = String(verified);
+    if (verSubEl) verSubEl.textContent = String(groundedPct) + "% grounded";
+    if (unvEl) unvEl.textContent = String(unverified);
+    if (unvPillEl) unvPillEl.textContent = String(unverified) + " need review";
+    if (matEl) matEl.textContent = String(matrixPct) + "%";
+    if (matBarEl) matBarEl.style.width = String(matrixPct) + "%";
+    if (matSubEl && matrixPct === 0) {
+      matSubEl.textContent = "No matrix built yet";
     }
   }
 
-  function ledgerStatusVariant(status) {
-    if (status === "VERIFIED") return "ok";
-    if (status === "PAGE_WRONG" || status === "UNVERIFIED") return "warn";
-    if (status === "QUOTE_MISMATCH") return "danger";
-    return "muted";
+  function isClaimVerified(status) {
+    return String(status || "").toUpperCase() === "VERIFIED";
   }
 
-  function renderLedger(ledgerData) {
+  function makeMonoStatusPill(label, verified) {
+    const span = document.createElement("span");
+    span.className = "nb-status-pill " + (verified ? "nb-status-pill-verified" : "nb-status-pill-flagged");
+    span.textContent = label;
+    return span;
+  }
+
+  function renderLedgerView() {
     const tbody = byId("ledger-body");
     if (!tbody) return;
-    const claims = Array.isArray(ledgerData.claims) ? ledgerData.claims : [];
-    if (claims.length === 0) {
+
+    const allClaims = Array.isArray(state.claims) ? state.claims : [];
+    const verifiedCount = allClaims.filter((c) => isClaimVerified(c.status)).length;
+    const flaggedCount = allClaims.length - verifiedCount;
+
+    const totalPill = byId("ledger-total-pill");
+    const countAll = byId("ledger-count-all");
+    const countVer = byId("ledger-count-verified");
+    const countFlag = byId("ledger-count-flagged");
+    const showingEl = byId("ledger-showing");
+
+    if (totalPill) totalPill.textContent = String(allClaims.length) + " total";
+    if (countAll) countAll.textContent = String(allClaims.length);
+    if (countVer) countVer.textContent = String(verifiedCount);
+    if (countFlag) countFlag.textContent = String(flaggedCount);
+
+    const q = (state.ledgerQuery || "").trim().toLowerCase();
+    const filtered = allClaims.filter((claim) => {
+      const verified = isClaimVerified(claim.status);
+      if (state.ledgerFilter === "verified" && !verified) return false;
+      if (state.ledgerFilter === "flagged" && verified) return false;
+      if (!q) return true;
+      const hay = [claim.claim_id, claim.statement, claim.verbatim_quote, claim.citekey, claim.status]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (showingEl) {
+      showingEl.textContent =
+        allClaims.length > 0
+          ? "Showing " + String(filtered.length) + " of " + String(allClaims.length)
+          : "";
+    }
+
+    if (allClaims.length === 0) {
       tbody.replaceChildren(
         makeEmptyRow(5, "No claims recorded in the Evidence Ledger yet.")
       );
       return;
     }
 
-    const rows = claims.map((claim) => {
+    if (filtered.length === 0) {
+      tbody.replaceChildren(
+        makeEmptyRow(5, "No claims match the current filter.")
+      );
+      return;
+    }
+
+    const rows = filtered.map((claim) => {
       const tr = document.createElement("tr");
+      const claimKey = claim.claim_id || "";
+      if (state.selectedClaimId && claimKey && state.selectedClaimId === claimKey) {
+        tr.classList.add("is-active");
+      }
 
       const tdId = document.createElement("td");
       tdId.className = "nb-mono";
-      tdId.textContent = claim.claim_id || "—";
+      tdId.textContent = claimKey || "—";
 
       const tdClaim = document.createElement("td");
       const stmtDiv = document.createElement("div");
@@ -623,27 +697,29 @@
       const tdCite = document.createElement("td");
       tdCite.className = "nb-mono";
       tdCite.textContent =
-        (claim.citekey || "—") + (claim.page_no ? " (p." + String(claim.page_no) + ")" : "");
+        (claim.citekey || "—") + (claim.page_no ? " · p." + String(claim.page_no) : "");
 
       const tdStatus = document.createElement("td");
-      const statusText = claim.status || "UNVERIFIED";
+      const statusText = String(claim.status || "UNVERIFIED").toUpperCase();
       const simText =
         typeof claim.similarity === "number" && claim.similarity > 0
-          ? " · " + String(Math.round(claim.similarity * 100)) + "%"
+          ? " " + String(Math.round(claim.similarity * 100)) + "%"
           : "";
-      tdStatus.appendChild(makeBadge(statusText + simText, ledgerStatusVariant(statusText)));
+      tdStatus.appendChild(makeMonoStatusPill(statusText + simText, isClaimVerified(statusText)));
 
       const tdPreview = document.createElement("td");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "nb-btn nb-btn-secondary nb-btn-sm";
-      btn.textContent = "Preview Crop";
+      btn.textContent = "Inspect";
       btn.disabled = !claim.doc_id;
       btn.addEventListener("click", () => {
+        state.selectedClaimId = claimKey || null;
+        renderLedgerView();
         loadPagePreview(
           claim.doc_id,
           claim.page_no || 1,
-          (claim.claim_id || "Claim") + " · " + (claim.citekey || "")
+          (claimKey || "Claim") + " · " + (claim.citekey || "")
         );
       });
       tdPreview.appendChild(btn);
@@ -655,10 +731,20 @@
     tbody.replaceChildren(...rows);
   }
 
+  function renderLedger(ledgerData) {
+    state.claims = Array.isArray(ledgerData && ledgerData.claims) ? ledgerData.claims : [];
+    renderLedgerView();
+  }
+
   function renderMatrixGaps(matrixData) {
     const box = byId("matrix-gap-summary");
+    const gapPill = byId("matrix-gap-pill");
+    const matSubEl = byId("kpi-matrix-sub");
     if (!box) return;
+
     if (!matrixData || !matrixData.exists) {
+      if (gapPill) gapPill.textContent = "0 gaps";
+      if (matSubEl) matSubEl.textContent = "No matrix built yet";
       const p = document.createElement("p");
       p.className = "nb-muted-text";
       p.textContent = "No literature matrix built yet.";
@@ -666,44 +752,88 @@
       return;
     }
 
-    const summaryP = document.createElement("p");
-    summaryP.className = "nb-muted-text";
-    summaryP.textContent =
-      String(matrixData.rows_count || 0) +
-      " papers · " +
-      String(matrixData.fill_pct || 0) +
-      "% filled · " +
-      String(matrixData.total_gaps || 0) +
-      " total gaps";
+    const rowsCount = Number(matrixData.rows_count || 0);
+    const fillPct = Number(matrixData.fill_pct || 0);
+    const totalGaps = Number(matrixData.total_gaps || 0);
 
-    const list = document.createElement("ul");
-    list.className = "nb-gap-list";
-    const colGaps = matrixData.column_gaps && typeof matrixData.column_gaps === "object"
-      ? Object.entries(matrixData.column_gaps)
-      : [];
+    if (gapPill) gapPill.textContent = String(totalGaps) + " gaps";
+    if (matSubEl) {
+      matSubEl.textContent = String(rowsCount) + " papers · " + String(totalGaps) + " gaps";
+    }
+
+    const colGaps =
+      matrixData.column_gaps && typeof matrixData.column_gaps === "object"
+        ? Object.entries(matrixData.column_gaps)
+        : [];
+
+    const barsWrap = document.createElement("div");
+    barsWrap.className = "nb-matrix-bars";
 
     if (colGaps.length === 0) {
-      const li = document.createElement("li");
-      li.textContent = "All matrix columns populated.";
-      list.appendChild(li);
+      const p = document.createElement("p");
+      p.className = "nb-muted-text";
+      p.textContent = "All matrix columns populated.";
+      barsWrap.appendChild(p);
     } else {
-      colGaps.slice(0, 6).forEach(([col, count]) => {
-        const li = document.createElement("li");
-        li.textContent = col + ": " + String(count) + " gap(s)";
-        list.appendChild(li);
+      colGaps.slice(0, 6).forEach(([col, gapCount]) => {
+        const gaps = Number(gapCount || 0);
+        const colPct = rowsCount > 0 ? Math.max(0, Math.min(100, Math.round(((rowsCount - gaps) / rowsCount) * 100))) : 0;
+
+        const row = document.createElement("div");
+        row.className = "nb-matrix-row";
+        row.title = col + ": " + String(gaps) + " gap(s)";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "nb-matrix-col-name";
+        nameEl.textContent = col;
+
+        const track = document.createElement("div");
+        track.className = "nb-progress-track";
+        const fill = document.createElement("div");
+        fill.className = "nb-progress-fill" + (colPct < 60 ? " is-low" : "");
+        fill.style.width = String(colPct) + "%";
+        track.appendChild(fill);
+
+        const valEl = document.createElement("span");
+        valEl.className = "nb-matrix-col-val nb-num";
+        valEl.textContent = String(colPct) + "%";
+
+        row.append(nameEl, track, valEl);
+        barsWrap.appendChild(row);
       });
     }
 
-    box.replaceChildren(summaryP, list);
+    const foot = document.createElement("p");
+    foot.className = "nb-matrix-summary-foot";
+    foot.textContent =
+      String(rowsCount) +
+      " documents · " +
+      String(fillPct) +
+      "% total matrix fill · " +
+      String(totalGaps) +
+      " gap(s)";
+
+    box.replaceChildren(barsWrap, foot);
+  }
+
+  function applyPreviewZoom() {
+    const imgEl = byId("crop-preview-img");
+    const zoomLabel = byId("btn-preview-zoom-reset");
+    if (zoomLabel) zoomLabel.textContent = String(state.previewZoom) + "%";
+    if (imgEl) {
+      imgEl.style.width = String(state.previewZoom) + "%";
+    }
   }
 
   async function loadPagePreview(docId, pageNum, label) {
     const metaEl = byId("crop-preview-meta");
     const imgEl = byId("crop-preview-img");
+    const emptyEl = byId("crop-preview-empty");
     if (!docId || !metaEl || !imgEl) return;
 
-    metaEl.textContent = "Rendering " + label + " (page " + String(pageNum || 1) + ")...";
+    metaEl.textContent = "Rendering " + label + " · p." + String(pageNum || 1) + "...";
     imgEl.setAttribute("hidden", "");
+    if (emptyEl) emptyEl.removeAttribute("hidden");
 
     try {
       const data = await invokeTool("notebook_read", {
@@ -717,9 +847,11 @@
         imgEl.src = data.image_data_url;
         imgEl.alt = "Rendered PDF page " + String(data.page_num || pageNum || 1) + " for " + label;
         imgEl.removeAttribute("hidden");
+        if (emptyEl) emptyEl.setAttribute("hidden", "");
+        applyPreviewZoom();
         metaEl.textContent =
           label +
-          " · page " +
+          " · p." +
           String(data.page_num || pageNum || 1) +
           " (" +
           String(data.width || "?") +
@@ -791,13 +923,38 @@
         }, 1200);
         return;
       }
+      const jobRes = job && job.result && typeof job.result === "object" ? job.result : null;
+      const jobRemaining = jobRes ? Number(jobRes.remaining || 0) : 0;
       if (statusEl) {
-        statusEl.textContent =
-          job.status === "completed"
-            ? "Background corpus sync completed."
-            : "Sync finished with status: " + String(job.status);
+        if (job.status === "completed" && jobRes) {
+          const subCount = Number(jobRes.subdirectories || 0);
+          const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
+          const remSuffix =
+            jobRemaining > 0 ? " (" + String(jobRemaining) + " remaining — run sync again)" : "";
+          statusEl.textContent =
+            "Indexed " +
+            String(jobRes.indexed || 0) +
+            ", skipped " +
+            String(jobRes.skipped || 0) +
+            ", removed " +
+            String(jobRes.deleted || 0) +
+            subSuffix +
+            "." +
+            remSuffix;
+        } else {
+          statusEl.textContent =
+            job.status === "completed"
+              ? "Background corpus sync completed."
+              : "Sync finished with status: " + String(job.status);
+        }
       }
       await loadAllData();
+      if (jobRemaining > 0) {
+        setStatus(
+          "Partial sync: " + String(jobRemaining) + " document(s) remaining. Run Sync Local Corpus again.",
+          true
+        );
+      }
     } catch (err) {
       setStatus("Sync job poll failed: " + (err instanceof Error ? err.message : String(err)));
     }
@@ -822,6 +979,11 @@
         if (statusEl) statusEl.textContent = "Promoted to background job " + res.job_id + "...";
         await pollBackgroundSync(res.job_id);
       } else {
+        const subCount = Number(res.subdirectories || 0);
+        const resRemaining = Number(res.remaining || 0);
+        const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
+        const remSuffix =
+          resRemaining > 0 ? " (" + String(resRemaining) + " remaining — run sync again)" : "";
         if (statusEl) {
           statusEl.textContent =
             "Indexed " +
@@ -830,9 +992,17 @@
             String(res.skipped || 0) +
             ", removed " +
             String(res.deleted || 0) +
-            ".";
+            subSuffix +
+            "." +
+            remSuffix;
         }
         await loadAllData();
+        if (resRemaining > 0) {
+          setStatus(
+            "Partial sync: " + String(resRemaining) + " document(s) remaining. Run Sync Local Corpus again.",
+            true
+          );
+        }
       }
     } catch (err) {
       if (statusEl) {
@@ -943,6 +1113,51 @@
         state.filterStatus = filterSelect.value || "all";
         state.currentPage = 1;
         renderCorpusView();
+      });
+    }
+
+    const ledgerSearch = byId("ledger-search");
+    if (ledgerSearch) {
+      ledgerSearch.addEventListener("input", () => {
+        state.ledgerQuery = ledgerSearch.value || "";
+        renderLedgerView();
+      });
+    }
+
+    document.querySelectorAll("[data-ledger-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextFilter = btn.getAttribute("data-ledger-filter") || "all";
+        state.ledgerFilter = nextFilter;
+        document.querySelectorAll("[data-ledger-filter]").forEach((el) => {
+          const active = el.getAttribute("data-ledger-filter") === nextFilter;
+          el.classList.toggle("is-active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        renderLedgerView();
+      });
+    });
+
+    const zoomOutBtn = byId("btn-preview-zoom-out");
+    if (zoomOutBtn) {
+      zoomOutBtn.addEventListener("click", () => {
+        state.previewZoom = Math.max(75, state.previewZoom - 25);
+        applyPreviewZoom();
+      });
+    }
+
+    const zoomInBtn = byId("btn-preview-zoom-in");
+    if (zoomInBtn) {
+      zoomInBtn.addEventListener("click", () => {
+        state.previewZoom = Math.min(200, state.previewZoom + 25);
+        applyPreviewZoom();
+      });
+    }
+
+    const zoomResetBtn = byId("btn-preview-zoom-reset");
+    if (zoomResetBtn) {
+      zoomResetBtn.addEventListener("click", () => {
+        state.previewZoom = 100;
+        applyPreviewZoom();
       });
     }
 
