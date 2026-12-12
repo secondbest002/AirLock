@@ -17,6 +17,11 @@ import {
 } from "../presets";
 import { isFullMode, loadAppearance, onUiModeChange, syncAppearanceUI } from "../effects";
 import {
+  computeActiveWebMcpCount,
+  getCoreBuiltinTools,
+  renderHubBuiltinTools,
+} from "./bridge/tools-catalog";
+import {
   UI_STORAGE_KEYS,
   exportUiPreferencesJson,
   importUiPreferencesJson,
@@ -643,14 +648,19 @@ export function renderBridgeView(
     const nsCode = document.createElement("code");
     nsCode.className = "md-inline-code";
     nsCode.textContent = "namespace__tool";
+    const coreCount = getCoreBuiltinTools(snap).length;
+    const totalCount = snap.builtin_tools?.length ?? snap.builtin_tools_count ?? 0;
+    const toolsSummary =
+      coreCount > 0
+        ? `${coreCount} Core tools (${totalCount} total across packs)`
+        : `${totalCount} token-saving tools`;
     hubSub.replaceChildren(
       document.createTextNode("Merge downstream MCP servers ("),
       nsCode,
-      document.createTextNode(
-        `), manage Agent Plugins & Skills, and test ${snap.builtin_tools_count ?? 20} token-saving tools.`
-      )
+      document.createTextNode(`), manage Agent Plugins & Skills, and inspect ${toolsSummary}.`)
     );
   }
+  renderHubBuiltinTools(snap);
   $("local-mcp-url").textContent = `http://127.0.0.1:${snap.server_port}/mcp`;
 
   const portInput = $("server-port-input") as HTMLInputElement;
@@ -675,7 +685,7 @@ export function renderBridgeView(
   )
     ? rawSurface
     : "implement";
-  const compactCount = 10 + (snap.webmcp_expose_skills ? 3 : 0) + (snap.has_api_key ? 1 : 0);
+  const compactCount = computeActiveWebMcpCount(snap);
   const modeLabel = execMode.charAt(0).toUpperCase() + execMode.slice(1);
   webmcpBadge.textContent = isCompact
     ? `Compact · ${modeLabel} (${compactCount} tools)`

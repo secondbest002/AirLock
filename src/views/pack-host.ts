@@ -16,6 +16,7 @@ import {
 } from "../effects";
 import type { DashboardSnapshot, PackToolCallResult, PluginSummary } from "../types";
 import { openCrossPackHandoffModal } from "./handoff-modal";
+import { getBuiltinTools, renderToolCatalogList } from "./bridge/tools-catalog";
 import { startPluginRuntimeSetup } from "./plugins";
 
 interface OpaqueOriginInstance {
@@ -56,6 +57,7 @@ export interface PackHostMeta {
 let getSnapRef: () => DashboardSnapshot | null = () => null;
 let initialized = false;
 let activePluginId: string | null = null;
+let packToolsDrawerOpen = false;
 let activeNonce: string | null = null;
 let activeIframe: HTMLIFrameElement | null = null;
 let pinnedSandboxOrigin: OpaqueOriginInstance | null = null;
@@ -335,6 +337,124 @@ function syncPackHostRuntimeBanner(plugin: PluginSummary | null): void {
   banner.append(msg, btn);
 }
 
+function syncPackToolsDrawer(snap: DashboardSnapshot | null, plugin: PluginSummary | null): void {
+  const btn = document.getElementById("btn-pack-tools") as HTMLButtonElement | null;
+  const countBadge = document.getElementById("pack-tools-count-badge");
+  const drawer = document.getElementById("pack-host-tools-drawer");
+
+  if (!plugin || !snap) {
+    if (btn) btn.hidden = true;
+    if (drawer) {
+      drawer.hidden = true;
+      drawer.replaceChildren();
+    }
+    return;
+  }
+
+  const downstreams = (snap.downstream_mcps ?? []).filter((d) => d.plugin_id === plugin.id);
+  const downstreamToolTotal = downstreams.reduce((acc, d) => acc + (d.tools_count ?? 0), 0);
+
+  const descriptor = (snap.airpacks ?? []).find(
+    (p) => p.plugin_id === plugin.id || (plugin.pack_id && p.pack_id === plugin.pack_id)
+  );
+  const allowlist = descriptor?.builtin_allowlist ?? [];
+  const allBuiltins = getBuiltinTools(snap);
+  const allowedBuiltins = allowlist.map((name) => {
+    const matched = allBuiltins.find((t) => t.name === name);
+    return (
+      matched ?? {
+        name,
+        short_tag: "Core allowlist",
+        description: "Core built-in tool permitted by PackPolicy.",
+        owner_pack: "core",
+        category: "core",
+        in_compact: true,
+        is_skill_tool: false,
+        read_only: false,
+      }
+    );
+  });
+
+  const totalTools = downstreamToolTotal + allowedBuiltins.length;
+  if (btn) {
+    btn.hidden = false;
+    btn.setAttribute("aria-expanded", packToolsDrawerOpen ? "true" : "false");
+    btn.classList.toggle("active", packToolsDrawerOpen);
+  }
+  if (countBadge) {
+    countBadge.textContent = String(totalTools);
+  }
+
+  if (!drawer) return;
+  drawer.hidden = !packToolsDrawerOpen;
+  if (!packToolsDrawerOpen) return;
+
+  drawer.replaceChildren();
+  const title = resolvePluginTitle(plugin);
+  const packQuery = plugin.pack_id ? `?pack=${plugin.pack_id}` : "";
+
+  const header = document.createElement("div");
+  header.className = "pack-tools-drawer-hdr";
+  const hTitle = document.createElement("strong");
+  hTitle.textContent = `${title} Effective Tools (${totalTools})`;
+  const hSub = document.createElement("span");
+  hSub.className = "mono-muted";
+  hSub.textContent = packQuery
+    ? `Isolated endpoint ${packQuery} · ${downstreamToolTotal} pack MCP + ${allowedBuiltins.length} Core allowlisted`
+    : `${downstreamToolTotal} pack MCP + ${allowedBuiltins.length} Core allowlisted`;
+  header.append(hTitle, hSub);
+  drawer.appendChild(header);
+
+  const gridWrap = document.createElement("div");
+  gridWrap.className = "pack-tools-drawer-sections";
+
+  const dsSec = document.createElement("div");
+  dsSec.className = "pack-tools-section";
+  const dsTitle = document.createElement("div");
+  dsTitle.className = "pack-tools-section-title";
+  dsTitle.textContent = `Pack Downstream MCP (${downstreamToolTotal})`;
+  dsSec.appendChild(dsTitle);
+  const dsList = document.createElement("ul");
+  dsList.className = "builtin-tools-grid";
+  if (downstreams.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "tool-catalog-empty";
+    empty.textContent = "No downstream MCP servers bound to this pack.";
+    dsList.appendChild(empty);
+  } else {
+    for (const ds of downstreams) {
+      const li = document.createElement("li");
+      li.className = "tool-catalog-item";
+      const code = document.createElement("code");
+      code.textContent = `${ds.namespace}__*`;
+      const meta = document.createElement("span");
+      meta.className = "tool-catalog-tag";
+      meta.textContent = `${ds.tools_count} tools · ${ds.status}`;
+      li.append(code, meta);
+      dsList.appendChild(li);
+    }
+  }
+  dsSec.appendChild(dsList);
+
+  const coreSec = document.createElement("div");
+  coreSec.className = "pack-tools-section";
+  const coreTitle = document.createElement("div");
+  coreTitle.className = "pack-tools-section-title";
+  coreTitle.textContent = `Allowed Core Built-Ins (${allowedBuiltins.length})`;
+  coreSec.appendChild(coreTitle);
+  const coreList = document.createElement("ul");
+  coreList.className = "builtin-tools-grid";
+  renderToolCatalogList(
+    coreList,
+    allowedBuiltins,
+    "No Core built-ins allowlisted for this pack."
+  );
+  coreSec.appendChild(coreList);
+
+  gridWrap.append(dsSec, coreSec);
+  drawer.appendChild(gridWrap);
+}
+
 function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummary | null): void {
   const heading = document.getElementById("heading-pack-host");
   const versionBadge = document.getElementById("pack-host-version");
@@ -357,6 +477,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
     if (copyBtn) copyBtn.hidden = true;
     if (reloadBtn) reloadBtn.disabled = true;
     syncPackHostRuntimeBanner(null);
+    syncPackToolsDrawer(null, null);
     return;
   }
 
@@ -387,6 +508,7 @@ function syncPackHostHeader(snap: DashboardSnapshot | null, plugin: PluginSummar
   }
   if (reloadBtn) reloadBtn.disabled = false;
   syncPackHostRuntimeBanner(plugin);
+  syncPackToolsDrawer(snap, plugin);
 }
 
 function postThemeToActiveIframe(payload: ResolvedAppearancePayload): void {
@@ -876,6 +998,15 @@ export function initPackHost(getSnap: () => DashboardSnapshot | null): void {
   };
   window.addEventListener("airlock:open-pack-app", openPackAppListener);
 
+  document.getElementById("btn-pack-tools")?.addEventListener("click", () => {
+    packToolsDrawerOpen = !packToolsDrawerOpen;
+    const snap = getSnapRef();
+    const plg = activePluginId
+      ? getUiCapablePlugins(snap).find((p) => p.id === activePluginId) ?? null
+      : null;
+    syncPackToolsDrawer(snap, plg);
+  });
+
   document.getElementById("btn-pack-copy-webmcp")?.addEventListener("click", () => {
     if (!activePluginId) return;
     const plg = getUiCapablePlugins(getSnapRef()).find((p) => p.id === activePluginId);
@@ -909,6 +1040,7 @@ export function initPackHost(getSnap: () => DashboardSnapshot | null): void {
 }
 
 export function resetPackHostForTests(): void {
+  packToolsDrawerOpen = false;
   unsubTabChange?.();
   unsubTabChange = null;
   unsubAppearanceChange?.();

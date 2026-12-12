@@ -38,6 +38,7 @@ import type {
   PendingToolApproval,
 } from "./types";
 import { initAuditView, renderAuditList, appendAuditIncremental } from "./views/audit";
+import { getCoreBuiltinTools } from "./views/bridge/tools-catalog";
 import { initCodeAirView, renderCodeAirView } from "./views/codeair";
 import { initHandoffModal, openCrossPackHandoffModal } from "./views/handoff-modal";
 import {
@@ -136,12 +137,14 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   $("metric-tokens-saved").textContent = snap.metrics.tokens_saved_total.toLocaleString("en-US");
   $("metric-turns-saved").textContent = snap.metrics.turns_saved_total.toLocaleString("en-US");
 
-  const builtinCount = snap.builtin_tools_count ?? 28;
+  const builtinCount = snap.builtin_tools?.length ?? snap.builtin_tools_count ?? 0;
+  const coreTools = getCoreBuiltinTools(snap);
+  const coreCount = coreTools.length > 0 ? coreTools.length : builtinCount;
   const aggCount = snap.aggregated_tools_count ?? 0;
-  $("rail-hub-count").textContent = aggCount > 0 ? `${builtinCount}+${aggCount}` : String(builtinCount);
+  $("rail-hub-count").textContent = aggCount > 0 ? `${coreCount}+${aggCount}` : String(coreCount);
   const builtinTabBadge = document.getElementById("hub-builtin-count");
   if (builtinTabBadge) {
-    builtinTabBadge.textContent = String(builtinCount);
+    builtinTabBadge.textContent = String(coreCount);
   }
   $("rail-monitor-count").textContent = String((snap.http_traffic ?? []).length);
   $("audit-count-badge").textContent = String(snap.audit_logs.length);

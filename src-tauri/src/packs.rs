@@ -30,6 +30,8 @@ pub struct AirPackDescriptor {
     pub webmcp_query: String,
     pub capabilities: Vec<String>,
     pub accepts_handoff_types: Vec<String>,
+    #[serde(default)]
+    pub builtin_allowlist: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +73,7 @@ pub fn codeair_descriptor() -> AirPackDescriptor {
             "benchmark_data".to_string(),
             "spec_markdown".to_string(),
         ],
+        builtin_allowlist: Vec::new(),
     }
 }
 
@@ -123,6 +126,22 @@ pub async fn list_airpacks(state: &AppState) -> Vec<AirPackDescriptor> {
             AirPackUiKind::NativeShellView
         };
 
+        let mut builtin_allowlist: Vec<String> = crate::plugins::effective_plugin_pack(&plg)
+            .map(|p| p.builtin_allowlist)
+            .unwrap_or_default();
+        if builtin_allowlist.is_empty() {
+            builtin_allowlist = crate::plugins::DEFAULT_NON_CODE_PACK_BUILTINS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+        } else {
+            for core_handoff_tool in ["core_handoff_propose", "core_handoff_list"] {
+                if !builtin_allowlist.iter().any(|t| t == core_handoff_tool) {
+                    builtin_allowlist.push(core_handoff_tool.to_string());
+                }
+            }
+        }
+
         domain_packs.push(AirPackDescriptor {
             pack_id: pack_id.clone(),
             display_name,
@@ -140,6 +159,7 @@ pub async fn list_airpacks(state: &AppState) -> Vec<AirPackDescriptor> {
                 "benchmark_data".to_string(),
                 "spec_markdown".to_string(),
             ],
+            builtin_allowlist,
         });
     }
 

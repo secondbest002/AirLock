@@ -9,11 +9,18 @@ import type {
   WorkspaceSummary,
 } from "../types";
 import { openCrossPackHandoffModal } from "./handoff-modal";
+import {
+  computeActiveWebMcpCount,
+  getCodeBuiltinTools,
+  getCoreBuiltinTools,
+  renderToolCatalogList,
+} from "./bridge/tools-catalog";
 
-type CodeAirSubTab = "overview" | "workspaces" | "lsp" | "jobs" | "checkpoints";
+type CodeAirSubTab = "overview" | "workspaces" | "lsp" | "jobs" | "checkpoints" | "tools";
 
 let initialized = false;
 let activeSubTab: CodeAirSubTab = "overview";
+let codeAirSubtabEventListener: ((event: Event) => void) | null = null;
 let getSnapRef: (() => DashboardSnapshot | null) | null = null;
 let onSnapshotRef: ((snap: DashboardSnapshot) => void) | null = null;
 let onRefreshRef: (() => Promise<void>) | null = null;
@@ -528,6 +535,71 @@ async function loadCodeAirHandoffs(): Promise<void> {
   }
 }
 
+function renderToolsTab(container: HTMLElement, snap: DashboardSnapshot): void {
+  const codeTools = getCodeBuiltinTools(snap);
+  const coreTools = getCoreBuiltinTools(snap);
+  const primaryCodeTools = codeTools.filter((t) => !t.legacy_of);
+  const legacyCodeTools = codeTools.filter((t) => Boolean(t.legacy_of));
+  const isCompact = (snap.webmcp_default_profile ?? "compact") === "compact";
+  const activeCount = computeActiveWebMcpCount(snap);
+
+  const summaryCard = createEl("div", "card codeair-section-card");
+  const hdr = createEl("div", "codeair-card-hdr");
+  const titleWrap = createEl("div");
+  titleWrap.append(
+    createEl("h2", "card-heading", `CodeAir Active Tools (${primaryCodeTools.length})`),
+    createEl(
+      "p",
+      "card-desc",
+      `Software engineering tools exposed on ?pack=code · WebMCP Profile: ${isCompact ? "Compact" : "Full"} (${activeCount} active in schema).`
+    )
+  );
+  const profileBadge = createEl(
+    "span",
+    "badge badge-muted mono-pill",
+    isCompact ? "Compact Profile" : "Full Profile"
+  );
+  hdr.append(titleWrap, profileBadge);
+
+  const primaryList = createEl("ul", "builtin-tools-grid");
+  renderToolCatalogList(
+    primaryList,
+    primaryCodeTools,
+    "No CodeAir tools reported by backend yet."
+  );
+  summaryCard.append(hdr, primaryList);
+  container.appendChild(summaryCard);
+
+  if (legacyCodeTools.length > 0) {
+    const legacyDetails = createEl("details", "card codeair-section-card codeair-tools-details");
+    if (!isCompact) {
+      legacyDetails.open = true;
+    }
+    const legacySummary = createEl(
+      "summary",
+      "codeair-tools-summary",
+      `Granular / Full-Profile Tools (${legacyCodeTools.length}) — superseded by unified tools in Compact mode`
+    );
+    const legacyList = createEl("ul", "builtin-tools-grid");
+    renderToolCatalogList(legacyList, legacyCodeTools, "");
+    legacyDetails.append(legacySummary, legacyList);
+    container.appendChild(legacyDetails);
+  }
+
+  if (coreTools.length > 0) {
+    const coreDetails = createEl("details", "card codeair-section-card codeair-tools-details");
+    const coreSummary = createEl(
+      "summary",
+      "codeair-tools-summary",
+      `Inherited Core Platform Tools (${coreTools.length}) — shared from AirLock Core`
+    );
+    const coreList = createEl("ul", "builtin-tools-grid");
+    renderToolCatalogList(coreList, coreTools, "");
+    coreDetails.append(coreSummary, coreList);
+    container.appendChild(coreDetails);
+  }
+}
+
 export function renderCodeAirView(snap: DashboardSnapshot): void {
   const subtitle = document.getElementById("codeair-workspace-subtitle");
   if (subtitle) {
@@ -542,6 +614,16 @@ export function renderCodeAirView(snap: DashboardSnapshot): void {
   const statusPill = document.getElementById("codeair-status-pill");
   if (statusPill) {
     statusPill.textContent = `LSP: ${warmLspCount > 0 ? "Active" : "Idle"} · ${enabledWsCount} Workspace${enabledWsCount === 1 ? "" : "s"}`;
+  }
+
+  const toolsCountBadge = document.getElementById("codeair-tools-count");
+  if (toolsCountBadge) {
+    const codeTools = getCodeBuiltinTools(snap);
+    const isCompact = (snap.webmcp_default_profile ?? "compact") === "compact";
+    const visibleCodeCount = isCompact
+      ? codeTools.filter((t) => !t.legacy_of).length
+      : codeTools.length;
+    toolsCountBadge.textContent = String(visibleCodeCount);
   }
 
   document
@@ -572,6 +654,9 @@ export function renderCodeAirView(snap: DashboardSnapshot): void {
       break;
     case "checkpoints":
       renderCheckpointsTab(body);
+      break;
+    case "tools":
+      renderToolsTab(body, snap);
       break;
   }
 }
@@ -641,9 +726,23 @@ export function initCodeAirView(
       sourceWorkspaceAlias: activeWs?.alias,
     });
   });
+
+  codeAirSubtabEventListener = (event: Event) => {
+    const ce = event as CustomEvent<{ subtab?: string }>;
+    const target = ce.detail?.subtab as CodeAirSubTab | undefined;
+    if (!target) return;
+    activeSubTab = target;
+    const snap = getSnapRef?.();
+    if (snap) renderCodeAirView(snap);
+  };
+  window.addEventListener("airlock:codeair-subtab", codeAirSubtabEventListener);
 }
 
 export function resetCodeAirViewStateForTest(): void {
+  if (codeAirSubtabEventListener) {
+    window.removeEventListener("airlock:codeair-subtab", codeAirSubtabEventListener);
+    codeAirSubtabEventListener = null;
+  }
   initialized = false;
   activeSubTab = "overview";
   getSnapRef = null;

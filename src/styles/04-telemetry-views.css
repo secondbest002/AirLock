@@ -1043,7 +1043,7 @@
 
 .builtin-tools-grid li {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
@@ -1051,6 +1051,113 @@
   background: var(--bg-rail);
   border: 1px solid var(--border-subtle);
   font-size: 12px;
+}
+
+.builtin-tools-grid li.is-legacy {
+  opacity: 0.78;
+}
+
+.tool-catalog-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.tool-catalog-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.builtin-tools-grid .tool-pill {
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+}
+
+.builtin-tools-grid .tool-pill-compact {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.builtin-tools-grid .tool-pill-legacy {
+  font-style: italic;
+}
+
+.builtin-tools-grid .tool-catalog-empty {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  justify-content: center;
+}
+
+.hub-tools-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-legacy-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.codeair-tools-details {
+  padding: 12px 14px;
+}
+
+.codeair-tools-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.pack-tools-drawer {
+  margin: 0 18px 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.pack-tools-drawer-hdr {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.pack-tools-drawer-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pack-tools-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 4px;
 }
 
 .builtin-tools-grid code {

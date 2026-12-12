@@ -161,6 +161,18 @@ export interface AuditEntry {
 export type AirPackRuntimeKind = "first_party_native" | "plugin_process";
 export type AirPackUiKind = "native_shell_view" | "sandboxed_micro_ui";
 
+export interface BuiltinToolSummary {
+  name: string;
+  short_tag: string;
+  description: string;
+  owner_pack: "core" | "code" | string;
+  category: string;
+  in_compact: boolean;
+  is_skill_tool: boolean;
+  read_only: boolean;
+  legacy_of?: string | null;
+}
+
 export interface AirPackDescriptor {
   pack_id: string;
   display_name: string;
@@ -173,6 +185,7 @@ export interface AirPackDescriptor {
   webmcp_query: string;
   capabilities: string[];
   accepts_handoff_types: string[];
+  builtin_allowlist?: string[];
 }
 
 export interface UnifiedWorkspaceRecord {
@@ -527,6 +540,7 @@ export interface DashboardSnapshot {
   default_workspace_id: string;
   workspaces: WorkspaceSummary[];
   builtin_tools_count: number;
+  builtin_tools?: BuiltinToolSummary[];
   server_running: boolean;
   server_port: number;
   auth_token: string;

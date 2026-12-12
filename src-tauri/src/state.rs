@@ -301,6 +301,7 @@ pub struct DashboardSnapshot {
     pub default_workspace_id: String,
     pub workspaces: Vec<WorkspaceSummary>,
     pub builtin_tools_count: usize,
+    pub builtin_tools: Vec<crate::tools::BuiltinToolSummary>,
     pub server_running: bool,
     pub server_port: u16,
     pub auth_token: String,
@@ -1466,10 +1467,8 @@ impl AppState {
             &guardrail_mode,
         );
         let pending_checkpoint = self.pending_checkpoint.read().await.clone();
-        let builtin_tools_count = crate::tools::mcp_tools_list()
-            .as_array()
-            .map(|a| a.len())
-            .unwrap_or(28);
+        let builtin_tools = crate::tools::builtin_tools_catalog();
+        let builtin_tools_count = builtin_tools.len();
 
         let gemini_model = self.gemini_config.read().await.model.clone();
         let (
@@ -1622,6 +1621,7 @@ impl AppState {
             default_workspace_id,
             workspaces,
             builtin_tools_count,
+            builtin_tools,
             server_running: self.server_running.load(Ordering::SeqCst),
             server_port: self.server_port.load(Ordering::SeqCst),
             auth_token,

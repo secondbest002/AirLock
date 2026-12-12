@@ -18,7 +18,10 @@ pub use revert::{
     create_restore_point, get_restore_point_diff, list_restore_points, restore_workspace_to_point,
     revert_audit_entry, revert_audit_group, RestorePointDiff,
 };
-pub use schemas::{is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile};
+pub use schemas::{
+    builtin_tools_catalog, is_tool_read_only, mcp_tools_list, mcp_tools_list_for_profile,
+    BuiltinToolSummary,
+};
 
 pub(crate) use fs_tools::overview_text_for_resource;
 pub(crate) use guardrail::{

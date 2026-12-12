@@ -225,7 +225,7 @@
                   <line x1="13.5" y1="7.5" x2="17.5" y2="16.5"></line>
                 </svg>
                 <span class="rail-label">Hub &amp; Tools</span>
-                <span id="rail-hub-count" class="rail-pill">28</span>
+                <span id="rail-hub-count" class="rail-pill">0</span>
               </button>
 
               <button
@@ -878,8 +878,8 @@
                 <span id="hub-agg-count" class="subtab-count">0</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="builtin" data-full-mode-only="true">
-                Built-in Tools
-                <span id="hub-builtin-count" class="subtab-count">28</span>
+                Core Tools
+                <span id="hub-builtin-count" class="subtab-count">0</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="skills">
                 Skills Catalog
@@ -1045,45 +1045,28 @@
                 </div>
               </section>
 
-              <!-- SUBTAB 2: BUILT-IN SMART TOOLS -->
+              <!-- SUBTAB 2: CORE & PACK BUILT-IN TOOLS (DYNAMIC) -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="builtin" hidden>
                 <div class="subpanel-section">
                   <div class="section-hdr-row">
                     <div>
-                      <h2 id="active-tools-heading" class="card-heading">Active Smart Tools (28)</h2>
-                      <p class="card-desc">Jailed workspace operations exposed over WebMCP and Local Agent without token bloat.</p>
+                      <h2 id="active-tools-heading" class="card-heading">Core Platform Tools (0)</h2>
+                      <p id="active-tools-desc" class="card-desc">Cross-pack AirLock Host tools shared across Core, CodeAir, and installed AirPacks.</p>
+                    </div>
+                    <div class="btn-row hub-tools-toolbar">
+                      <div id="hub-tools-filter-bar" class="filter-bar" role="group" aria-label="Filter built-in tools by pack">
+                        <button type="button" class="filter-btn active" data-hub-tool-filter="core" aria-pressed="true">Core</button>
+                        <button type="button" class="filter-btn" data-hub-tool-filter="code" aria-pressed="false">CodeAir</button>
+                        <button type="button" class="filter-btn" data-hub-tool-filter="all" aria-pressed="false">All</button>
+                      </div>
+                      <label id="hub-tools-legacy-wrap" class="tool-legacy-toggle" hidden>
+                        <input id="hub-tools-legacy-toggle" type="checkbox" />
+                        <span>Show Legacy</span>
+                      </label>
+                      <button id="btn-hub-open-codeair-tools" type="button" class="btn btn-secondary btn-xs" hidden>Open in CodeAir →</button>
                     </div>
                   </div>
-                  <ul class="builtin-tools-grid">
-                    <li><code>list_workspaces</code> <span>Mounted repos</span></li>
-                    <li><code>project_overview</code> <span>Tree + Git status</span></li>
-                    <li><code>smart_search</code> <span>Ripgrep + 2-line ctx</span></li>
-                    <li><code>read_file_range</code> <span>Cross-repo slice</span></li>
-                    <li><code>batch_inspect</code> <span>Parallel inspect</span></li>
-                    <li><code>surgical_edit</code> <span>Block diff replace</span></li>
-                    <li><code>multi_surgical_edit</code> <span>Atomic multi-file</span></li>
-                    <li><code>patch_and_verify</code> <span>Edit + async verify</span></li>
-                    <li><code>run_command_compressed</code> <span>Auto-promote log</span></li>
-                    <li><code>write_file_jailed</code> <span>Snapshot rollback</span></li>
-                    <li><code>find_files</code> <span>Glob &amp; metadata</span></li>
-                    <li><code>code_outline</code> <span>AST symbol map</span></li>
-                    <li><code>read_symbol</code> <span>AST symbol body</span></li>
-                    <li><code>lsp_diagnostics</code> <span>LSP errors &amp; warnings</span></li>
-                    <li><code>lsp_definition</code> <span>Jump to definition</span></li>
-                    <li><code>lsp_references</code> <span>Cross-file references</span></li>
-                    <li><code>lsp_hover</code> <span>Type &amp; docs hover</span></li>
-                    <li><code>git_ops</code> <span>Structured Git ops</span></li>
-                    <li><code>file_ops</code> <span>Mkdir / Move / Delete</span></li>
-                    <li><code>start_command_job</code> <span>Async background job</span></li>
-                    <li><code>poll_command_job</code> <span>Incremental job log</span></li>
-                    <li><code>stop_command_job</code> <span>Terminate background job</span></li>
-                    <li><code>list_skills</code> <span>Discover SKILL.md</span></li>
-                    <li><code>load_skill</code> <span>Progressive load</span></li>
-                    <li><code>read_skill_resource</code> <span>Skill references</span></li>
-                    <li><code>upsert_artifact</code> <span>Plan / Tasks / Walkthrough</span></li>
-                    <li><code>request_plan_approval</code> <span>Plan-First gate</span></li>
-                    <li><code>spawn_subagent</code> <span>Parallel read-only research</span></li>
-                  </ul>
+                  <ul id="hub-builtin-tools-grid" class="builtin-tools-grid"></ul>
                 </div>
               </section>
 
@@ -1493,6 +1476,10 @@
                 </div>
               </div>
               <div class="btn-row pack-host-actions pack-unified-actions">
+                <button id="btn-pack-tools" type="button" class="btn btn-secondary btn-xs pack-tools-btn" aria-expanded="false" aria-controls="pack-host-tools-drawer" hidden>
+                  <span>Tools</span>
+                  <span id="pack-tools-count-badge" class="subtab-count">0</span>
+                </button>
                 <button id="btn-pack-copy-webmcp" type="button" class="btn btn-secondary btn-xs pack-link-btn" hidden aria-label="Copy WebMCP URL" data-tooltip="Copy WebMCP URL">
                   <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                   <span>Copy Link</span>
@@ -1507,6 +1494,7 @@
               </div>
             </div>
             <div id="pack-host-runtime-banner" class="pack-runtime-banner" role="status" aria-live="polite" hidden></div>
+            <div id="pack-host-tools-drawer" class="pack-tools-drawer" hidden></div>
             <div id="pack-host-stage" class="pack-host-stage">
               <div id="pack-host-empty" class="chat-empty">Select an enabled pack app from the Apps sidebar to open its sandboxed dashboard.</div>
             </div>
@@ -1546,6 +1534,7 @@
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="lsp" aria-selected="false">LSP &amp; Symbols</button>
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="jobs" aria-selected="false">Jobs</button>
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="checkpoints" aria-selected="false">Checkpoints</button>
+                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="tools" aria-selected="false">Tools <span id="codeair-tools-count" class="subtab-count">0</span></button>
               </div>
               <span id="codeair-status-pill" class="codeair-status-pill">LSP: Idle · 0 Workspaces</span>
             </div>
@@ -1568,7 +1557,7 @@
             <span class="live-dot warn" aria-hidden="true"></span>
             <span id="statusbar-jobs-text">0 jobs running</span>
           </button>
-          <span id="statusbar-meta" class="mono-muted">Port 9494 · Guard ON · 28 tools</span>
+          <span id="statusbar-meta" class="mono-muted">Port 9494 · Guard ON · 0 tools</span>
         </div>
       </footer>
     </div>

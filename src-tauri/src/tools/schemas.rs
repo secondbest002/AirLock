@@ -1,5 +1,34 @@
 use crate::config::McpToolProfile;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub const COMPACT_TOOLS: &[&str] = &[
+    "list_workspaces",
+    "discover_tools",
+    "batch_inspect",
+    "multi_surgical_edit",
+    "write_file_jailed",
+    "file_ops",
+    "run_command",
+    "git_ops",
+    "lsp_query",
+    "session_checkpoint",
+];
+
+pub const SKILL_TOOLS: &[&str] = &["list_skills", "load_skill", "read_skill_resource"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BuiltinToolSummary {
+    pub name: String,
+    pub short_tag: String,
+    pub description: String,
+    pub owner_pack: String,
+    pub category: String,
+    pub in_compact: bool,
+    pub is_skill_tool: bool,
+    pub read_only: bool,
+    pub legacy_of: Option<String>,
+}
 
 /// Shared tool metadata used by both MCP `tools/list` and Gemini `functionDeclarations`.
 pub fn mcp_tools_list() -> Value {
@@ -201,6 +230,20 @@ pub fn mcp_tools_list() -> Value {
                             },
                             "required": ["path", "query"]
                         }
+                    },
+                    "ast_searches": {
+                        "type": "array",
+                        "description": "Up to 3 structural AST pattern searches using $VAR / $$$ metavariables (skips comments & string literals)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "pattern": { "type": "string", "description": "Structural code pattern e.g. 'old_fn($A, $$$ARGS)'" },
+                                "path": { "type": "string", "description": "Optional relative file/folder scope" },
+                                "ext": { "type": "string", "description": "Optional file extension filter e.g. 'rs', 'ts'" },
+                                "max_results": { "type": "integer" }
+                            },
+                            "required": ["pattern"]
+                        }
                     }
                 }
             },
@@ -273,6 +316,21 @@ pub fn mcp_tools_list() -> Value {
                             "required": ["path", "edits"]
                         }
                     },
+                    "ast_rewrites": {
+                        "type": "array",
+                        "description": "Up to 4 structural AST multi-file rewrites using $VAR / $$$ metavariables (set dry_run=true to preview unified diff without disk writes)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "pattern": { "type": "string" },
+                                "replace": { "type": "string" },
+                                "path": { "type": "string", "description": "Optional relative file/folder scope" },
+                                "ext": { "type": "string", "description": "Optional extension filter e.g. 'rs', 'ts'" },
+                                "dry_run": { "type": "boolean", "description": "Preview diff without writing to disk (default false)" }
+                            },
+                            "required": ["pattern", "replace"]
+                        }
+                    },
                     "post_check_lsp": {
                         "type": "boolean",
                         "description": "Run warm-only fast LSP diagnostic check on edited files (skips without cold-start if server is not already warm)"
@@ -290,8 +348,7 @@ pub fn mcp_tools_list() -> Value {
                         "type": "integer",
                         "description": "Auto-promote verification to background job after N seconds (1-25; default 18 on WebMCP)"
                     }
-                },
-                "required": ["files"]
+                }
             },
             "annotations": {
                 "readOnlyHint": false,
@@ -904,20 +961,6 @@ pub fn mcp_tools_list_for_profile(
             })
             .collect(),
         McpToolProfile::Compact => {
-            const COMPACT_TOOLS: &[&str] = &[
-                "list_workspaces",
-                "discover_tools",
-                "batch_inspect",
-                "multi_surgical_edit",
-                "write_file_jailed",
-                "file_ops",
-                "run_command",
-                "git_ops",
-                "lsp_query",
-                "session_checkpoint",
-            ];
-            const SKILL_TOOLS: &[&str] = &["list_skills", "load_skill", "read_skill_resource"];
-
             all.into_iter()
                 .filter(|t| {
                     let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1052,5 +1095,127 @@ pub(crate) fn requires_hitl_in_safe_edit(tool_name: &str, args: &Value, is_read_
             "commit" | "worktree_remove"
         ),
         _ => false,
+    }
+}
+
+fn builtin_tool_meta(name: &str) -> Option<(&'static str, &'static str, &'static str, Option<&'static str>)> {
+    // Returns (short_tag, owner_pack, category, legacy_of)
+    match name {
+        // Core Platform tools (cross-pack)
+        "list_workspaces" => Some(("Mounted repos", "core", "workspace", None)),
+        "core_handoff_propose" => Some(("Cross-pack handoff", "core", "handoff", None)),
+        "core_handoff_list" => Some(("Staged handoffs", "core", "handoff", None)),
+        "discover_tools" => Some(("On-demand tool search", "core", "discovery", None)),
+        "memory_ops" => Some(("Memory & traces", "core", "memory", None)),
+        "session_checkpoint" => Some(("Session & handoff state", "core", "session", None)),
+        "list_skills" => Some(("Discover SKILL.md", "core", "skills", None)),
+        "load_skill" => Some(("Progressive load", "core", "skills", None)),
+        "read_skill_resource" => Some(("Skill references", "core", "skills", None)),
+        "spawn_subagent" => Some(("Local subagent", "core", "agent", None)),
+        "delegate_local_agent" => Some(("WebMCP delegation", "core", "agent", None)),
+
+        // CodeAir Pack tools (software engineering)
+        "batch_inspect" => Some(("Parallel inspect", "code", "inspect", None)),
+        "multi_surgical_edit" => Some(("Atomic multi-file", "code", "edit", None)),
+        "write_file_jailed" => Some(("Snapshot rollback", "code", "edit", None)),
+        "file_ops" => Some(("Mkdir / Move / Delete", "code", "fs", None)),
+        "git_ops" => Some(("Structured Git ops", "code", "git", None)),
+        "lsp_query" => Some(("Unified LSP & AST", "code", "lsp", None)),
+        "run_command" => Some(("Unified shell & jobs", "code", "shell", None)),
+        "upsert_artifact" => Some(("Plan / Tasks / Walkthrough", "code", "planning", None)),
+        "request_plan_approval" => Some(("HITL plan review", "code", "planning", None)),
+
+        // CodeAir granular / legacy tools (Full profile)
+        "project_overview" => Some(("Tree + Git status", "code", "inspect", Some("batch_inspect"))),
+        "smart_search" => Some(("Ripgrep + 2-line ctx", "code", "inspect", Some("batch_inspect"))),
+        "read_file_range" => Some(("Cross-repo slice", "code", "inspect", Some("batch_inspect"))),
+        "find_files" => Some(("Glob & metadata", "code", "inspect", Some("batch_inspect"))),
+        "code_outline" => Some(("AST symbol map", "code", "inspect", Some("batch_inspect"))),
+        "read_symbol" => Some(("AST symbol body", "code", "inspect", Some("batch_inspect"))),
+        "surgical_edit" => Some(("Block diff replace", "code", "edit", Some("multi_surgical_edit"))),
+        "patch_and_verify" => Some(("Edit + async verify", "code", "edit", Some("multi_surgical_edit"))),
+        "lsp_diagnostics" => Some(("LSP errors & warnings", "code", "lsp", Some("lsp_query"))),
+        "lsp_definition" => Some(("Jump to definition", "code", "lsp", Some("lsp_query"))),
+        "lsp_references" => Some(("Cross-file references", "code", "lsp", Some("lsp_query"))),
+        "lsp_hover" => Some(("Type & docs hover", "code", "lsp", Some("lsp_query"))),
+        "run_command_compressed" => Some(("Auto-promote log", "code", "shell", Some("run_command"))),
+        "start_command_job" => Some(("Async background job", "code", "shell", Some("run_command"))),
+        "poll_command_job" => Some(("Incremental job log", "code", "shell", Some("run_command"))),
+        "stop_command_job" => Some(("Terminate background job", "code", "shell", Some("run_command"))),
+        _ => None,
+    }
+}
+
+/// Returns the structured UI catalog for every built-in MCP tool in `mcp_tools_list()`.
+pub fn builtin_tools_catalog() -> Vec<BuiltinToolSummary> {
+    let tools = match mcp_tools_list() {
+        Value::Array(arr) => arr,
+        _ => Vec::new(),
+    };
+    tools
+        .into_iter()
+        .filter_map(|tool| {
+            let name = tool.get("name")?.as_str()?.to_string();
+            let description = tool
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let read_only = tool
+                .get("annotations")
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let (short_tag, owner_pack, category, legacy_of) =
+                builtin_tool_meta(&name).unwrap_or(("Built-in tool", "core", "general", None));
+            let is_skill_tool = SKILL_TOOLS.contains(&name.as_str());
+            let in_compact = COMPACT_TOOLS.contains(&name.as_str()) || is_skill_tool;
+            Some(BuiltinToolSummary {
+                name,
+                short_tag: short_tag.to_string(),
+                description,
+                owner_pack: owner_pack.to_string(),
+                category: category.to_string(),
+                in_compact,
+                is_skill_tool,
+                read_only,
+                legacy_of: legacy_of.map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_tools_catalog_matches_mcp_tools_list_without_drift() {
+        let raw = mcp_tools_list();
+        let raw_arr = raw.as_array().expect("mcp_tools_list must return array");
+        let catalog = builtin_tools_catalog();
+        assert_eq!(catalog.len(), raw_arr.len());
+
+        let mut seen = std::collections::HashSet::new();
+        for entry in &catalog {
+            assert!(
+                seen.insert(entry.name.as_str()),
+                "duplicate tool in catalog: {}",
+                entry.name
+            );
+            assert!(
+                builtin_tool_meta(&entry.name).is_some(),
+                "missing explicit builtin_tool_meta entry for {}",
+                entry.name
+            );
+            assert!(
+                matches!(entry.owner_pack.as_str(), "core" | "code"),
+                "unexpected owner_pack '{}' for {}",
+                entry.owner_pack,
+                entry.name
+            );
+        }
+        assert!(catalog.iter().any(|t| t.owner_pack == "core"));
+        assert!(catalog.iter().any(|t| t.owner_pack == "code"));
     }
 }
