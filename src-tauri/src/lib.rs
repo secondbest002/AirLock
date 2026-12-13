@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod agy_bridge;
 pub mod approval_channel;
 pub mod artifacts;
