@@ -60,9 +60,11 @@ describe("MCP Client Presets — ChatGPT Web & Dots (Jalur 1)", () => {
     expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&surface=core");
     expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=code");
     expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=notebook");
+    expect(gemini.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=image");
 
     const chatgpt = generateClientPreset("chatgpt-dots", snap, true);
     expect(chatgpt.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=notebook");
+    expect(chatgpt.content).toContain("https://airlock.example.ts.net/mcp?profile=compact&mode=task&pack=image");
     expect(chatgpt.content).not.toContain("super_secret_token_should_not_leak");
   });
 });
@@ -84,7 +86,7 @@ describe("MCP Client Presets — Structured Picker Items", () => {
     }
   });
 
-  it("splits gemini-web into 3 primary and 7 advanced clean single-line copy items with masked secrets", () => {
+  it("splits gemini-web into 3 primary and 8 advanced clean single-line copy items with masked secrets", () => {
     const snap = makeMockSnap("https://airlock.example.ts.net/");
     const gemini = generateClientPreset("gemini-web", snap, true);
 
@@ -92,7 +94,7 @@ describe("MCP Client Presets — Structured Picker Items", () => {
     const advanced = gemini.items.filter((item) => Boolean(item.advanced));
 
     expect(primary).toHaveLength(3);
-    expect(advanced).toHaveLength(7);
+    expect(advanced).toHaveLength(8);
     expect(gemini.tunnelMissing).toBe(false);
     expect(gemini.warning).toBeUndefined();
 
@@ -126,7 +128,7 @@ describe("MCP Client Presets — Structured Picker Items", () => {
     expect(quick.warning).toContain("Cloudflare Quick Tunnel");
   });
 
-  it("splits chatgpt-dots into 4 primary and 2 advanced items without token leakage", () => {
+  it("splits chatgpt-dots into 4 primary and 3 advanced items without token leakage", () => {
     const snap = makeMockSnap("https://airlock.example.ts.net/");
     const chatgpt = generateClientPreset("chatgpt-dots", snap, true);
 
@@ -134,7 +136,7 @@ describe("MCP Client Presets — Structured Picker Items", () => {
     const advanced = chatgpt.items.filter((item) => Boolean(item.advanced));
 
     expect(primary).toHaveLength(4);
-    expect(advanced).toHaveLength(2);
+    expect(advanced).toHaveLength(3);
     expect(chatgpt.tunnelMissing).toBe(false);
     expect(chatgpt.warning).toBeUndefined();
 

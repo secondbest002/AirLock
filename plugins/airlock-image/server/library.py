@@ -1,0 +1,475 @@
+"""Core ImageAir asset indexing, FTS5 search, ImageHash deduplication, and adaptive thumbnail cache."""
+
+from __future__ import annotations
+
+import base64
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import imagehash
+from PIL import Image
+
+from db import ImageAirDB, build_fts_query, new_id, upsert_asset_fts, utc_now
+from hygiene import EXT_TO_FORMAT, HygieneError, MAX_IMAGE_PIXELS, validate_and_inspect
+from versions import VersionStore
+
+MAX_THUMB_PX = 512
+DEFAULT_MAX_THUMB_BYTES = 75_000  # Keep well below ~80 KB MCP payload budget
+
+
+def compute_phash(path: Path, fmt: str) -> str:
+    """Compute 64-bit perceptual hash hex string for raster images; empty string for SVG."""
+    if fmt.upper() == "SVG":
+        return ""
+    prev_limit = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with Image.open(path) as img:
+            return str(imagehash.phash(img))
+    finally:
+        Image.MAX_IMAGE_PIXELS = prev_limit
+
+
+def phash_distance(hex_a: str, hex_b: str) -> int:
+    """Compute Hamming distance between two ImageHash hex strings."""
+    return int(imagehash.hex_to_hash(hex_a) - imagehash.hex_to_hash(hex_b))
+
+
+def _row_to_asset_dto(row: Any, version_count: int | None = None) -> dict[str, Any]:
+    dto: dict[str, Any] = {
+        "asset_id": row["id"],
+        "title": row["title"],
+        "rel_path": row["rel_path"],
+        "current_version_id": row["current_version_id"],
+        "format": row["format"],
+        "width": row["width"],
+        "height": row["height"],
+        "aspect_ratio": row["aspect_ratio"],
+        "has_alpha": bool(row["has_alpha"]),
+        "c2pa_status": row["c2pa_status"],
+        "generator_tag": row["generator_tag"],
+        "phash": row["phash"],
+        "tags": json.loads(row["tags_json"] or "[]"),
+        "notes": row["notes"],
+        "bible_id": row["bible_id"],
+        "trashed_at": row["trashed_at"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+    if version_count is not None:
+        dto["version_count"] = version_count
+    return dto
+
+
+class ImageLibrary:
+    """Indexes, searches, inspects, deduplicates, and thumbnails local visual assets."""
+
+    def __init__(self, db: ImageAirDB, versions: VersionStore | None = None) -> None:
+        self.db = db
+        self.versions = versions or VersionStore(db)
+
+    def _ensure_in_library(self, src: Path) -> tuple[Path, str]:
+        resolved_src = src.resolve()
+        try:
+            rel = resolved_src.relative_to(self.db.library_root)
+            return resolved_src, rel.as_posix()
+        except ValueError:
+            # Copy external file into library root with collision-safe name
+            dst = self.db.library_root / src.name
+            stem, suffix = src.stem, src.suffix
+            counter = 1
+            while dst.exists():
+                dst = self.db.library_root / f"{stem}_{counter}{suffix}"
+                counter += 1
+            shutil.copy2(resolved_src, dst)
+            return dst, dst.relative_to(self.db.library_root).as_posix()
+
+    def index_file(
+        self,
+        path: Path | str,
+        *,
+        title: str | None = None,
+        tags: list[str] | None = None,
+        notes: str = "",
+        bible_id: str | None = None,
+        generator_tag: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate, index, and snapshot v0 immutable blob for an image file."""
+        src = Path(path)
+        info = validate_and_inspect(src)
+        lib_path, rel_path = self._ensure_in_library(src)
+        phash = compute_phash(lib_path, info.format)
+        now = utc_now()
+
+        with self.db.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM assets WHERE rel_path = ?",
+                (rel_path,),
+            ).fetchone()
+            if existing:
+                return _row_to_asset_dto(existing)
+
+            asset_id = new_id("ast")
+            version_id = new_id("ver")
+            blob = self.versions.store_blob(lib_path, info.format, info.sha256)
+            rel_blob = blob.relative_to(self.db.library_root).as_posix()
+            eff_title = (title or lib_path.stem).strip() or lib_path.name
+            eff_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
+            eff_gen = generator_tag or info.generator_tag
+
+            conn.execute(
+                """
+                INSERT INTO assets (
+                    id, title, rel_path, current_version_id, format, width, height,
+                    aspect_ratio, has_alpha, c2pa_status, generator_tag, phash,
+                    tags_json, notes, bible_id, trashed_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    asset_id,
+                    eff_title,
+                    rel_path,
+                    version_id,
+                    info.format,
+                    info.width,
+                    info.height,
+                    info.aspect_ratio,
+                    1 if info.has_alpha else 0,
+                    info.c2pa_status,
+                    eff_gen,
+                    phash,
+                    json.dumps(eff_tags),
+                    notes,
+                    bible_id,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO versions (
+                    id, asset_id, version_num, sha256, blob_path, width, height, format,
+                    generator_tag, prompt_id, prompt_snapshot, pinned_refs_json, note, created_at
+                ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, '', '[]', 'Initial ingest', ?)
+                """,
+                (
+                    version_id,
+                    asset_id,
+                    info.sha256,
+                    rel_blob,
+                    info.width,
+                    info.height,
+                    info.format,
+                    eff_gen,
+                    now,
+                ),
+            )
+            upsert_asset_fts(conn, asset_id, eff_title, eff_tags, prompt_text="", notes=notes)
+            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+
+        return _row_to_asset_dto(row, version_count=1)
+
+    def scan_library(self, subdir: str = "") -> dict[str, Any]:
+        """Recursively scan the library folder and index any newly discovered valid images."""
+        root = (self.db.library_root / subdir).resolve() if subdir else self.db.library_root
+        indexed: list[str] = []
+        skipped: list[str] = []
+        errors: list[dict[str, str]] = []
+
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
+            rel_parts = path.relative_to(self.db.library_root).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            if path.suffix.lower() not in EXT_TO_FORMAT:
+                continue
+
+            rel_posix = path.relative_to(self.db.library_root).as_posix()
+            with self.db.connect() as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM assets WHERE rel_path = ?",
+                    (rel_posix,),
+                ).fetchone()
+            if exists:
+                skipped.append(rel_posix)
+                continue
+
+            try:
+                dto = self.index_file(path)
+                indexed.append(dto["asset_id"])
+            except HygieneError as exc:
+                errors.append({"path": rel_posix, "code": exc.code, "message": exc.message})
+
+        return {
+            "indexed_count": len(indexed),
+            "indexed_ids": indexed,
+            "skipped_count": len(skipped),
+            "error_count": len(errors),
+            "errors": errors,
+        }
+
+    def list_assets(
+        self,
+        *,
+        fmt: str | None = None,
+        generator_tag: str | None = None,
+        tag: str | None = None,
+        bible_id: str | None = None,
+        include_trashed: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_trashed:
+            clauses.append("trashed_at IS NULL")
+        if fmt:
+            clauses.append("format = ?")
+            params.append(fmt.upper())
+        if generator_tag:
+            clauses.append("generator_tag = ?")
+            params.append(generator_tag)
+        if bible_id:
+            clauses.append("bible_id = ?")
+            params.append(bible_id)
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM assets {where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        with self.db.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        results = [_row_to_asset_dto(r) for r in rows]
+        if tag:
+            tag_lower = tag.lower()
+            results = [r for r in results if any(t.lower() == tag_lower for t in r["tags"])]
+        return results
+
+    def search_assets(
+        self,
+        query: str,
+        *,
+        fmt: str | None = None,
+        generator_tag: str | None = None,
+        tag: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Full-text FTS5 search across title, tags, prompt_text, and notes with optional filters."""
+        fts_expr = build_fts_query(query)
+        if not fts_expr:
+            return self.list_assets(fmt=fmt, generator_tag=generator_tag, tag=tag, limit=limit)
+
+        clauses = ["a.trashed_at IS NULL", "assets_fts MATCH ?"]
+        params: list[Any] = [fts_expr]
+        if fmt:
+            clauses.append("a.format = ?")
+            params.append(fmt.upper())
+        if generator_tag:
+            clauses.append("a.generator_tag = ?")
+            params.append(generator_tag)
+
+        sql = f"""
+            SELECT a.*
+            FROM assets_fts
+            JOIN assets a ON a.id = assets_fts.asset_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY bm25(assets_fts), a.updated_at DESC
+            LIMIT ?
+        """
+        params.append(limit)
+
+        with self.db.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        results = [_row_to_asset_dto(r) for r in rows]
+        if tag:
+            tag_lower = tag.lower()
+            results = [r for r in results if any(t.lower() == tag_lower for t in r["tags"])]
+        return results
+
+    def inspect_asset(self, asset_id: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not row:
+                return None
+            vcount = conn.execute(
+                "SELECT COUNT(*) FROM versions WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()[0]
+            cur_ver = conn.execute(
+                "SELECT id, version_num, sha256, blob_path, prompt_snapshot, note FROM versions WHERE id = ?",
+                (row["current_version_id"],),
+            ).fetchone()
+
+        dto = _row_to_asset_dto(row, version_count=int(vcount))
+        if cur_ver:
+            dto["current_version"] = {
+                "version_id": cur_ver["id"],
+                "version_num": cur_ver["version_num"],
+                "sha256": cur_ver["sha256"],
+                "blob_path": cur_ver["blob_path"],
+                "prompt_snapshot": cur_ver["prompt_snapshot"],
+                "note": cur_ver["note"],
+            }
+        return dto
+
+    def find_duplicates(self, max_distance: int = 8) -> list[dict[str, Any]]:
+        """Cluster near-duplicate active assets by perceptual hash Hamming distance."""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, title, rel_path, phash, width, height, format
+                FROM assets
+                WHERE trashed_at IS NULL AND phash != ''
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+
+        n = len(rows)
+        if n < 2:
+            return []
+
+        hashes = [imagehash.hex_to_hash(r["phash"]) for r in rows]
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        pair_dist: dict[tuple[int, int], int] = {}
+        for i in range(n):
+            for j in range(i + 1, n):
+                dist = int(hashes[i] - hashes[j])
+                if dist <= max_distance:
+                    union(i, j)
+                    pair_dist[(i, j)] = dist
+
+        groups: dict[int, list[int]] = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(i)
+
+        clusters: list[dict[str, Any]] = []
+        for idx, members in enumerate(
+            sorted((m for m in groups.values() if len(m) > 1), key=len, reverse=True),
+            start=1,
+        ):
+            dists = [
+                pair_dist[(min(a, b), max(a, b))]
+                for a in members
+                for b in members
+                if a < b and (a, b) in pair_dist
+            ]
+            clusters.append(
+                {
+                    "cluster_id": f"dup_{idx:03d}",
+                    "count": len(members),
+                    "max_distance_found": max(dists) if dists else 0,
+                    "assets": [
+                        {
+                            "asset_id": rows[m]["id"],
+                            "title": rows[m]["title"],
+                            "rel_path": rows[m]["rel_path"],
+                            "width": rows[m]["width"],
+                            "height": rows[m]["height"],
+                            "format": rows[m]["format"],
+                            "phash": rows[m]["phash"],
+                        }
+                        for m in members
+                    ],
+                }
+            )
+        return clusters
+
+    def get_thumbnail(
+        self,
+        asset_id: str,
+        *,
+        max_px: int = MAX_THUMB_PX,
+        fmt: str = "WEBP",
+        max_bytes: int = DEFAULT_MAX_THUMB_BYTES,
+        include_base64: bool = False,
+    ) -> dict[str, Any]:
+        """Generate or return cached adaptive thumbnail (<= 512px, <= ~75 KB)."""
+        clamped_px = max(64, min(int(max_px), MAX_THUMB_PX))
+        out_fmt = fmt.upper()
+        if out_fmt not in ("WEBP", "JPEG", "JPG"):
+            out_fmt = "WEBP"
+        pil_fmt = "JPEG" if out_fmt in ("JPEG", "JPG") else "WEBP"
+        ext = ".jpg" if pil_fmt == "JPEG" else ".webp"
+
+        with self.db.connect() as conn:
+            asset = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not asset:
+                raise KeyError(f"Asset not found: {asset_id}")
+            ver = conn.execute(
+                "SELECT sha256, blob_path, format FROM versions WHERE id = ?",
+                (asset["current_version_id"],),
+            ).fetchone()
+
+        if not ver:
+            raise ValueError(f"Asset {asset_id} has no versioned blob.")
+
+        src_path = self.db.library_root / ver["blob_path"]
+        if ver["format"] == "SVG":
+            data = src_path.read_bytes()
+            result: dict[str, Any] = {
+                "asset_id": asset_id,
+                "format": "SVG",
+                "thumb_path": str(src_path),
+                "bytes": len(data),
+                "cached": True,
+            }
+            if include_base64 and len(data) <= max_bytes:
+                result["base64"] = base64.b64encode(data).decode("ascii")
+            return result
+
+        thumb_path = self.db.thumbs_dir / f"{ver['sha256']}_{clamped_px}{ext}"
+        cached = thumb_path.is_file()
+
+        if not cached:
+            prev_limit = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+            try:
+                with Image.open(src_path) as img:
+                    img.load()
+                    target_px = clamped_px
+                    for quality in (82, 68, 52, 38):
+                        work = img.copy()
+                        work.thumbnail((target_px, target_px), Image.Resampling.LANCZOS)
+                        if pil_fmt == "JPEG":
+                            work = work.convert("RGB")
+                        elif work.mode not in ("RGB", "RGBA"):
+                            work = work.convert("RGBA" if asset["has_alpha"] else "RGB")
+                        work.save(thumb_path, format=pil_fmt, quality=quality)
+                        if thumb_path.stat().st_size <= max_bytes:
+                            break
+                        target_px = max(128, int(target_px * 0.75))
+            finally:
+                Image.MAX_IMAGE_PIXELS = prev_limit
+
+        with Image.open(thumb_path) as timg:
+            tw, th = timg.size
+        size_bytes = thumb_path.stat().st_size
+        res: dict[str, Any] = {
+            "asset_id": asset_id,
+            "format": pil_fmt,
+            "width": tw,
+            "height": th,
+            "bytes": size_bytes,
+            "thumb_path": thumb_path.relative_to(self.db.library_root).as_posix(),
+            "cached": cached,
+        }
+        if include_base64:
+            res["base64"] = base64.b64encode(thumb_path.read_bytes()).decode("ascii")
+        return res

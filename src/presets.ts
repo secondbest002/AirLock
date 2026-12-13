@@ -243,6 +243,7 @@ export function generateClientPreset(
     const taskCoreUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=core`;
     const taskCodePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=code`;
     const taskNotebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
+    const taskImagePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=image`;
     const maskedToken = maskSecret(snap.auth_token);
 
     const warning = !tunnelBase
@@ -337,6 +338,15 @@ export function generateClientPreset(
           advanced: true,
         },
         {
+          id: "task-image-pack",
+          label: "Task Mode — ImageAir Pack",
+          description: "Domain pack ImageAir untuk aset visual, character bible & prompt studio.",
+          badge: "Pack",
+          badgeTone: "info",
+          copyValue: taskImagePackUrl,
+          advanced: true,
+        },
+        {
           id: "path-token",
           label: "Bearer Path Token (Non-OAuth)",
           description: "Alternatif tanpa OAuth dengan token disematkan di path URL.",
@@ -387,6 +397,9 @@ export function generateClientPreset(
         `# 9. Dedicated Task Mode — NotebookAir Pack (Academic Research & Skripsi):`,
         taskNotebookPackUrl,
         ``,
+        `# 10. Dedicated Task Mode — ImageAir Pack (Visual Asset & Multi-Generator Prompt Studio):`,
+        taskImagePackUrl,
+        ``,
         `# Bearer Header (opsional):`,
         `Authorization: Bearer ${snap.auth_token}`,
       ].join("\n"),
@@ -404,6 +417,7 @@ export function generateClientPreset(
     const hardcoreUrl = `${remoteBase}/mcp?profile=compact&mode=hardcore`;
     const fullUrl = `${remoteBase}/mcp?profile=full`;
     const notebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
+    const imagePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=image`;
 
     const warning = !tunnelBase
       ? "Remote Tunnel belum aktif. Aktifkan Cloudflare Named Tunnel (TUNNEL_TOKEN) atau Tailscale Funnel terlebih dahulu untuk URL HTTPS permanen."
@@ -480,6 +494,15 @@ export function generateClientPreset(
           copyValue: notebookPackUrl,
           advanced: true,
         },
+        {
+          id: "image-pack",
+          label: "ImageAir Pack",
+          description: "Domain pack ImageAir untuk aset visual, character bible & prompt studio.",
+          badge: "Pack",
+          badgeTone: "info",
+          copyValue: imagePackUrl,
+          advanced: true,
+        },
       ],
       content: [
         `# 1. Recommended — Dynamic Compact Profile (Mengikuti dropdown Mode UI AirLock):`,
@@ -499,6 +522,9 @@ export function generateClientPreset(
         ``,
         `# 6. Dedicated NotebookAir Pack (Academic Research & Skripsi):`,
         notebookPackUrl,
+        ``,
+        `# 7. Dedicated ImageAir Pack (Visual Asset & Multi-Generator Prompt Studio):`,
+        imagePackUrl,
         ``,
         `# Catatan Penting ChatGPT Web & Dots:`,
         `# - Pilih Authentication: OAuth (ChatGPT Web tidak mendukung static Bearer token pada Custom MCP Server).`,

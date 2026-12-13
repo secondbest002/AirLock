@@ -1,0 +1,1640 @@
+(function () {
+  "use strict";
+
+  const TAB_IDS = ["tab-library", "tab-prompt", "tab-sheet", "tab-process", "tab-tools"];
+  const PANEL_BY_TAB = {
+    "tab-library": "panel-library",
+    "tab-prompt": "panel-prompt",
+    "tab-sheet": "panel-sheet",
+    "tab-process": "panel-process",
+    "tab-tools": "panel-tools",
+  };
+  const DEFAULT_ROLES = [
+    "SUBJECT",
+    "OUTFIT",
+    "LIGHTING",
+    "BACKGROUND",
+    "COMPOSITION",
+    "PALETTE",
+    "ANGLE 45",
+    "PROFILE",
+    "DETAIL",
+  ];
+
+  const ACTIVE_TOOLS_META = [
+    { name: "image_library", badge: "RO · Compact", desc: "FTS5 search, browse, inspect, ImageHash dedup, <=512px thumbnail preview, and folder scan." },
+    { name: "image_bible", badge: "Compact", desc: "Character/Style/Product Bible: Canon Anchor, 4-6 ref slots, and Semantic Locking tokens." },
+    { name: "image_prompt", badge: "Compact", desc: "Calibrated Nano Banana 3 (6-block) & GPT Image 2.6 (Change/Preserve) prompt studio + Active Queue." },
+    { name: "image_ingest", badge: "Compact", desc: "Downloads + Win32 Clipboard watcher, staging inbox, SHA-256 dedup, accept & bind-to-prompt." },
+    { name: "image_contact_sheet", badge: "Compact", desc: "Role-tagged 2x2/3x2/3x3 contact sheets, 3-angle turnarounds, non-destructive markup & compare." },
+    { name: "image_process", badge: "Compact", desc: "Aspect-lock resize, format convert, EXIF/GPS strip, export presets, .pk3 packer & .mdl inspect." },
+    { name: "image_versions", badge: "Compact", desc: "Immutable SHA-256 version history, non-destructive rollback, reversible trash & handoff bundle." },
+  ];
+
+  const BUNDLED_SKILLS_META = [
+    { name: "prompt-craft-multigen", badge: "Skill", desc: "Job-first 6-block Nano Banana 3 briefs & labeled Change/Preserve GPT Image 2.6 prompts." },
+    { name: "character-style-consistency", badge: "Skill", desc: "Canon Anchor + 4-6 reference sweet spot + Semantic Locking token workflow." },
+    { name: "visual-curation-contact-sheet", badge: "Skill", desc: "Role-tagged reference grids, non-destructive callout markup & A/B curation." },
+    { name: "xash3d-hd-materials", badge: "Optional", desc: "Optional Xash3D FWGS HD TGA 24/32-bit, .mdl texture matcher & .pk3 packaging." },
+  ];
+
+  const CORE_TOOLS_META = [
+    { name: "list_workspaces", badge: "Core · RO", desc: "List mounted AirLock workspaces and guardrails." },
+    { name: "list_skills", badge: "Core · RO", desc: "Discover active workspace and plugin Agent Skills." },
+    { name: "load_skill", badge: "Core · RO", desc: "Progressive disclosure loader for SKILL.md." },
+    { name: "read_skill_resource", badge: "Core · RO", desc: "Read jailed reference guides inside a skill folder." },
+    { name: "session_checkpoint", badge: "Core", desc: "Save/load cross-session state and handoff prompts." },
+    { name: "memory_ops", badge: "Core", desc: "Workspace procedural memory read/write." },
+    { name: "handoff_create", badge: "Core", desc: "Transfer verified asset bundles to CodeAir or NotebookAir." },
+    { name: "pack_workspaces", badge: "Core", desc: "Isolated studio folder bindings for pack=image." },
+    { name: "audit_log", badge: "Core · RO", desc: "Inspect pack-scoped tool invocation telemetry." },
+  ];
+
+  const state = {
+    nonce: "",
+    namespace: "image",
+    workspaceId: "",
+    workspace: "",
+    packWorkspaces: { pack_id: "image", active_id: null, workspaces: [] },
+    activeTab: "tab-library",
+    requestSeq: 0,
+    watcherRunning: false,
+    inbox: [],
+    assets: [],
+    thumbs: new Map(),
+    selectedAssetId: "",
+    selectedAssetVersions: [],
+    selectedVersionId: "",
+    bibles: [],
+    activeBibleId: "",
+    activePromptId: "",
+    targetGenerator: "nano-banana-3",
+    jobMode: "create",
+    sheetGrid: "2x2",
+    sheetSlots: [],
+    sheetMarkups: [],
+    activeMarkupTool: "circle",
+    drawing: null,
+    pendingCalloutPos: null,
+    exportPreset: "web-social-clean",
+    batchQueueIds: [],
+  };
+
+  const pendingRequests = new Map();
+  let toastTimer = null;
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function showToast(msg, isError) {
+    const el = byId("ia-toast");
+    if (!el) return;
+    el.textContent = String(msg || "");
+    el.style.borderColor = isError ? "var(--accent)" : "var(--border-strong)";
+    el.removeAttribute("hidden");
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      el.setAttribute("hidden", "");
+    }, 3600);
+  }
+
+  function makePill(text, extraClass) {
+    const span = document.createElement("span");
+    span.className = "ia-pill" + (extraClass ? " " + extraClass : "");
+    span.textContent = text;
+    return span;
+  }
+
+  function nextRequestId() {
+    state.requestSeq += 1;
+    return "ia-req-" + String(state.requestSeq) + "-" + String(Date.now());
+  }
+
+  function postToHost(payload) {
+    if (!window.parent || window.parent === window) return;
+    window.parent.postMessage(payload, "*");
+  }
+
+  function callHost(type, extraPayload, timeoutMs) {
+    if (!state.nonce) {
+      return Promise.reject(new Error("Host handshake has not completed yet."));
+    }
+    const requestId = nextRequestId();
+    const limitMs = typeof timeoutMs === "number" ? timeoutMs : 30000;
+
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingRequests.delete(requestId);
+        reject(new Error("Host request timed out: " + type));
+      }, limitMs);
+
+      pendingRequests.set(requestId, { resolve, reject, timer });
+      postToHost(
+        Object.assign(
+          { type, nonce: state.nonce, requestId },
+          extraPayload || {}
+        )
+      );
+    });
+  }
+
+  async function invokeTool(tool, args) {
+    const toolName = state.namespace + "__" + tool;
+    const payloadArgs = Object.assign({}, args || {});
+    if (state.workspace && !payloadArgs.library_root) {
+      payloadArgs.library_root = state.workspace;
+    }
+    const result = await callHost("airlock:invoke_pack_tool", {
+      toolName,
+      args: payloadArgs,
+      workspace: state.workspace || null,
+    });
+    const rawText = result && typeof result.text === "string" ? result.text : "{}";
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (_err) {
+      parsed = { raw: rawText };
+    }
+    if (result && result.is_error) {
+      throw new Error((parsed && parsed.error) || rawText || "Tool call failed.");
+    }
+    if (parsed && parsed.error && !parsed.status) {
+      throw new Error(parsed.error);
+    }
+    return parsed;
+  }
+
+  function applyTheme(data) {
+    const root = document.documentElement;
+    if (data.colorScheme === "light" || data.colorScheme === "dark") {
+      root.setAttribute("data-color-scheme", data.colorScheme);
+    }
+    if (data.density === "compact" || data.density === "default") {
+      root.setAttribute("data-density", data.density);
+    }
+    if (data.cssVars && typeof data.cssVars === "object") {
+      Object.entries(data.cssVars).forEach(([key, val]) => {
+        if (typeof key === "string" && key.startsWith("--") && typeof val === "string") {
+          root.style.setProperty(key, val);
+        }
+      });
+    }
+  }
+
+  function updateContextualStatusPill() {
+    const dot = byId("status-dot");
+    const text = byId("status-pill-text");
+    if (!dot || !text) return;
+
+    const pendingCount = state.inbox.length;
+    const watcherText = state.watcherRunning ? "Watcher: Active" : "Watcher: Paused";
+
+    if (state.activeTab === "tab-library") {
+      text.textContent = watcherText + " · " + String(pendingCount) + " New";
+      dot.classList.toggle("ia-dot-ok", state.watcherRunning);
+    } else if (state.activeTab === "tab-prompt") {
+      text.textContent = watcherText;
+      dot.classList.toggle("ia-dot-ok", state.watcherRunning);
+    } else if (state.activeTab === "tab-sheet") {
+      const label = state.sheetGrid.replace("x", "×");
+      text.textContent = label + " Grid · 2048px";
+      dot.classList.add("ia-dot-ok");
+    } else if (state.activeTab === "tab-process") {
+      text.textContent = String(state.batchQueueIds.length) + " Assets Queued";
+      dot.classList.toggle("ia-dot-ok", state.batchQueueIds.length > 0);
+    } else {
+      text.textContent = "MCP: Ready · 7 Tools";
+      dot.classList.add("ia-dot-ok");
+    }
+  }
+
+  function activateTab(tabId, focusTab) {
+    if (!PANEL_BY_TAB[tabId]) return;
+    state.activeTab = tabId;
+
+    TAB_IDS.forEach((id) => {
+      const btn = byId(id);
+      const panel = byId(PANEL_BY_TAB[id]);
+      const selected = id === tabId;
+      if (btn) {
+        btn.setAttribute("aria-selected", selected ? "true" : "false");
+        btn.tabIndex = selected ? 0 : -1;
+        if (selected && focusTab) btn.focus();
+      }
+      if (panel) {
+        if (selected) {
+          panel.removeAttribute("hidden");
+        } else {
+          panel.setAttribute("hidden", "until-found");
+        }
+      }
+    });
+
+    updateContextualStatusPill();
+    if (tabId === "tab-sheet") {
+      resizeMarkupCanvas();
+      redrawMarkupCanvas();
+    }
+  }
+
+  function bindTabs() {
+    TAB_IDS.forEach((tabId, index) => {
+      const btn = byId(tabId);
+      if (!btn) return;
+      btn.addEventListener("click", () => activateTab(tabId, false));
+      btn.addEventListener("keydown", (event) => {
+        let nextIndex = null;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % TAB_IDS.length;
+        else if (event.key === "ArrowLeft") nextIndex = (index - 1 + TAB_IDS.length) % TAB_IDS.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = TAB_IDS.length - 1;
+        if (nextIndex !== null) {
+          event.preventDefault();
+          activateTab(TAB_IDS[nextIndex], true);
+        }
+      });
+
+      const panel = byId(PANEL_BY_TAB[tabId]);
+      if (panel) {
+        panel.addEventListener("beforematch", () => activateTab(tabId, false));
+      }
+    });
+  }
+
+  function applyPackWorkspaces(pwState) {
+    const select = byId("ws-select");
+    const pathHint = byId("ws-path-hint");
+    const removeBtn = byId("btn-remove-ws");
+    if (!select) return;
+
+    const normalized =
+      pwState && Array.isArray(pwState.workspaces)
+        ? pwState
+        : { pack_id: "image", active_id: null, workspaces: [] };
+    state.packWorkspaces = normalized;
+
+    const list = normalized.workspaces;
+    const nodes = [];
+    if (list.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Studio Library";
+      nodes.push(opt);
+      state.workspaceId = "";
+      state.workspace = "";
+      if (pathHint) pathHint.textContent = "Click + Folder to bind an ImageAir library";
+      if (removeBtn) removeBtn.setAttribute("hidden", "");
+    } else {
+      const activeEntry = list.find((w) => w.id === normalized.active_id) || list[0];
+      list.forEach((ws) => {
+        const opt = document.createElement("option");
+        opt.value = ws.id;
+        opt.textContent = ws.name + (ws.exists === false ? " (missing)" : "");
+        nodes.push(opt);
+      });
+      state.workspaceId = activeEntry.id;
+      state.workspace = activeEntry.path;
+      if (pathHint) {
+        pathHint.textContent = activeEntry.path;
+        pathHint.title = activeEntry.path;
+      }
+      if (removeBtn) removeBtn.removeAttribute("hidden");
+    }
+    select.replaceChildren(...nodes);
+    select.value = state.workspaceId;
+  }
+
+  async function handleAddWorkspaceFolder() {
+    const btn = byId("btn-add-ws");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callHost("airlock:pick_pack_workspace_folder", {}, 120000);
+      if (res && !res.cancelled && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        showToast("Studio Library folder bound.");
+        await loadAllData();
+      }
+    } catch (err) {
+      showToast("Failed to add folder: " + String(err.message || err), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleSelectWorkspace(workspaceId) {
+    if (!workspaceId) return;
+    try {
+      const res = await callHost("airlock:set_active_pack_workspace", { workspaceId });
+      if (res && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        await loadAllData();
+      }
+    } catch (err) {
+      showToast("Failed to switch library: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleRemoveWorkspace() {
+    if (!state.workspaceId) return;
+    try {
+      const res = await callHost("airlock:remove_pack_workspace", { workspaceId: state.workspaceId });
+      if (res && res.packWorkspaces) {
+        applyPackWorkspaces(res.packWorkspaces);
+        await loadAllData();
+      }
+    } catch (err) {
+      showToast("Failed to unbind folder: " + String(err.message || err), true);
+    }
+  }
+
+  /* ================= TAB 1: LIBRARY & AUTO-INGEST ================= */
+
+  async function loadWatcherAndInbox() {
+    try {
+      const st = await invokeTool("image_ingest", { op: "status" });
+      state.watcherRunning = Boolean(st && st.running);
+      const inboxRes = await invokeTool("image_ingest", { op: "inbox_list", status_filter: "pending", limit: 20 });
+      state.inbox = Array.isArray(inboxRes.items) ? inboxRes.items : [];
+    } catch (_err) {
+      state.inbox = [];
+    }
+    renderInbox();
+    updateContextualStatusPill();
+  }
+
+  function renderInbox() {
+    const listEl = byId("inbox-list");
+    const countPill = byId("inbox-count-pill");
+    const toggleBtn = byId("btn-toggle-watcher");
+    if (countPill) countPill.textContent = String(state.inbox.length) + " pending";
+    if (toggleBtn) toggleBtn.textContent = state.watcherRunning ? "Pause Watcher" : "Start Watcher";
+    if (!listEl) return;
+
+    if (state.inbox.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "ia-empty-inline";
+      empty.textContent = state.watcherRunning
+        ? "Watcher active. New Downloads or Clipboard images from Gemini / ChatGPT will appear here."
+        : "Watcher paused. Click Start Watcher or Scan Folder to index local visual assets.";
+      listEl.replaceChildren(empty);
+      return;
+    }
+
+    const rows = state.inbox.map((item) => {
+      const row = document.createElement("div");
+      row.className = "ia-inbox-item";
+
+      const meta = document.createElement("div");
+      meta.className = "ia-inbox-meta";
+      const name = document.createElement("span");
+      name.className = "ia-mono";
+      name.textContent = item.filename || item.ingest_id;
+      meta.appendChild(name);
+
+      const badgeText = [
+        item.detected_generator || item.source || "manual",
+        item.format || "IMG",
+        item.c2pa_present ? "C2PA" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      meta.appendChild(makePill(badgeText, "ia-pill-mono"));
+
+      const actions = document.createElement("div");
+      actions.className = "ia-btn-row";
+
+      const bindBtn = document.createElement("button");
+      bindBtn.type = "button";
+      bindBtn.className = "ia-btn ia-btn-primary ia-btn-xs";
+      bindBtn.textContent = "Bind to Prompt";
+      bindBtn.addEventListener("click", () => handleIngestAction("bind_to_prompt", item.ingest_id));
+
+      const acceptBtn = document.createElement("button");
+      acceptBtn.type = "button";
+      acceptBtn.className = "ia-btn ia-btn-secondary ia-btn-xs";
+      acceptBtn.textContent = "Accept";
+      acceptBtn.addEventListener("click", () => handleIngestAction("accept", item.ingest_id));
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "ia-btn ia-btn-ghost ia-btn-xs";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.addEventListener("click", () => handleIngestAction("dismiss", item.ingest_id));
+
+      actions.append(bindBtn, acceptBtn, dismissBtn);
+      row.append(meta, actions);
+      return row;
+    });
+
+    listEl.replaceChildren(...rows);
+  }
+
+  async function toggleWatcher() {
+    try {
+      const op = state.watcherRunning ? "stop_watcher" : "start_watcher";
+      await invokeTool("image_ingest", { op });
+      await loadWatcherAndInbox();
+      showToast(state.watcherRunning ? "Auto-Ingest Watcher started." : "Auto-Ingest Watcher paused.");
+    } catch (err) {
+      showToast("Watcher toggle failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleIngestAction(op, ingestId) {
+    try {
+      const args = { op, ingest_id: ingestId };
+      if (op === "bind_to_prompt" && state.activePromptId) {
+        args.prompt_id = state.activePromptId;
+      }
+      await invokeTool("image_ingest", args);
+      showToast("Ingest item updated (" + op + ").");
+      await Promise.all([loadWatcherAndInbox(), loadAssets()]);
+    } catch (err) {
+      showToast("Ingest action failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function loadAssets() {
+    const q = (byId("library-search")?.value || "").trim();
+    const fmt = byId("filter-format")?.value || "";
+    const gen = byId("filter-generator")?.value || "";
+
+    const args = { op: q || fmt || gen ? "search" : "list", limit: 60 };
+    if (q) args.query = q;
+    if (fmt) args.format = fmt;
+    if (gen) args.generator_tag = gen;
+
+    try {
+      const res = await invokeTool("image_library", args);
+      state.assets = Array.isArray(res.assets) ? res.assets : Array.isArray(res.items) ? res.items : [];
+    } catch (_err) {
+      state.assets = [];
+    }
+    renderAssetGrid();
+    if (state.selectedAssetId) {
+      const stillExists = state.assets.some((a) => a.asset_id === state.selectedAssetId);
+      if (stillExists) {
+        await loadInspector(state.selectedAssetId);
+      } else {
+        state.selectedAssetId = "";
+        renderInspectorEmpty();
+      }
+    }
+  }
+
+  async function fetchThumbDataUrl(assetId) {
+    if (state.thumbs.has(assetId)) return state.thumbs.get(assetId);
+    try {
+      const res = await invokeTool("image_library", {
+        op: "preview",
+        asset_id: assetId,
+        max_px: 384,
+        include_base64: true,
+      });
+      if (res && res.base64_webp) {
+        const uri = "data:image/webp;base64," + res.base64_webp;
+        state.thumbs.set(assetId, uri);
+        return uri;
+      }
+      if (res && res.data_url) {
+        state.thumbs.set(assetId, res.data_url);
+        return res.data_url;
+      }
+    } catch (_err) {
+      // ignore preview errors for non-raster or missing files
+    }
+    return "";
+  }
+
+  function renderAssetGrid() {
+    const grid = byId("asset-grid");
+    if (!grid) return;
+
+    if (state.assets.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "ia-empty-state";
+      empty.textContent = "No visual assets indexed yet. Bind a studio folder and click Scan Folder, or ingest images via Watcher.";
+      grid.replaceChildren(empty);
+      return;
+    }
+
+    const cards = state.assets.map((asset) => {
+      const card = document.createElement("article");
+      card.className = "ia-asset-card" + (asset.asset_id === state.selectedAssetId ? " is-selected" : "");
+      card.tabIndex = 0;
+
+      const thumbWrap = document.createElement("div");
+      const hasAlpha = asset.format === "PNG" || asset.format === "TGA" || asset.has_alpha;
+      thumbWrap.className = "ia-card-thumb-wrap" + (hasAlpha ? " ia-checkerboard" : "");
+
+      const img = document.createElement("img");
+      img.className = "ia-card-thumb-img";
+      img.alt = asset.title || asset.asset_id;
+      img.hidden = true;
+
+      const fallback = document.createElement("span");
+      fallback.className = "ia-thumb-fallback";
+      fallback.textContent = asset.format || "IMG";
+      thumbWrap.append(img, fallback);
+
+      fetchThumbDataUrl(asset.asset_id).then((uri) => {
+        if (uri) {
+          img.src = uri;
+          img.hidden = false;
+          fallback.hidden = true;
+        }
+      });
+
+      const body = document.createElement("div");
+      body.className = "ia-card-body";
+
+      const title = document.createElement("div");
+      title.className = "ia-card-title";
+      title.textContent = asset.title || asset.asset_id;
+
+      const pills = document.createElement("div");
+      pills.className = "ia-card-pills";
+      pills.appendChild(makePill("v" + String(asset.version_count || 1), "ia-pill-mono"));
+      if (asset.format) pills.appendChild(makePill(asset.format, "ia-pill-mono"));
+      if (asset.c2pa_present) pills.appendChild(makePill("C2PA", "ia-pill-mono"));
+
+      body.append(title, pills);
+      card.append(thumbWrap, body);
+
+      const selectFn = () => {
+        state.selectedAssetId = asset.asset_id;
+        renderAssetGrid();
+        loadInspector(asset.asset_id);
+      };
+      card.addEventListener("click", selectFn);
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectFn();
+        }
+      });
+      return card;
+    });
+
+    grid.replaceChildren(...cards);
+  }
+
+  function renderInspectorEmpty() {
+    byId("inspector-empty")?.removeAttribute("hidden");
+    byId("inspector-body")?.setAttribute("hidden", "");
+    const badge = byId("inspector-version-badge");
+    if (badge) badge.textContent = "—";
+  }
+
+  async function loadInspector(assetId) {
+    try {
+      const [detail, verRes] = await Promise.all([
+        invokeTool("image_library", { op: "inspect", asset_id: assetId }),
+        invokeTool("image_versions", { op: "list", asset_id: assetId }),
+      ]);
+      const asset = detail.asset || detail;
+      const versions = Array.isArray(verRes.versions) ? verRes.versions : [];
+      state.selectedAssetVersions = versions;
+      state.selectedVersionId = versions[0] ? versions[0].version_id : "";
+
+      byId("inspector-empty")?.setAttribute("hidden", "");
+      byId("inspector-body")?.removeAttribute("hidden");
+
+      const previewBox = byId("inspector-preview-box");
+      if (previewBox) {
+        const alpha = asset.format === "PNG" || asset.format === "TGA" || asset.has_alpha;
+        previewBox.classList.toggle("ia-checkerboard", Boolean(alpha));
+      }
+
+      const thumbImg = byId("inspector-thumb");
+      const thumbFallback = byId("inspector-thumb-fallback");
+      const uri = await fetchThumbDataUrl(assetId);
+      if (thumbImg && thumbFallback) {
+        if (uri) {
+          thumbImg.src = uri;
+          thumbImg.hidden = false;
+          thumbFallback.hidden = true;
+        } else {
+          thumbImg.hidden = true;
+          thumbFallback.hidden = false;
+          thumbFallback.textContent = asset.format || "IMG";
+        }
+      }
+
+      byId("inspector-title").textContent = asset.title || asset.asset_id;
+      byId("inspector-version-badge").textContent = "v" + String(versions.length || 1);
+      byId("meta-dims").textContent =
+        asset.width && asset.height ? String(asset.width) + " × " + String(asset.height) + " px" : "—";
+      byId("meta-format").textContent = asset.format || "—";
+      byId("meta-provenance").textContent = asset.c2pa_present ? "C2PA Detected" : "Clean / Local";
+      byId("meta-generator").textContent = asset.generator_tag || "manual";
+      byId("meta-sha").textContent = asset.sha256 ? asset.sha256.slice(0, 16) + "…" : "—";
+
+      renderVersionTimeline(versions);
+    } catch (err) {
+      showToast("Inspect failed: " + String(err.message || err), true);
+    }
+  }
+
+  function renderVersionTimeline(versions) {
+    const ol = byId("version-timeline");
+    if (!ol) return;
+    if (versions.length === 0) {
+      const li = document.createElement("li");
+      li.className = "ia-empty-inline";
+      li.textContent = "No version history recorded.";
+      ol.replaceChildren(li);
+      return;
+    }
+
+    const items = versions.map((v, idx) => {
+      const li = document.createElement("li");
+      li.className = "ia-timeline-item" + (v.version_id === state.selectedVersionId ? " is-selected" : "");
+
+      const left = document.createElement("div");
+      const vLabel = document.createElement("span");
+      vLabel.className = "ia-mono";
+      vLabel.textContent = "v" + String(v.version_num || versions.length - idx) + (idx === 0 ? " Current" : "");
+      left.appendChild(vLabel);
+
+      if (v.note) {
+        const note = document.createElement("div");
+        note.className = "ia-mono-muted";
+        note.textContent = v.note;
+        left.appendChild(note);
+      }
+
+      const tag = makePill(v.generator_tag || "local", "ia-pill-mono");
+      li.append(left, tag);
+
+      li.addEventListener("click", () => {
+        state.selectedVersionId = v.version_id;
+        renderVersionTimeline(versions);
+      });
+      return li;
+    });
+    ol.replaceChildren(...items);
+  }
+
+  async function handleScanLibrary() {
+    try {
+      const res = await invokeTool("image_library", { op: "scan" });
+      showToast("Library scanned: " + String(res.indexed_count ?? res.scanned ?? 0) + " asset(s) indexed.");
+      await loadAssets();
+    } catch (err) {
+      showToast("Scan failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleFindDuplicates() {
+    const banner = byId("dup-banner");
+    try {
+      const res = await invokeTool("image_library", { op: "dedup", max_distance: 8 });
+      const groups = Array.isArray(res.clusters) ? res.clusters : Array.isArray(res.groups) ? res.groups : [];
+      if (banner) {
+        banner.textContent =
+          groups.length === 0
+            ? "ImageHash Dedup: 0 near-duplicate clusters found."
+            : "ImageHash Dedup: " + String(groups.length) + " near-duplicate cluster(s) detected.";
+        banner.removeAttribute("hidden");
+      }
+    } catch (err) {
+      showToast("Dedup failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleRollbackVersion() {
+    if (!state.selectedAssetId || !state.selectedVersionId) {
+      showToast("Select a target version in Iteration History first.", true);
+      return;
+    }
+    try {
+      await invokeTool("image_versions", {
+        op: "rollback",
+        asset_id: state.selectedAssetId,
+        version_id: state.selectedVersionId,
+      });
+      showToast("Non-destructive rollback created as latest version.");
+      await loadInspector(state.selectedAssetId);
+    } catch (err) {
+      showToast("Rollback failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleTrashAsset() {
+    if (!state.selectedAssetId) return;
+    try {
+      await invokeTool("image_versions", { op: "trash", asset_id: state.selectedAssetId });
+      showToast("Asset moved to reversible .imageair/trash/.");
+      state.selectedAssetId = "";
+      renderInspectorEmpty();
+      await loadAssets();
+    } catch (err) {
+      showToast("Trash failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function openCompareModal() {
+    const dialog = byId("compare-dialog");
+    if (!dialog || !state.selectedAssetId) return;
+    const leftImg = byId("compare-left-img");
+    const rightImg = byId("compare-right-img");
+    const leftLabel = byId("compare-left-label");
+    const rightLabel = byId("compare-right-label");
+    const status = byId("compare-status");
+
+    const uri = await fetchThumbDataUrl(state.selectedAssetId);
+    const vCount = state.selectedAssetVersions.length;
+    if (leftLabel) leftLabel.textContent = vCount > 1 ? "v" + String(vCount - 1) + " Previous" : "Original";
+    if (rightLabel) rightLabel.textContent = "v" + String(vCount || 1) + " Current";
+
+    if (leftImg && uri) {
+      leftImg.src = uri;
+      leftImg.hidden = false;
+    }
+    if (rightImg && uri) {
+      rightImg.src = uri;
+      rightImg.hidden = false;
+    }
+    if (status) {
+      status.textContent =
+        vCount > 1
+          ? "Comparing " + String(vCount) + " immutable versions for " + state.selectedAssetId
+          : "Single version indexed; add another iteration to compare diffs.";
+    }
+    dialog.showModal();
+  }
+
+  /* ================= TAB 2: PROMPT & BIBLE ================= */
+
+  async function loadBibles() {
+    try {
+      const res = await invokeTool("image_bible", { op: "list" });
+      state.bibles = Array.isArray(res.bibles) ? res.bibles : [];
+    } catch (_err) {
+      state.bibles = [];
+    }
+    const select = byId("bible-select");
+    if (select) {
+      const opts = [];
+      if (state.bibles.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No Bible yet";
+        opts.push(opt);
+        state.activeBibleId = "";
+      } else {
+        if (!state.activeBibleId || !state.bibles.some((b) => b.bible_id === state.activeBibleId)) {
+          state.activeBibleId = state.bibles[0].bible_id;
+        }
+        state.bibles.forEach((b) => {
+          const opt = document.createElement("option");
+          opt.value = b.bible_id;
+          opt.textContent = b.name + " (" + (b.kind || "character") + ")";
+          opts.push(opt);
+        });
+      }
+      select.replaceChildren(...opts);
+      select.value = state.activeBibleId;
+    }
+    renderActiveBible();
+  }
+
+  function renderActiveBible() {
+    const bible = state.bibles.find((b) => b.bible_id === state.activeBibleId) || null;
+    const canonTitle = byId("canon-title");
+    const canonMeta = byId("canon-meta");
+    const refBadge = byId("ref-count-badge");
+    const refGrid = byId("ref-slots-grid");
+
+    if (!bible) {
+      if (canonTitle) canonTitle.textContent = "No Canon Anchor set";
+      if (canonMeta) canonMeta.textContent = "Create a Bible (+ Bible) to lock character/style identity";
+      if (refBadge) refBadge.textContent = "0/6 Optimal Refs";
+      if (refGrid) refGrid.replaceChildren();
+      return;
+    }
+
+    if (canonTitle) canonTitle.textContent = bible.canon_asset_id ? "Anchor: " + bible.canon_asset_id : "No Canon Anchor set";
+    if (canonMeta) canonMeta.textContent = bible.name + " · " + (bible.kind || "character");
+
+    const refs = Array.isArray(bible.ref_asset_ids) ? bible.ref_asset_ids : [];
+    if (refBadge) {
+      refBadge.textContent =
+        String(refs.length) + "/6 " + (refs.length > 6 ? "Over Sweet Spot" : "Optimal Refs");
+    }
+
+    const slotLabels = ["Front", "45° Left", "Profile", "Lighting", "Outfit", "Detail"];
+    const slotCount = Math.max(6, refs.length);
+    const nodes = [];
+    for (let i = 0; i < slotCount; i += 1) {
+      const div = document.createElement("div");
+      const refId = refs[i];
+      div.className = "ia-ref-slot" + (refId ? " is-filled" : "");
+      div.textContent = refId ? refId.slice(0, 12) : slotLabels[i] || "Ref " + String(i + 1);
+      div.title = refId || "Empty reference angle slot";
+      nodes.push(div);
+    }
+    if (refGrid) refGrid.replaceChildren(...nodes);
+
+    const tokens = bible.locked_tokens || {};
+    byId("tok-face").value = tokens.face || "";
+    byId("tok-hair").value = tokens.hair || "";
+    byId("tok-lighting").value = tokens.lighting || "";
+    byId("tok-style").value = tokens.style || "";
+    byId("tok-exclusions").value = tokens.exclusions || "";
+  }
+
+  async function handleCreateBible(name, kind) {
+    try {
+      const res = await invokeTool("image_bible", { op: "upsert", name, kind });
+      if (res && res.bible && res.bible.bible_id) {
+        state.activeBibleId = res.bible.bible_id;
+      }
+      showToast("Bible created: " + name);
+      await loadBibles();
+    } catch (err) {
+      showToast("Create Bible failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleSetCanonFromSelected() {
+    if (!state.activeBibleId || !state.selectedAssetId) {
+      showToast("Select both a Bible and an asset in Library first.", true);
+      return;
+    }
+    try {
+      await invokeTool("image_bible", {
+        op: "set_canon",
+        bible_id: state.activeBibleId,
+        canon_asset_id: state.selectedAssetId,
+      });
+      showToast("Canon Anchor locked to " + state.selectedAssetId);
+      await loadBibles();
+    } catch (err) {
+      showToast("Set Canon failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleAddRefFromSelected() {
+    const bible = state.bibles.find((b) => b.bible_id === state.activeBibleId);
+    if (!bible || !state.selectedAssetId) {
+      showToast("Select a Bible and a Library asset first.", true);
+      return;
+    }
+    const existing = Array.isArray(bible.ref_asset_ids) ? bible.ref_asset_ids.slice() : [];
+    if (!existing.includes(state.selectedAssetId)) existing.push(state.selectedAssetId);
+    try {
+      await invokeTool("image_bible", {
+        op: "set_refs",
+        bible_id: state.activeBibleId,
+        ref_asset_ids: existing,
+      });
+      showToast("Reference angle added (" + String(existing.length) + "/6).");
+      await loadBibles();
+    } catch (err) {
+      showToast("Add ref failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleClearRefs() {
+    if (!state.activeBibleId) return;
+    try {
+      await invokeTool("image_bible", { op: "set_refs", bible_id: state.activeBibleId, ref_asset_ids: [] });
+      await loadBibles();
+    } catch (err) {
+      showToast("Clear refs failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleSaveTokens() {
+    if (!state.activeBibleId) {
+      showToast("Create or select a Bible first.", true);
+      return;
+    }
+    const locked_tokens = {
+      face: byId("tok-face").value.trim(),
+      hair: byId("tok-hair").value.trim(),
+      lighting: byId("tok-lighting").value.trim(),
+      style: byId("tok-style").value.trim(),
+      exclusions: byId("tok-exclusions").value.trim(),
+    };
+    try {
+      await invokeTool("image_bible", {
+        op: "set_tokens",
+        bible_id: state.activeBibleId,
+        locked_tokens,
+        merge: false,
+      });
+      showToast("Locked Semantic Tokens saved.");
+      await loadBibles();
+    } catch (err) {
+      showToast("Save tokens failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function compilePrompt(copyAfter) {
+    const blocks = {
+      purpose: byId("prm-purpose").value.trim(),
+      subject: byId("prm-subject").value.trim(),
+      change: byId("prm-change").value.trim(),
+      preserve: byId("prm-preserve").value.trim(),
+      constraints: byId("prm-constraints").value.trim(),
+    };
+    const autoBind = Boolean(byId("chk-auto-bind")?.checked);
+    const referenceRoles = byId("chk-sync-roles")?.checked
+      ? state.sheetSlots.map((s) => s.role)
+      : [];
+
+    try {
+      const res = await invokeTool("image_prompt", {
+        op: "craft",
+        target_generator: state.targetGenerator,
+        job_mode: state.jobMode,
+        bible_id: state.activeBibleId || undefined,
+        reference_roles: referenceRoles.length ? referenceRoles : undefined,
+        blocks,
+        set_active: true,
+        auto_bind_next: autoBind,
+      });
+      const compiled = res.compiled_prompt || res.prompt_text || JSON.stringify(res, null, 2);
+      state.activePromptId = res.prompt_id || "";
+      byId("compiled-prompt-preview").textContent = compiled;
+      byId("prompt-active-id").textContent = state.activePromptId ? "Active: " + state.activePromptId : "Compiled";
+      if (copyAfter && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(compiled);
+        showToast("Prompt compiled and copied to clipboard.");
+      } else {
+        showToast("Prompt compiled and set as Active Prompt.");
+      }
+    } catch (err) {
+      showToast("Prompt compile failed: " + String(err.message || err), true);
+    }
+  }
+
+  /* ================= TAB 3: CONTACT SHEET & VISUAL MARKUP ================= */
+
+  function maxTilesForGrid(grid) {
+    if (grid === "3x3") return 9;
+    if (grid === "3x2") return 6;
+    return 4;
+  }
+
+  function addAssetToSheet(assetId) {
+    const maxTiles = maxTilesForGrid(state.sheetGrid);
+    if (state.sheetSlots.length >= maxTiles) {
+      showToast("Contact sheet is full (" + String(maxTiles) + " tiles). Switch grid size or remove a tile.", true);
+      return;
+    }
+    const role = DEFAULT_ROLES[state.sheetSlots.length % DEFAULT_ROLES.length];
+    state.sheetSlots.push({ assetId, role });
+    renderContactSheet();
+    showToast("Added to Contact Sheet as [" + String(state.sheetSlots.length) + ": " + role + "].");
+  }
+
+  function renderContactSheet() {
+    const gridEl = byId("sheet-grid-preview");
+    const listEl = byId("sheet-slot-list");
+    const maxTiles = maxTilesForGrid(state.sheetGrid);
+
+    if (gridEl) {
+      gridEl.className = "ia-sheet-grid ia-grid-" + state.sheetGrid;
+      const tiles = [];
+      for (let i = 0; i < maxTiles; i += 1) {
+        const slot = state.sheetSlots[i];
+        const tile = document.createElement("div");
+        tile.className = "ia-sheet-tile";
+
+        const badge = document.createElement("span");
+        badge.className = "ia-role-badge";
+        badge.textContent = "[" + String(i + 1) + ": " + (slot ? slot.role : DEFAULT_ROLES[i] || "SLOT") + "]";
+        tile.appendChild(badge);
+
+        if (slot) {
+          const cached = state.thumbs.get(slot.assetId);
+          if (cached) {
+            const img = document.createElement("img");
+            img.className = "ia-card-thumb-img";
+            img.src = cached;
+            img.alt = slot.role;
+            tile.appendChild(img);
+          } else {
+            const label = document.createElement("span");
+            label.className = "ia-thumb-fallback";
+            label.textContent = slot.assetId.slice(0, 12);
+            tile.appendChild(label);
+          }
+        } else {
+          const empty = document.createElement("span");
+          empty.className = "ia-thumb-fallback";
+          empty.textContent = "EMPTY TILE";
+          tile.appendChild(empty);
+        }
+        tiles.push(tile);
+      }
+      gridEl.replaceChildren(...tiles);
+    }
+
+    if (listEl) {
+      if (state.sheetSlots.length === 0) {
+        const li = document.createElement("li");
+        li.className = "ia-empty-inline";
+        li.textContent = "Click Fill from Library or + Sheet in Inspector.";
+        listEl.replaceChildren(li);
+      } else {
+        const rows = state.sheetSlots.map((slot, idx) => {
+          const li = document.createElement("li");
+          li.className = "ia-slot-item";
+          const txt = document.createElement("span");
+          txt.textContent = String(idx + 1) + ". [" + slot.role + "] " + slot.assetId.slice(0, 10);
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "ia-btn ia-btn-ghost ia-btn-xs";
+          rm.textContent = "×";
+          rm.addEventListener("click", () => {
+            state.sheetSlots.splice(idx, 1);
+            renderContactSheet();
+          });
+          li.append(txt, rm);
+          return li;
+        });
+        listEl.replaceChildren(...rows);
+      }
+    }
+    updateContextualStatusPill();
+  }
+
+  function resizeMarkupCanvas() {
+    const canvas = byId("markup-canvas");
+    const stage = byId("sheet-stage");
+    if (!canvas || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      canvas.width = Math.round(rect.width);
+      canvas.height = Math.round(rect.height);
+    }
+  }
+
+  function redrawMarkupCanvas() {
+    const canvas = byId("markup-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const drawShape = (m) => {
+      ctx.save();
+      ctx.strokeStyle = "#F4F4F5";
+      ctx.fillStyle = "#F4F4F5";
+      ctx.lineWidth = 2;
+
+      if (m.kind === "circle") {
+        ctx.setLineDash([6, 4]);
+        const cx = ((m.x1 + m.x2) / 2) * w;
+        const cy = ((m.y1 + m.y2) / 2) * h;
+        const rx = Math.max(8, (Math.abs(m.x2 - m.x1) / 2) * w);
+        const ry = Math.max(8, (Math.abs(m.y2 - m.y1) / 2) * h);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (m.kind === "box") {
+        ctx.setLineDash([]);
+        ctx.strokeRect(
+          Math.min(m.x1, m.x2) * w,
+          Math.min(m.y1, m.y2) * h,
+          Math.abs(m.x2 - m.x1) * w,
+          Math.abs(m.y2 - m.y1) * h
+        );
+      } else if (m.kind === "arrow") {
+        ctx.setLineDash([]);
+        const x1 = m.x1 * w;
+        const y1 = m.y1 * h;
+        const x2 = m.x2 * w;
+        const y2 = m.y2 * h;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const head = 10;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+      } else if (m.kind === "callout") {
+        const px = m.x1 * w;
+        const py = m.y1 * h;
+        ctx.font = "600 11px monospace";
+        const label = m.label || "Note";
+        const tw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = "#0B0C0D";
+        ctx.fillRect(px, py - 18, tw, 20);
+        ctx.strokeRect(px, py - 18, tw, 20);
+        ctx.fillStyle = "#F4F4F5";
+        ctx.fillText(label, px + 6, py - 4);
+      }
+      ctx.restore();
+    };
+
+    state.sheetMarkups.forEach(drawShape);
+    if (state.drawing) drawShape(state.drawing);
+
+    const pill = byId("sheet-markup-count");
+    if (pill) pill.textContent = String(state.sheetMarkups.length) + " markups";
+  }
+
+  function bindMarkupCanvas() {
+    const canvas = byId("markup-canvas");
+    if (!canvas) return;
+
+    const relPoint = (evt) => {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (evt.clientX - rect.left) / (rect.width || 1))),
+        y: Math.max(0, Math.min(1, (evt.clientY - rect.top) / (rect.height || 1))),
+      };
+    };
+
+    canvas.addEventListener("pointerdown", (evt) => {
+      const p = relPoint(evt);
+      if (state.activeMarkupTool === "callout") {
+        state.pendingCalloutPos = p;
+        const dlg = byId("label-dialog");
+        const inp = byId("callout-text-input");
+        if (inp) inp.value = "";
+        if (dlg) dlg.showModal();
+        return;
+      }
+      canvas.setPointerCapture(evt.pointerId);
+      state.drawing = { kind: state.activeMarkupTool, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+      redrawMarkupCanvas();
+    });
+
+    canvas.addEventListener("pointermove", (evt) => {
+      if (!state.drawing) return;
+      const p = relPoint(evt);
+      state.drawing.x2 = p.x;
+      state.drawing.y2 = p.y;
+      redrawMarkupCanvas();
+    });
+
+    canvas.addEventListener("pointerup", () => {
+      if (!state.drawing) return;
+      state.sheetMarkups.push(state.drawing);
+      state.drawing = null;
+      redrawMarkupCanvas();
+    });
+
+    window.addEventListener("resize", () => {
+      if (state.activeTab === "tab-sheet") {
+        resizeMarkupCanvas();
+        redrawMarkupCanvas();
+      }
+    });
+  }
+
+  async function handleExportContactSheet() {
+    if (state.sheetSlots.length === 0) {
+      showToast("Add at least one tile to the Contact Sheet first.", true);
+      return;
+    }
+    try {
+      const gridRes = await invokeTool("image_contact_sheet", {
+        op: "create_grid",
+        asset_ids: state.sheetSlots.map((s) => s.assetId),
+        roles: state.sheetSlots.map((s) => s.role),
+        grid: state.sheetGrid,
+        title: "Contact Sheet " + state.sheetGrid,
+      });
+      let finalPath = gridRes.output_path || gridRes.path || "";
+      if (state.sheetMarkups.length > 0 && gridRes.asset_id) {
+        const mkRes = await invokeTool("image_contact_sheet", {
+          op: "add_markup",
+          asset_id: gridRes.asset_id,
+          annotations: state.sheetMarkups,
+        });
+        if (mkRes && mkRes.output_path) finalPath = mkRes.output_path;
+      }
+      if (finalPath && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(finalPath);
+      }
+      showToast("Contact sheet exported to library" + (finalPath ? " (path copied)." : "."));
+      await loadAssets();
+    } catch (err) {
+      showToast("Export sheet failed: " + String(err.message || err), true);
+    }
+  }
+
+  /* ================= TAB 4: PROCESS & EXPORT ================= */
+
+  function addAssetToQueue(assetId) {
+    if (!state.batchQueueIds.includes(assetId)) {
+      state.batchQueueIds.push(assetId);
+      renderBatchQueue();
+      showToast("Added to Process & Export queue.");
+    }
+  }
+
+  function renderBatchQueue() {
+    const ul = byId("batch-queue-list");
+    if (!ul) return;
+    if (state.batchQueueIds.length === 0) {
+      const li = document.createElement("li");
+      li.className = "ia-empty-inline";
+      li.textContent = "Add assets from Library Inspector (+ Queue) or click Queue Visible.";
+      ul.replaceChildren(li);
+      updateContextualStatusPill();
+      return;
+    }
+
+    const fmtOverride = byId("proc-format")?.value || "";
+    const outExt =
+      fmtOverride ||
+      (state.exportPreset === "web-social-clean"
+        ? "WEBP"
+        : state.exportPreset === "xash3d-hd-tga"
+        ? "TGA + .pk3"
+        : "PNG");
+
+    const rows = state.batchQueueIds.map((id, idx) => {
+      const asset = state.assets.find((a) => a.asset_id === id);
+      const li = document.createElement("li");
+      li.className = "ia-queue-item";
+      const txt = document.createElement("span");
+      txt.textContent = (asset ? asset.title : id.slice(0, 12)) + "  ->  " + outExt;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "ia-btn ia-btn-ghost ia-btn-xs";
+      rm.textContent = "×";
+      rm.addEventListener("click", () => {
+        state.batchQueueIds.splice(idx, 1);
+        renderBatchQueue();
+      });
+      li.append(txt, rm);
+      return li;
+    });
+    ul.replaceChildren(...rows);
+    updateContextualStatusPill();
+  }
+
+  async function handleRunBatchExport() {
+    if (state.batchQueueIds.length === 0) {
+      showToast("Queue at least one asset before exporting.", true);
+      return;
+    }
+    const widthVal = Number(byId("proc-width")?.value || 0) || undefined;
+    const heightVal = Number(byId("proc-height")?.value || 0) || undefined;
+    const fmtVal = byId("proc-format")?.value || undefined;
+    const stripMeta = Boolean(byId("chk-strip-exif")?.checked);
+    const modelName = (byId("mdl-name-input")?.value || "").trim() || undefined;
+
+    try {
+      const res = await invokeTool("image_process", {
+        op: "export_preset",
+        preset: state.exportPreset,
+        asset_ids: state.batchQueueIds,
+        width: widthVal,
+        height: heightVal,
+        target_format: fmtVal,
+        strip_metadata: stripMeta,
+        model_name: modelName,
+      });
+      const outBox = byId("process-result-box");
+      if (outBox) {
+        outBox.textContent =
+          "Exported " +
+          String((res.outputs && res.outputs.length) || state.batchQueueIds.length) +
+          " file(s)" +
+          (res.pk3_path ? " · PK3: " + res.pk3_path : "");
+        outBox.removeAttribute("hidden");
+      }
+      showToast("Batch export completed (" + state.exportPreset + ").");
+    } catch (err) {
+      showToast("Batch export failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handleInspectMdl() {
+    const mdlPath = (byId("mdl-path-input")?.value || "").trim();
+    const out = byId("mdl-textures-out");
+    if (!mdlPath) {
+      showToast("Enter a .mdl file path first.", true);
+      return;
+    }
+    try {
+      const res = await invokeTool("image_process", { op: "inspect_mdl", mdl_path: mdlPath });
+      const names = Array.isArray(res.textures) ? res.textures.map((t) => t.name || t) : [];
+      if (out) {
+        out.textContent =
+          names.length > 0 ? "Internal textures: " + names.join(", ") : "No textures found in .mdl header.";
+      }
+    } catch (err) {
+      showToast("MDL inspect failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function handlePrepareHandoff() {
+    if (state.batchQueueIds.length === 0) {
+      showToast("Queue assets to bundle for Cross-Pack Handoff.", true);
+      return;
+    }
+    try {
+      const res = await invokeTool("image_versions", {
+        op: "prepare_handoff",
+        asset_ids: state.batchQueueIds,
+        target_pack: "code",
+      });
+      showToast("Handoff bundle ready (" + String(res.bundled_count || state.batchQueueIds.length) + " assets).");
+    } catch (err) {
+      showToast("Handoff bundle failed: " + String(err.message || err), true);
+    }
+  }
+
+  /* ================= TAB 5: TOOLS 7 ================= */
+
+  function renderToolCards(containerId, items) {
+    const el = byId(containerId);
+    if (!el) return;
+    const nodes = items.map((item) => {
+      const card = document.createElement("div");
+      card.className = "ia-tool-card";
+      const top = document.createElement("div");
+      top.className = "ia-tool-card-top";
+      const name = document.createElement("span");
+      name.className = "ia-tool-name";
+      name.textContent = item.name;
+      top.append(name, makePill(item.badge, "ia-pill-mono"));
+      const desc = document.createElement("div");
+      desc.className = "ia-tool-desc";
+      desc.textContent = item.desc;
+      card.append(top, desc);
+      return card;
+    });
+    el.replaceChildren(...nodes);
+  }
+
+  /* ================= HOST BRIDGE & INIT ================= */
+
+  async function loadAllData() {
+    await Promise.all([loadWatcherAndInbox(), loadAssets(), loadBibles()]);
+  }
+
+  function handleHostMessage(event) {
+    if (event.source !== window.parent) return;
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+
+    if (data.type === "airlock:init") {
+      if (typeof data.nonce !== "string" || !data.nonce) return;
+      const isSame = state.nonce === data.nonce;
+      state.nonce = data.nonce;
+      const meta = data.meta || {};
+      if (Array.isArray(meta.namespaces) && meta.namespaces.length > 0) {
+        state.namespace = meta.namespaces[0];
+      }
+      applyPackWorkspaces(meta.packWorkspaces);
+      if (!isSame) loadAllData();
+      return;
+    }
+
+    if (!state.nonce || data.nonce !== state.nonce) return;
+
+    if (data.type === "airlock:pack_workspaces") {
+      applyPackWorkspaces(data.packWorkspaces);
+      loadAllData();
+      return;
+    }
+
+    if (data.type === "airlock:theme") {
+      applyTheme(data);
+      return;
+    }
+
+    if (data.type === "airlock:response" && data.requestId) {
+      const pending = pendingRequests.get(data.requestId);
+      if (!pending) return;
+      pendingRequests.delete(data.requestId);
+      window.clearTimeout(pending.timer);
+      if (data.ok) pending.resolve(data.result);
+      else pending.reject(new Error(data.error || "Unknown host error"));
+    }
+  }
+
+  function bindDialogs() {
+    document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dlg = byId(btn.getAttribute("data-close-dialog"));
+        if (dlg && typeof dlg.close === "function") dlg.close();
+      });
+    });
+
+    // Backdrop light-dismiss fallback when closedby="any" is unsupported
+    document.querySelectorAll("dialog.ia-dialog").forEach((dlg) => {
+      dlg.addEventListener("click", (evt) => {
+        if (evt.target === dlg) dlg.close();
+      });
+    });
+
+    byId("new-bible-form")?.addEventListener("submit", (evt) => {
+      evt.preventDefault();
+      const name = (byId("new-bible-name")?.value || "").trim();
+      const kind = byId("new-bible-kind")?.value || "character";
+      byId("new-bible-dialog")?.close();
+      if (name) handleCreateBible(name, kind);
+    });
+
+    byId("label-form")?.addEventListener("submit", (evt) => {
+      evt.preventDefault();
+      const text = (byId("callout-text-input")?.value || "").trim();
+      byId("label-dialog")?.close();
+      if (text && state.pendingCalloutPos) {
+        state.sheetMarkups.push({
+          kind: "callout",
+          x1: state.pendingCalloutPos.x,
+          y1: state.pendingCalloutPos.y,
+          label: text,
+        });
+        state.pendingCalloutPos = null;
+        redrawMarkupCanvas();
+      }
+    });
+  }
+
+  function init() {
+    bindTabs();
+    bindDialogs();
+    bindMarkupCanvas();
+    activateTab("tab-library", false);
+
+    renderToolCards("tools-active-grid", ACTIVE_TOOLS_META);
+    renderToolCards("tools-skills-grid", BUNDLED_SKILLS_META);
+    renderToolCards("tools-core-grid", CORE_TOOLS_META);
+    renderContactSheet();
+
+    // Workspace controls
+    byId("ws-select")?.addEventListener("change", (e) => handleSelectWorkspace(e.target.value));
+    byId("btn-add-ws")?.addEventListener("click", handleAddWorkspaceFolder);
+    byId("btn-remove-ws")?.addEventListener("click", handleRemoveWorkspace);
+    byId("contextual-status-pill")?.addEventListener("click", () => {
+      if (state.activeTab === "tab-library" || state.activeTab === "tab-prompt") {
+        toggleWatcher();
+      }
+    });
+
+    // Tab 1 controls
+    byId("btn-toggle-watcher")?.addEventListener("click", toggleWatcher);
+    byId("btn-scan-library")?.addEventListener("click", handleScanLibrary);
+    byId("btn-refresh-all")?.addEventListener("click", loadAllData);
+    byId("library-search")?.addEventListener("input", () => loadAssets());
+    byId("filter-format")?.addEventListener("change", () => loadAssets());
+    byId("filter-generator")?.addEventListener("change", () => loadAssets());
+    byId("btn-find-dups")?.addEventListener("click", handleFindDuplicates);
+    byId("btn-open-compare")?.addEventListener("click", openCompareModal);
+    byId("btn-rollback")?.addEventListener("click", handleRollbackVersion);
+    byId("btn-trash-asset")?.addEventListener("click", handleTrashAsset);
+    byId("btn-add-to-sheet")?.addEventListener("click", () => {
+      if (state.selectedAssetId) addAssetToSheet(state.selectedAssetId);
+    });
+    byId("btn-add-to-queue")?.addEventListener("click", () => {
+      if (state.selectedAssetId) addAssetToQueue(state.selectedAssetId);
+    });
+
+    // Tab 2 controls
+    byId("bible-select")?.addEventListener("change", (e) => {
+      state.activeBibleId = e.target.value;
+      renderActiveBible();
+    });
+    byId("btn-new-bible")?.addEventListener("click", () => {
+      byId("new-bible-name").value = "";
+      byId("new-bible-dialog")?.showModal();
+    });
+    byId("btn-set-canon")?.addEventListener("click", handleSetCanonFromSelected);
+    byId("btn-add-ref-selected")?.addEventListener("click", handleAddRefFromSelected);
+    byId("btn-clear-refs")?.addEventListener("click", handleClearRefs);
+    byId("btn-save-tokens")?.addEventListener("click", handleSaveTokens);
+
+    document.querySelectorAll("[data-gen]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.targetGenerator = btn.getAttribute("data-gen") || "nano-banana-3";
+        document.querySelectorAll("[data-gen]").forEach((el) => {
+          const active = el === btn;
+          el.classList.toggle("is-active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      });
+    });
+
+    document.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.jobMode = btn.getAttribute("data-mode") || "create";
+        document.querySelectorAll("[data-mode]").forEach((el) => {
+          const active = el === btn;
+          el.classList.toggle("is-active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      });
+    });
+
+    byId("btn-compile-prompt")?.addEventListener("click", () => compilePrompt(false));
+    byId("btn-copy-prompt")?.addEventListener("click", () => compilePrompt(true));
+
+    // Tab 3 controls
+    document.querySelectorAll("[data-grid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.sheetGrid = btn.getAttribute("data-grid") || "2x2";
+        document.querySelectorAll("[data-grid]").forEach((el) => {
+          const active = el === btn;
+          el.classList.toggle("is-active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        renderContactSheet();
+      });
+    });
+
+    document.querySelectorAll("[data-markup-tool]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.activeMarkupTool = btn.getAttribute("data-markup-tool") || "circle";
+        document.querySelectorAll("[data-markup-tool]").forEach((el) => {
+          const active = el === btn;
+          el.classList.toggle("is-active", active);
+          el.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      });
+    });
+
+    byId("btn-markup-undo")?.addEventListener("click", () => {
+      state.sheetMarkups.pop();
+      redrawMarkupCanvas();
+    });
+    byId("btn-markup-clear")?.addEventListener("click", () => {
+      state.sheetMarkups = [];
+      redrawMarkupCanvas();
+    });
+
+    document.querySelectorAll("#role-chips [data-role]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const role = chip.getAttribute("data-role");
+        if (state.sheetSlots.length > 0 && role) {
+          state.sheetSlots[state.sheetSlots.length - 1].role = role;
+          renderContactSheet();
+        }
+      });
+    });
+
+    byId("btn-fill-sheet-recent")?.addEventListener("click", () => {
+      const maxTiles = maxTilesForGrid(state.sheetGrid);
+      state.sheetSlots = state.assets.slice(0, maxTiles).map((a, idx) => ({
+        assetId: a.asset_id,
+        role: DEFAULT_ROLES[idx % DEFAULT_ROLES.length],
+      }));
+      renderContactSheet();
+    });
+    byId("btn-export-sheet")?.addEventListener("click", handleExportContactSheet);
+
+    // Tab 4 controls
+    document.querySelectorAll('input[name="export-preset"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        state.exportPreset = radio.value;
+        document.querySelectorAll(".ia-radio-card").forEach((card) => {
+          const input = card.querySelector("input[type=radio]");
+          card.classList.toggle("is-selected", Boolean(input && input.checked));
+        });
+        const mdlBox = byId("mdl-inspect-box");
+        if (mdlBox) {
+          if (state.exportPreset === "xash3d-hd-tga") mdlBox.removeAttribute("hidden");
+          else mdlBox.setAttribute("hidden", "");
+        }
+        renderBatchQueue();
+      });
+    });
+    byId("proc-format")?.addEventListener("change", renderBatchQueue);
+    byId("btn-queue-all")?.addEventListener("click", () => {
+      state.assets.forEach((a) => {
+        if (!state.batchQueueIds.includes(a.asset_id)) state.batchQueueIds.push(a.asset_id);
+      });
+      renderBatchQueue();
+    });
+    byId("btn-queue-clear")?.addEventListener("click", () => {
+      state.batchQueueIds = [];
+      renderBatchQueue();
+    });
+    byId("btn-inspect-mdl")?.addEventListener("click", handleInspectMdl);
+    byId("btn-run-export")?.addEventListener("click", handleRunBatchExport);
+    byId("btn-handoff-export")?.addEventListener("click", handlePrepareHandoff);
+
+    window.addEventListener("message", handleHostMessage);
+    postToHost({ type: "airlock:ready" });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

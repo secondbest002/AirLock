@@ -1,0 +1,32 @@
+{
+  "name": "airlock-image",
+  "version": "0.1.0",
+  "description": "Visual asset library, prompt studio, and multi-generator workflows.",
+  "author": "Airlock",
+  "tags": ["image", "assets", "prompt", "nano-banana", "gpt-image", "contact-sheet", "mcp"],
+  "pack": {
+    "id": "image",
+    "display_name": "ImageAir",
+    "builtin_allowlist": [
+      "list_workspaces",
+      "list_skills",
+      "load_skill",
+      "read_skill_resource",
+      "session_checkpoint",
+      "memory_ops"
+    ]
+  },
+  "runtime": {
+    "kind": "uv",
+    "project_dir": ".",
+    "python": "3.12",
+    "cache_env_vars": [],
+    "extras": []
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "ImageAir",
+    "icon": "image",
+    "nav_group": "apps"
+  }
+}

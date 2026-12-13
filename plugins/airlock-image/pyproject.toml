@@ -1,0 +1,18 @@
+[project]
+name = "airlock-image"
+version = "0.1.0"
+description = "ImageAir general-purpose visual asset library, character/style bible, and multi-generator prompt studio for AirLock"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "mcp>=1.2.0",
+    "pillow>=10.0.0",
+    "watchdog>=4.0.0",
+    "imagehash>=4.3.1",
+    "numpy>=1.26.0",
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["server"]
+testpaths = ["server/tests"]

@@ -38,6 +38,7 @@ function formatBytes(bytes: number): string {
 function packLabel(packId: string): string {
   if (packId === "code") return "CodeAir";
   if (packId === "notebook") return "NotebookAir";
+  if (packId === "image") return "ImageAir";
   return packId;
 }
 

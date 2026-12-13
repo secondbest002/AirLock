@@ -104,6 +104,25 @@ jobs:
       - name: Run Airlock Notebook unit tests
         run: uv run --frozen --directory plugins/airlock-notebook pytest -v
 
+  plugin-airlock-image:
+    name: Airlock Image Plugin (Python Unit Tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Run Airlock Image unit tests
+        run: uv run --frozen --directory plugins/airlock-image pytest -v
+
   headless-linux:
     name: Airlock Headless (Linux x86_64 Build & Artifact)
     runs-on: ubuntu-latest

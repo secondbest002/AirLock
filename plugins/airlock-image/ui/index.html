@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ImageAir Studio</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="ia-shell">
+      <!-- Row 2 Sub-Tab Bar + Inline Workspace & Contextual Status Pill -->
+      <header class="ia-nav-row">
+        <nav
+          class="ia-tablist"
+          role="tablist"
+          focusgroup="tablist nomemory"
+          aria-label="ImageAir sections"
+        >
+          <button
+            type="button"
+            id="tab-library"
+            class="ia-tab"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-library"
+            focusgroupstart
+          >
+            Library
+          </button>
+          <button
+            type="button"
+            id="tab-prompt"
+            class="ia-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-prompt"
+          >
+            Prompt &amp; Bible
+          </button>
+          <button
+            type="button"
+            id="tab-sheet"
+            class="ia-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-sheet"
+          >
+            Contact Sheet
+          </button>
+          <button
+            type="button"
+            id="tab-process"
+            class="ia-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-process"
+          >
+            Process &amp; Export
+          </button>
+          <button
+            type="button"
+            id="tab-tools"
+            class="ia-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-tools"
+          >
+            <span>Tools</span>
+            <span class="ia-tab-count">7</span>
+          </button>
+        </nav>
+
+        <div class="ia-nav-right">
+          <div class="ia-ws-cluster">
+            <select
+              id="ws-select"
+              class="ia-select ia-ws-select"
+              aria-label="Active ImageAir Studio Library"
+            >
+              <option value="">Studio Library</option>
+            </select>
+            <button
+              type="button"
+              id="btn-add-ws"
+              class="ia-btn ia-btn-ghost ia-btn-sm"
+              title="Bind an ImageAir studio folder"
+            >
+              + Folder
+            </button>
+            <button
+              type="button"
+              id="btn-remove-ws"
+              class="ia-btn ia-btn-ghost ia-btn-icon"
+              title="Unbind active studio folder"
+              aria-label="Unbind active studio folder"
+              hidden
+            >
+              ×
+            </button>
+          </div>
+          <button
+            type="button"
+            id="contextual-status-pill"
+            class="ia-status-pill"
+            title="Click to toggle Auto-Ingest Watcher on Library/Prompt tabs"
+          >
+            <span id="status-dot" class="ia-dot ia-dot-ok" aria-hidden="true"></span>
+            <span id="status-pill-text">Watcher: Active · 0 New</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="ia-toast" class="ia-toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- TAB 1: LIBRARY -->
+      <section
+        id="panel-library"
+        class="ia-panel"
+        role="tabpanel"
+        aria-labelledby="tab-library"
+      >
+        <!-- Auto-Ingest Inbox Strip -->
+        <div class="ia-card ia-inbox-strip" id="inbox-strip">
+          <div class="ia-strip-header">
+            <div class="ia-strip-title-group">
+              <h2 class="ia-section-title">Auto-Ingest Inbox</h2>
+              <span id="inbox-count-pill" class="ia-pill ia-pill-mono">0 pending</span>
+              <span id="ws-path-hint" class="ia-mono-muted">No library folder bound</span>
+            </div>
+            <div class="ia-btn-row">
+              <button type="button" id="btn-toggle-watcher" class="ia-btn ia-btn-secondary ia-btn-sm">
+                Start Watcher
+              </button>
+              <button type="button" id="btn-scan-library" class="ia-btn ia-btn-secondary ia-btn-sm">
+                Scan Folder
+              </button>
+              <button type="button" id="btn-refresh-all" class="ia-btn ia-btn-ghost ia-btn-sm">
+                Refresh
+              </button>
+            </div>
+          </div>
+          <div id="inbox-list" class="ia-inbox-list">
+            <div class="ia-empty-inline">
+              Watcher ready. Downloads or clipboard images from Gemini / ChatGPT appear here.
+            </div>
+          </div>
+        </div>
+
+        <!-- Split Workspace: Asset Gallery Grid + Asset Inspector -->
+        <div class="ia-split-library">
+          <div class="ia-card ia-gallery-pane">
+            <div class="ia-toolbar">
+              <input
+                type="search"
+                id="library-search"
+                class="ia-input ia-search-input"
+                placeholder="Search assets, prompts, tags (FTS5)…"
+                aria-label="Search visual assets"
+              />
+              <select id="filter-format" class="ia-select ia-select-sm" aria-label="Filter by format">
+                <option value="">All Formats</option>
+                <option value="PNG">PNG</option>
+                <option value="WEBP">WEBP</option>
+                <option value="JPG">JPG</option>
+                <option value="TGA">TGA</option>
+                <option value="SVG">SVG</option>
+              </select>
+              <select id="filter-generator" class="ia-select ia-select-sm" aria-label="Filter by generator">
+                <option value="">All Generators</option>
+                <option value="nano-banana-3">Nano Banana 3</option>
+                <option value="gpt-image-2.6">GPT Image 2.6</option>
+                <option value="manual">Manual</option>
+              </select>
+              <button type="button" id="btn-find-dups" class="ia-btn ia-btn-secondary ia-btn-sm">
+                Find Duplicates
+              </button>
+            </div>
+
+            <div id="dup-banner" class="ia-dup-banner" hidden></div>
+            <div id="asset-grid" class="ia-asset-grid" aria-label="Visual asset gallery"></div>
+          </div>
+
+          <aside class="ia-card ia-inspector-pane" aria-label="Asset Inspector and Iteration History">
+            <div class="ia-inspector-header">
+              <h2 class="ia-section-title">Asset Inspector</h2>
+              <span id="inspector-version-badge" class="ia-pill ia-pill-mono">—</span>
+            </div>
+
+            <div id="inspector-empty" class="ia-empty-state">
+              Select an asset from the gallery to inspect metadata, provenance, and iteration history.
+            </div>
+
+            <div id="inspector-body" class="ia-inspector-body" hidden>
+              <div id="inspector-preview-box" class="ia-preview-stage">
+                <img id="inspector-thumb" class="ia-preview-img" alt="Selected asset preview" hidden />
+                <div id="inspector-thumb-fallback" class="ia-thumb-fallback">NO PREVIEW</div>
+              </div>
+
+              <div class="ia-inspector-title-row">
+                <h3 id="inspector-title" class="ia-inspector-title">Untitled</h3>
+                <div class="ia-btn-row">
+                  <button type="button" id="btn-add-to-sheet" class="ia-btn ia-btn-ghost ia-btn-xs">
+                    + Sheet
+                  </button>
+                  <button type="button" id="btn-add-to-queue" class="ia-btn ia-btn-ghost ia-btn-xs">
+                    + Queue
+                  </button>
+                </div>
+              </div>
+
+              <dl class="ia-meta-grid">
+                <div class="ia-meta-row">
+                  <dt>Dimensions</dt>
+                  <dd id="meta-dims" class="ia-mono">—</dd>
+                </div>
+                <div class="ia-meta-row">
+                  <dt>Format</dt>
+                  <dd id="meta-format" class="ia-mono">—</dd>
+                </div>
+                <div class="ia-meta-row">
+                  <dt>Provenance</dt>
+                  <dd id="meta-provenance" class="ia-mono">—</dd>
+                </div>
+                <div class="ia-meta-row">
+                  <dt>Generated</dt>
+                  <dd id="meta-generator" class="ia-mono">—</dd>
+                </div>
+                <div class="ia-meta-row">
+                  <dt>SHA-256</dt>
+                  <dd id="meta-sha" class="ia-mono ia-truncate">—</dd>
+                </div>
+              </dl>
+
+              <div class="ia-subhead-row">
+                <h3 class="ia-subhead">Iteration History</h3>
+                <div class="ia-btn-row">
+                  <button type="button" id="btn-open-compare" class="ia-btn ia-btn-secondary ia-btn-xs">
+                    Compare
+                  </button>
+                  <button type="button" id="btn-rollback" class="ia-btn ia-btn-secondary ia-btn-xs">
+                    Rollback
+                  </button>
+                  <button type="button" id="btn-trash-asset" class="ia-btn ia-btn-ghost ia-btn-xs">
+                    Trash
+                  </button>
+                </div>
+              </div>
+              <ol id="version-timeline" class="ia-timeline"></ol>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 2: PROMPT & BIBLE -->
+      <section
+        id="panel-prompt"
+        class="ia-panel"
+        role="tabpanel"
+        aria-labelledby="tab-prompt"
+        hidden="until-found"
+      >
+        <div class="ia-split-two">
+          <!-- Left: Character & Style Bible -->
+          <div class="ia-card ia-pane-col">
+            <div class="ia-pane-header">
+              <h2 class="ia-section-title">Character &amp; Style Bible</h2>
+              <div class="ia-btn-row">
+                <select id="bible-select" class="ia-select ia-select-sm" aria-label="Select Bible">
+                  <option value="">No Bible selected</option>
+                </select>
+                <button type="button" id="btn-new-bible" class="ia-btn ia-btn-secondary ia-btn-sm">
+                  + Bible
+                </button>
+              </div>
+            </div>
+
+            <div class="ia-subcard">
+              <div class="ia-subhead-row">
+                <span class="ia-subhead">Canon Anchor</span>
+                <span class="ia-pill ia-pill-mono">Locked Anchor</span>
+              </div>
+              <div id="canon-anchor-box" class="ia-canon-box">
+                <div class="ia-canon-info">
+                  <div id="canon-title" class="ia-canon-title">No Canon Anchor set</div>
+                  <div id="canon-meta" class="ia-mono-muted">Select an asset in Library and bind it as anchor</div>
+                </div>
+                <button type="button" id="btn-set-canon" class="ia-btn ia-btn-secondary ia-btn-xs">
+                  Use Selected Asset
+                </button>
+              </div>
+            </div>
+
+            <div class="ia-subcard">
+              <div class="ia-subhead-row">
+                <span class="ia-subhead">Reference Angles</span>
+                <span id="ref-count-badge" class="ia-pill ia-pill-mono">0/6 Optimal Refs</span>
+              </div>
+              <div id="ref-slots-grid" class="ia-ref-slots"></div>
+              <div class="ia-ref-actions">
+                <button type="button" id="btn-add-ref-selected" class="ia-btn ia-btn-ghost ia-btn-xs">
+                  + Add Selected Asset as Ref
+                </button>
+                <button type="button" id="btn-clear-refs" class="ia-btn ia-btn-ghost ia-btn-xs">
+                  Clear Refs
+                </button>
+              </div>
+            </div>
+
+            <div class="ia-subcard ia-grow">
+              <div class="ia-subhead-row">
+                <span class="ia-subhead">Locked Semantic Tokens</span>
+                <button type="button" id="btn-save-tokens" class="ia-btn ia-btn-secondary ia-btn-xs">
+                  Save Tokens
+                </button>
+              </div>
+              <div class="ia-token-fields">
+                <label class="ia-field-inline">
+                  <span class="ia-token-key">Face</span>
+                  <input type="text" id="tok-face" class="ia-input ia-mono-input" placeholder="e.g. oval face, subtle freckles, calm gaze" />
+                </label>
+                <label class="ia-field-inline">
+                  <span class="ia-token-key">Hair</span>
+                  <input type="text" id="tok-hair" class="ia-input ia-mono-input" placeholder="e.g. dark matte bob, clean bangs" />
+                </label>
+                <label class="ia-field-inline">
+                  <span class="ia-token-key">Lighting</span>
+                  <input type="text" id="tok-lighting" class="ia-input ia-mono-input" placeholder="e.g. soft diffused studio key 45° left" />
+                </label>
+                <label class="ia-field-inline">
+                  <span class="ia-token-key">Style</span>
+                  <input type="text" id="tok-style" class="ia-input ia-mono-input" placeholder="e.g. editorial 50mm film grain, neutral palette" />
+                </label>
+                <label class="ia-field-inline">
+                  <span class="ia-token-key">Exclusions</span>
+                  <input type="text" id="tok-exclusions" class="ia-input ia-mono-input" placeholder="e.g. no neon glow, no plastic skin, no watermark" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Active Prompt Studio -->
+          <div class="ia-card ia-pane-col">
+            <div class="ia-pane-header">
+              <h2 class="ia-section-title">Active Prompt Studio</h2>
+              <div class="ia-segmented" role="group" aria-label="Target Generator">
+                <button type="button" class="ia-seg-btn is-active" data-gen="nano-banana-3" aria-pressed="true">
+                  Nano Banana 3
+                </button>
+                <button type="button" class="ia-seg-btn" data-gen="gpt-image-2.6" aria-pressed="false">
+                  GPT Image 2.6
+                </button>
+              </div>
+            </div>
+
+            <div class="ia-mode-row">
+              <div class="ia-segmented" role="group" aria-label="Prompt Job Mode">
+                <button type="button" class="ia-seg-btn is-active" data-mode="create" aria-pressed="true">Create</button>
+                <button type="button" class="ia-seg-btn" data-mode="edit" aria-pressed="false">Edit</button>
+                <button type="button" class="ia-seg-btn" data-mode="cutout" aria-pressed="false">Cutout</button>
+                <button type="button" class="ia-seg-btn" data-mode="upscale" aria-pressed="false">Upscale</button>
+              </div>
+              <label class="ia-checkbox-label">
+                <input type="checkbox" id="chk-auto-bind" checked />
+                <span>Auto-bind next ingest</span>
+              </label>
+            </div>
+
+            <div class="ia-form-stack">
+              <label class="ia-field">
+                <span class="ia-label">Purpose / Job</span>
+                <input type="text" id="prm-purpose" class="ia-input" placeholder="e.g. Studio hero portrait for lookbook cover" />
+              </label>
+              <label class="ia-field">
+                <span class="ia-label">Subject &amp; Action</span>
+                <textarea id="prm-subject" class="ia-textarea" rows="2" placeholder="Describe subject pose, expression, clothing, and focal action…"></textarea>
+              </label>
+              <div class="ia-field-grid-2">
+                <label class="ia-field">
+                  <span class="ia-label">Change (Edit / Delta)</span>
+                  <input type="text" id="prm-change" class="ia-input" placeholder="e.g. Change collar to matte charcoal wool" />
+                </label>
+                <label class="ia-field">
+                  <span class="ia-label">Preserve (Invariants)</span>
+                  <input type="text" id="prm-preserve" class="ia-input" placeholder="e.g. Preserve face geometry, lighting, background" />
+                </label>
+              </div>
+              <label class="ia-field">
+                <span class="ia-label">Constraints (#HEX, Font, Aspect, Negative)</span>
+                <input type="text" id="prm-constraints" class="ia-input ia-mono-input" placeholder="e.g. #151618 backdrop, 4:5 aspect, no text artifacts" />
+              </label>
+            </div>
+
+            <div class="ia-compiled-wrap">
+              <div class="ia-subhead-row">
+                <span class="ia-subhead">Compiled Output</span>
+                <span id="prompt-active-id" class="ia-mono-muted">Draft</span>
+              </div>
+              <pre id="compiled-prompt-preview" class="ia-code-box">Fill fields above and click Compile &amp; Copy Prompt.</pre>
+            </div>
+
+            <div class="ia-action-footer">
+              <button type="button" id="btn-compile-prompt" class="ia-btn ia-btn-secondary">
+                Compile &amp; Save
+              </button>
+              <button type="button" id="btn-copy-prompt" class="ia-btn ia-btn-primary">
+                Copy Prompt
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CONTACT SHEET -->
+      <section
+        id="panel-sheet"
+        class="ia-panel"
+        role="tabpanel"
+        aria-labelledby="tab-sheet"
+        hidden="until-found"
+      >
+        <div class="ia-split-sheet">
+          <!-- Center Canvas: Role-Tagged Contact Sheet & Visual Markup -->
+          <div class="ia-card ia-sheet-canvas-pane">
+            <div class="ia-pane-header">
+              <h2 class="ia-section-title">Role-Tagged Contact Sheet &amp; Visual Markup</h2>
+              <span id="sheet-markup-count" class="ia-pill ia-pill-mono">0 markups</span>
+            </div>
+
+            <div class="ia-sheet-stage" id="sheet-stage">
+              <div id="sheet-grid-preview" class="ia-sheet-grid ia-grid-2x2"></div>
+              <canvas id="markup-canvas" class="ia-markup-canvas" aria-label="Non-destructive visual markup layer"></canvas>
+            </div>
+
+            <div class="ia-markup-toolbar" role="toolbar" aria-label="Visual markup tools">
+              <button type="button" class="ia-tool-btn is-active" data-markup-tool="circle" aria-pressed="true">
+                Circle
+              </button>
+              <button type="button" class="ia-tool-btn" data-markup-tool="arrow" aria-pressed="false">
+                Arrow
+              </button>
+              <button type="button" class="ia-tool-btn" data-markup-tool="box" aria-pressed="false">
+                Box
+              </button>
+              <button type="button" class="ia-tool-btn" data-markup-tool="callout" aria-pressed="false">
+                Label
+              </button>
+              <span class="ia-toolbar-sep" aria-hidden="true"></span>
+              <button type="button" id="btn-markup-undo" class="ia-tool-btn">Undo</button>
+              <button type="button" id="btn-markup-clear" class="ia-tool-btn">Clear Markup</button>
+            </div>
+          </div>
+
+          <!-- Right: Sheet Settings -->
+          <aside class="ia-card ia-pane-col">
+            <h2 class="ia-section-title">Sheet Settings</h2>
+
+            <div class="ia-field">
+              <span class="ia-label">Grid Layout</span>
+              <div class="ia-segmented" role="group" aria-label="Contact sheet grid size">
+                <button type="button" class="ia-seg-btn is-active" data-grid="2x2" aria-pressed="true">2×2</button>
+                <button type="button" class="ia-seg-btn" data-grid="3x2" aria-pressed="false">3×2</button>
+                <button type="button" class="ia-seg-btn" data-grid="3x3" aria-pressed="false">3×3</button>
+              </div>
+            </div>
+
+            <div class="ia-field">
+              <span class="ia-label">Role Preset Chips</span>
+              <div id="role-chips" class="ia-chip-wrap">
+                <button type="button" class="ia-chip" data-role="SUBJECT">Subject</button>
+                <button type="button" class="ia-chip" data-role="OUTFIT">Outfit</button>
+                <button type="button" class="ia-chip" data-role="LIGHTING">Lighting</button>
+                <button type="button" class="ia-chip" data-role="BACKGROUND">Background</button>
+                <button type="button" class="ia-chip" data-role="COMPOSITION">Composition</button>
+                <button type="button" class="ia-chip" data-role="PALETTE">Palette</button>
+              </div>
+            </div>
+
+            <div class="ia-field">
+              <div class="ia-subhead-row">
+                <span class="ia-label">Selected Tiles</span>
+                <button type="button" id="btn-fill-sheet-recent" class="ia-btn ia-btn-ghost ia-btn-xs">
+                  Fill from Library
+                </button>
+              </div>
+              <ol id="sheet-slot-list" class="ia-slot-list"></ol>
+            </div>
+
+            <label class="ia-checkbox-label">
+              <input type="checkbox" id="chk-sync-roles" checked />
+              <span>Sync roles to Active Prompt</span>
+            </label>
+
+            <div class="ia-action-footer ia-mt-auto">
+              <button type="button" id="btn-export-sheet" class="ia-btn ia-btn-primary ia-btn-full">
+                Export &amp; Copy Grid
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 4: PROCESS & EXPORT -->
+      <section
+        id="panel-process"
+        class="ia-panel"
+        role="tabpanel"
+        aria-labelledby="tab-process"
+        hidden="until-found"
+      >
+        <div class="ia-split-two">
+          <!-- Left: Export Presets -->
+          <div class="ia-card ia-pane-col">
+            <h2 class="ia-section-title">Export Presets</h2>
+            <div class="ia-radio-stack" role="radiogroup" aria-label="General Export Presets">
+              <label class="ia-radio-card is-selected">
+                <input type="radio" name="export-preset" value="web-social-clean" checked />
+                <div class="ia-radio-content">
+                  <span class="ia-radio-title">Web / Social Clean</span>
+                  <span class="ia-radio-meta ia-mono-muted">WebP · Strip EXIF/GPS · sRGB</span>
+                </div>
+              </label>
+              <label class="ia-radio-card">
+                <input type="radio" name="export-preset" value="transparent-cutout" />
+                <div class="ia-radio-content">
+                  <span class="ia-radio-title">Transparent Cutout</span>
+                  <span class="ia-radio-meta ia-mono-muted">PNG 32-bit · Alpha Fringe Clean</span>
+                </div>
+              </label>
+              <label class="ia-radio-card">
+                <input type="radio" name="export-preset" value="print-archive" />
+                <div class="ia-radio-content">
+                  <span class="ia-radio-title">Print / Archive</span>
+                  <span class="ia-radio-meta ia-mono-muted">PNG Lossless · Keep C2PA</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="ia-section-divider">Optional Game Presets</div>
+            <div class="ia-radio-stack">
+              <label class="ia-radio-card">
+                <input type="radio" name="export-preset" value="xash3d-hd-tga" />
+                <div class="ia-radio-content">
+                  <span class="ia-radio-title">Xash3D HD Material</span>
+                  <span class="ia-radio-meta ia-mono-muted">TGA 24/32-bit · materials/models/ · Pack .pk3</span>
+                </div>
+              </label>
+            </div>
+
+            <div id="mdl-inspect-box" class="ia-subcard" hidden>
+              <div class="ia-subhead-row">
+                <span class="ia-subhead">GoldSrc / Xash3D .mdl Texture Matcher</span>
+                <button type="button" id="btn-inspect-mdl" class="ia-btn ia-btn-secondary ia-btn-xs">
+                  Inspect .mdl
+                </button>
+              </div>
+              <div class="ia-field-grid-2">
+                <input type="text" id="mdl-path-input" class="ia-input ia-mono-input" placeholder="Path to v_model.mdl" />
+                <input type="text" id="mdl-name-input" class="ia-input ia-mono-input" placeholder="Model folder (e.g. v_ak47)" />
+              </div>
+              <div id="mdl-textures-out" class="ia-mono-muted">Optional: inspect .mdl to verify internal texture names.</div>
+            </div>
+          </div>
+
+          <!-- Right: Transform & Hygiene + Batch Queue -->
+          <div class="ia-card ia-pane-col">
+            <h2 class="ia-section-title">Transform &amp; Hygiene</h2>
+
+            <div class="ia-field-grid-3">
+              <label class="ia-field">
+                <span class="ia-label">Width (px)</span>
+                <input type="number" id="proc-width" class="ia-input ia-mono-input" placeholder="Auto" min="16" max="8192" />
+              </label>
+              <label class="ia-field">
+                <span class="ia-label">Height (px)</span>
+                <input type="number" id="proc-height" class="ia-input ia-mono-input" placeholder="Auto" min="16" max="8192" />
+              </label>
+              <label class="ia-field">
+                <span class="ia-label">Format Override</span>
+                <select id="proc-format" class="ia-select">
+                  <option value="">Preset Default</option>
+                  <option value="WEBP">WEBP</option>
+                  <option value="PNG">PNG</option>
+                  <option value="JPG">JPG</option>
+                  <option value="TGA">TGA</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="ia-hygiene-toggles">
+              <label class="ia-checkbox-label">
+                <input type="checkbox" id="chk-aspect-lock" checked />
+                <span>Lock Aspect Ratio (Original)</span>
+              </label>
+              <label class="ia-checkbox-label">
+                <input type="checkbox" id="chk-strip-exif" checked />
+                <span>Strip EXIF &amp; GPS Metadata</span>
+              </label>
+              <label class="ia-checkbox-label">
+                <input type="checkbox" id="chk-magic-byte" checked disabled />
+                <span>Magic-Byte Validation (Enforced)</span>
+              </label>
+              <label class="ia-checkbox-label">
+                <input type="checkbox" id="chk-alpha-clean" />
+                <span>Alpha Threshold Cleanup</span>
+              </label>
+            </div>
+
+            <div class="ia-subhead-row">
+              <h3 class="ia-subhead">Batch Queue</h3>
+              <div class="ia-btn-row">
+                <button type="button" id="btn-queue-all" class="ia-btn ia-btn-ghost ia-btn-xs">
+                  Queue Visible
+                </button>
+                <button type="button" id="btn-queue-clear" class="ia-btn ia-btn-ghost ia-btn-xs">
+                  Clear
+                </button>
+              </div>
+            </div>
+            <ul id="batch-queue-list" class="ia-queue-list">
+              <li class="ia-empty-inline">Add assets from Library Inspector (+ Queue) or click Queue Visible.</li>
+            </ul>
+
+            <div id="process-result-box" class="ia-mono-muted" hidden></div>
+
+            <div class="ia-action-footer ia-mt-auto">
+              <button type="button" id="btn-handoff-export" class="ia-btn ia-btn-secondary">
+                Send via Handoff ↗
+              </button>
+              <button type="button" id="btn-run-export" class="ia-btn ia-btn-primary">
+                Run Batch Export
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: TOOLS 7 -->
+      <section
+        id="panel-tools"
+        class="ia-panel"
+        role="tabpanel"
+        aria-labelledby="tab-tools"
+        hidden="until-found"
+      >
+        <div class="ia-card">
+          <div class="ia-pane-header">
+            <h2 class="ia-section-title">ImageAir Active Tools (7)</h2>
+            <span class="ia-pill ia-pill-mono">pack=image · Compact MCP</span>
+          </div>
+          <div id="tools-active-grid" class="ia-tools-grid"></div>
+        </div>
+
+        <details class="ia-accordion" open>
+          <summary class="ia-accordion-summary">
+            <span>Bundled ImageAir Skills (4)</span>
+            <span class="ia-mono-muted">Progressive Disclosure · SKILL.md</span>
+          </summary>
+          <div id="tools-skills-grid" class="ia-tools-grid ia-accordion-body"></div>
+        </details>
+
+        <details class="ia-accordion">
+          <summary class="ia-accordion-summary">
+            <span>Inherited Core Platform Tools (9) — shared from AirLock Core</span>
+            <span class="ia-mono-muted">Built-in Allowlist</span>
+          </summary>
+          <div id="tools-core-grid" class="ia-tools-grid ia-accordion-body"></div>
+        </details>
+      </section>
+    </div>
+
+    <!-- Native Dialog: Side-by-Side Version Compare -->
+    <dialog id="compare-dialog" class="ia-dialog" closedby="any" aria-labelledby="compare-dialog-title">
+      <div class="ia-dialog-header">
+        <h3 id="compare-dialog-title" class="ia-section-title">Compare Versions</h3>
+        <button type="button" class="ia-btn ia-btn-ghost ia-btn-icon" data-close-dialog="compare-dialog" aria-label="Close">×</button>
+      </div>
+      <div id="compare-dialog-body" class="ia-compare-body">
+        <div class="ia-compare-col">
+          <div id="compare-left-label" class="ia-mono-muted">Left</div>
+          <div class="ia-preview-stage ia-preview-lg">
+            <img id="compare-left-img" class="ia-preview-img" alt="Version A preview" hidden />
+          </div>
+        </div>
+        <div class="ia-compare-col">
+          <div id="compare-right-label" class="ia-mono-muted">Right</div>
+          <div class="ia-preview-stage ia-preview-lg">
+            <img id="compare-right-img" class="ia-preview-img" alt="Version B preview" hidden />
+          </div>
+        </div>
+      </div>
+      <div class="ia-dialog-footer">
+        <span id="compare-status" class="ia-mono-muted">Side-by-side comparison</span>
+        <button type="button" class="ia-btn ia-btn-primary ia-btn-sm" data-close-dialog="compare-dialog">Done</button>
+      </div>
+    </dialog>
+
+    <!-- Native Dialog: New Bible -->
+    <dialog id="new-bible-dialog" class="ia-dialog ia-dialog-sm" closedby="any" aria-labelledby="new-bible-title">
+      <form id="new-bible-form" method="dialog" class="ia-dialog-form">
+        <div class="ia-dialog-header">
+          <h3 id="new-bible-title" class="ia-section-title">Create Character / Style Bible</h3>
+          <button type="button" class="ia-btn ia-btn-ghost ia-btn-icon" data-close-dialog="new-bible-dialog" aria-label="Close">×</button>
+        </div>
+        <div class="ia-form-stack">
+          <label class="ia-field">
+            <span class="ia-label">Bible Name</span>
+            <input type="text" id="new-bible-name" class="ia-input" required placeholder="e.g. Elena Editorial Lookbook" />
+          </label>
+          <label class="ia-field">
+            <span class="ia-label">Kind</span>
+            <select id="new-bible-kind" class="ia-select">
+              <option value="character">Character</option>
+              <option value="style">Style</option>
+              <option value="product">Product</option>
+            </select>
+          </label>
+        </div>
+        <div class="ia-dialog-footer">
+          <button type="button" class="ia-btn ia-btn-ghost ia-btn-sm" data-close-dialog="new-bible-dialog">Cancel</button>
+          <button type="submit" class="ia-btn ia-btn-primary ia-btn-sm">Create Bible</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Native Dialog: Callout Label -->
+    <dialog id="label-dialog" class="ia-dialog ia-dialog-sm" closedby="any" aria-labelledby="label-dialog-title">
+      <form id="label-form" method="dialog" class="ia-dialog-form">
+        <div class="ia-dialog-header">
+          <h3 id="label-dialog-title" class="ia-section-title">Add Markup Callout</h3>
+          <button type="button" class="ia-btn ia-btn-ghost ia-btn-icon" data-close-dialog="label-dialog" aria-label="Close">×</button>
+        </div>
+        <label class="ia-field">
+          <span class="ia-label">Callout Text</span>
+          <input type="text" id="callout-text-input" class="ia-input" required placeholder="e.g. A: Change collar to matte wool" />
+        </label>
+        <div class="ia-dialog-footer">
+          <button type="button" class="ia-btn ia-btn-ghost ia-btn-sm" data-close-dialog="label-dialog">Cancel</button>
+          <button type="submit" class="ia-btn ia-btn-primary ia-btn-sm">Place Label</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

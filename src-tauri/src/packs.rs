@@ -579,6 +579,8 @@ mod tests {
         assert_eq!(infer_audit_pack_id("ui", "cross_pack_handoff"), "handoff");
         assert_eq!(infer_audit_pack_id("webmcp", "notebook__search"), "notebook");
         assert_eq!(infer_audit_pack_id("webmcp:pack=notebook", "list_workspaces"), "notebook");
+        assert_eq!(infer_audit_pack_id("webmcp", "image__image_library"), "image");
+        assert_eq!(infer_audit_pack_id("webmcp:pack=image", "list_workspaces"), "image");
         assert_eq!(infer_audit_pack_id("ui", "guardrail_seal"), "core");
         assert_eq!(infer_audit_pack_id("webmcp", "multi_surgical_edit"), "code");
     }

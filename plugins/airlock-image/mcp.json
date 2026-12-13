@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "image": {
+      "transport": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-sync",
+        "--project",
+        "${PLUGIN_DIR}",
+        "python",
+        "${PLUGIN_DIR}/server/image_mcp.py"
+      ],
+      "lazy": true,
+      "idle_timeout_secs": 1800,
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "AIRLOCK_IMAGE_PLUGIN_DIR": "${PLUGIN_DIR}"
+      }
+    }
+  }
+}
