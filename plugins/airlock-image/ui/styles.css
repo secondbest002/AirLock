@@ -38,6 +38,8 @@
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 8px;
+  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-contact: rgba(0, 0, 0, 0.42);
 }
 
 :root[data-color-scheme="light"] {
@@ -57,6 +59,8 @@
   --accent-soft: rgba(24, 24, 27, 0.06);
   --checker-a: #f4f4f5;
   --checker-b: #e4e4e7;
+  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-contact: rgba(15, 23, 42, 0.06);
 }
 
 *,
@@ -218,6 +222,16 @@ textarea {
 
 .ia-dot-ok {
   background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
+.ia-status-pill {
+  box-shadow: var(--rim-specular);
+}
+
+.ia-btn:active:not(:disabled),
+.ia-status-pill:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 /* Toast */

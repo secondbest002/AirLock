@@ -117,6 +117,34 @@
           aria-labelledby="tab-corpus"
         >
           <div class="nb-panel-inner">
+            <div id="corpus-kpi-strip" class="nb-kpi-grid nb-corpus-kpi-strip" aria-label="Corpus overview metrics">
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Indexed Corpus</span>
+                <strong id="corpus-kpi-docs" class="nb-kpi-value nb-num">0</strong>
+                <span id="corpus-kpi-docs-sub" class="nb-kpi-sub">Run Sync Local Corpus</span>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Verified Claims</span>
+                <strong id="corpus-kpi-claims" class="nb-kpi-value nb-num">0</strong>
+                <span id="corpus-kpi-claims-sub" class="nb-kpi-sub">0% grounded</span>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Matrix Coverage</span>
+                <strong id="corpus-kpi-matrix" class="nb-kpi-value nb-num">0%</strong>
+                <div class="nb-progress-track" aria-hidden="true">
+                  <div id="corpus-kpi-matrix-fill" class="nb-progress-fill" style="width: 0%"></div>
+                </div>
+              </article>
+              <article class="nb-kpi-card">
+                <span class="nb-kpi-label">Corpus Health</span>
+                <strong class="nb-kpi-value nb-kpi-health-val">
+                  <span id="corpus-kpi-health-dot" class="nb-live-dot" aria-hidden="true"></span>
+                  <span id="corpus-kpi-health">Ready</span>
+                </strong>
+                <span id="corpus-kpi-health-sub" class="nb-kpi-sub">Local SQLite FTS5</span>
+              </article>
+            </div>
+
             <div id="sync-progress-banner" class="nb-sync-banner" role="status" aria-live="polite" hidden>
               <span id="sync-progress-label" class="nb-sync-label">Syncing corpus...</span>
               <div class="nb-sync-track" aria-hidden="true">
@@ -140,7 +168,8 @@
                     <circle cx="11" cy="11" r="7.5"></circle>
                     <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
                   </svg>
-                  <input id="corpus-search" type="search" class="nb-search-input" placeholder="Search corpus..." aria-label="Search indexed corpus" />
+                  <input id="corpus-search" type="search" class="nb-search-input nb-search-has-kbd" placeholder="Search corpus..." aria-label="Search indexed corpus" />
+                  <kbd class="nb-kbd" aria-hidden="true">/</kbd>
                 </span>
                 <select id="corpus-filter" class="nb-filter-select" aria-label="Filter corpus by status">
                   <option value="all" selected>All status</option>

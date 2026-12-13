@@ -145,6 +145,28 @@
   background: var(--bg-elevated);
 }
 
+/* Pillar 5: Native Dialog & Popover Smooth Entrance (@starting-style) */
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open],
+  [popover]:popover-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity 150ms var(--ease-out-expo),
+      transform 150ms var(--ease-out-expo),
+      overlay 150ms allow-discrete,
+      display 150ms allow-discrete;
+  }
+
+  @starting-style {
+    dialog[open],
+    [popover]:popover-open {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+    }
+  }
+}
+
 .ws-dropdown-empty {
   padding: 12px;
   text-align: center;

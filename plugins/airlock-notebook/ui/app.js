@@ -747,6 +747,34 @@
     if (matSubEl && matrixPct === 0) {
       matSubEl.textContent = "No matrix built yet";
     }
+
+    const cDocs = byId("corpus-kpi-docs");
+    const cDocsSub = byId("corpus-kpi-docs-sub");
+    const cClaims = byId("corpus-kpi-claims");
+    const cClaimsSub = byId("corpus-kpi-claims-sub");
+    const cMat = byId("corpus-kpi-matrix");
+    const cMatFill = byId("corpus-kpi-matrix-fill");
+    const cHealth = byId("corpus-kpi-health");
+    const cHealthDot = byId("corpus-kpi-health-dot");
+    const cHealthSub = byId("corpus-kpi-health-sub");
+
+    if (cDocs) cDocs.textContent = String(docs);
+    if (cDocsSub) {
+      cDocsSub.textContent = docs > 0 ? String(docs) + " verified docs" : "Run Sync Local Corpus";
+    }
+    if (cClaims) cClaims.textContent = String(verified);
+    if (cClaimsSub) cClaimsSub.textContent = String(groundedPct) + "% grounded";
+    if (cMat) cMat.textContent = String(matrixPct) + "%";
+    if (cMatFill) cMatFill.style.width = String(matrixPct) + "%";
+    if (cHealth && !state.syncInFlight) {
+      cHealth.textContent = state.workspace ? "Ready" : "Unbound";
+    }
+    if (cHealthDot) {
+      cHealthDot.classList.toggle("is-syncing", Boolean(state.syncInFlight));
+    }
+    if (cHealthSub && !state.syncInFlight) {
+      cHealthSub.textContent = state.lastSyncedLabel ? "Synced " + state.lastSyncedLabel : "Local SQLite FTS5";
+    }
   }
 
   function isClaimVerified(status) {
@@ -1351,6 +1379,14 @@
         state.searchQuery = searchInput.value || "";
         state.currentPage = 1;
         renderCorpusView();
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const activeTag = document.activeElement ? document.activeElement.tagName : "";
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") return;
+        if (state.activeTabId !== "tab-corpus") return;
+        ev.preventDefault();
+        searchInput.focus();
       });
     }
 
