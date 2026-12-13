@@ -62,7 +62,7 @@ jobs:
       - name: Cargo test (core library & headless, without GUI ComCtl32 manifest)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast
 
-      - name: Cargo test (Tier 3 frontier features: code-mode, dap-bridge, pty-session)
+      - name: Cargo test (Tier 3 frontier features)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast,tier3-all -- code_mode dap_bridge pty_session test_discover_tools
 
       - name: Cargo clippy (advisory)
