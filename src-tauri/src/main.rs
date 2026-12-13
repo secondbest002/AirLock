@@ -225,6 +225,8 @@ fn main() {
                                 jobs::stop_all_jobs(&st).await;
                                 st.mcp_hub.shutdown_all().await;
                                 st.lsp_manager.shutdown_all().await;
+                                st.dap_manager.shutdown_all().await;
+                                st.pty_manager.shutdown_all().await;
                                 tunnel::stop_tunnel(&st).await;
                                 mcp_server::stop_server(&st).await;
                                 app_clone.exit(0);

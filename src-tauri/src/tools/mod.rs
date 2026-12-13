@@ -1306,6 +1306,8 @@ async fn execute_tool_core_inner(
                         | "start_command_job"
                         | "multi_surgical_edit"
                         | "patch_and_verify"
+                        | "dap_debug"
+                        | "pty_session"
                 ) {
                 Some(
                     state
@@ -1385,6 +1387,11 @@ async fn execute_tool_core_inner(
                 }
                 "request_plan_approval" => {
                     fs_tools::exec_request_plan_approval(state, source, &ws, &args).await
+                }
+                "code_exec" => crate::code_mode::exec_code_exec(state, source, &ws, &args).await,
+                "dap_debug" => crate::dap_bridge::exec_dap_debug(state, source, &ws, &args).await,
+                "pty_session" => {
+                    crate::pty_session::exec_pty_session(state, source, &ws, &args).await
                 }
                 other => Err(format!("Tool tidak dikenal: {other}")),
             }
@@ -1986,6 +1993,17 @@ mod discover_tests {
         .await
         .unwrap();
         assert!(out_lsp.contains("`lsp_query`"), "got:\n{out_lsp}");
+
+        let out_t3 = exec_discover_tools(
+            &state,
+            &json!({ "query": "code mode rhai dap debug pty", "scope": "builtin", "max_results": 10 }),
+            Some("code"),
+        )
+        .await
+        .unwrap();
+        assert!(out_t3.contains("`code_exec`"), "got:\n{out_t3}");
+        assert!(out_t3.contains("`dap_debug`"), "got:\n{out_t3}");
+        assert!(out_t3.contains("`pty_session`"), "got:\n{out_t3}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

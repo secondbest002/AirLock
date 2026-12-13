@@ -952,6 +952,100 @@ pub fn mcp_tools_list() -> Value {
     ]) {
         items.extend(rest);
     }
+    if let Value::Array(tier3) = json!([
+        {
+            "name": "code_exec",
+            "description": "Tier 3 Code Mode (Rhai sandbox, opt-in feature 'code-mode'): runs a read-only script with jailed host APIs search(query, path), ast_search(pattern, path), read_slice(path, start, end), outline(path), lsp_refs(path, line, col), git_blame(path). Hard limits: 25 host calls, 10s timeout, 8 KB JSON output.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "script": { "type": "string", "description": "Rhai script to evaluate against the read-only workspace host API" },
+                    "timeout_secs": { "type": "integer", "description": "Optional execution timeout in seconds (1-10, default 10)" },
+                    "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" }
+                },
+                "required": ["script"]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": "dap_debug",
+            "description": "Tier 3 Headless Debug Adapter Protocol (DAP, opt-in feature 'dap-bridge'): unified op='detect' | 'launch' | 'attach' | 'set_breakpoints' | 'continue' | 'step_over' | 'step_in' | 'stack_trace' | 'locals' | 'evaluate' | 'stop'. Auto-detects codelldb/lldb-dap/debugpy/js-debug/dlv, max 1 active session, 5m idle timeout, OS Job Object containment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["detect", "launch", "attach", "set_breakpoints", "continue", "step_over", "step_in", "stack_trace", "locals", "evaluate", "stop"],
+                        "description": "DAP debugging operation"
+                    },
+                    "adapter": { "type": "string", "description": "Optional adapter ID (codelldb | lldb-dap | debugpy | js-debug | dlv)" },
+                    "adapter_command": { "type": "string", "description": "Optional custom DAP adapter executable" },
+                    "adapter_args": { "type": "array", "items": { "type": "string" }, "description": "Optional args for custom DAP adapter" },
+                    "program": { "type": "string", "description": "Target program path for op='launch'" },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Target program arguments for op='launch'" },
+                    "pid": { "type": "integer", "description": "Target process ID for op='attach'" },
+                    "config": { "type": "object", "description": "Optional raw DAP launch/attach configuration fields" },
+                    "path": { "type": "string", "description": "Relative workspace file path for op='set_breakpoints'" },
+                    "lines": { "type": "array", "items": { "type": "integer" }, "description": "1-based line numbers for op='set_breakpoints'" },
+                    "thread_id": { "type": "integer", "description": "Target thread ID (default 1)" },
+                    "frame_id": { "type": "integer", "description": "Target stack frame ID for op='locals' or op='evaluate'" },
+                    "levels": { "type": "integer", "description": "Max stack frames for op='stack_trace' (default 20)" },
+                    "expression": { "type": "string", "description": "Expression to evaluate for op='evaluate'" },
+                    "context": { "type": "string", "description": "DAP evaluate context (default 'repl')" },
+                    "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" }
+                },
+                "required": ["op"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": "pty_session",
+            "description": "Tier 3 Stateful Interactive PTY (ConPTY/openpty, opt-in feature 'pty-session'): unified op='spawn' | 'send' | 'read' | 'wait_for' | 'resize' | 'close' | 'list'. Supports regex wait_for, 64 KB ring-buffer scrollback, max 2 concurrent sessions, 5m idle cleanup, and OS containment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["spawn", "send", "read", "wait_for", "resize", "close", "list"],
+                        "description": "Interactive PTY operation"
+                    },
+                    "session_id": { "type": "string", "description": "Target PTY session ID (required for send/read/wait_for/resize/close)" },
+                    "command": { "type": "string", "description": "Executable or shell command for op='spawn'" },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Optional command arguments for op='spawn'" },
+                    "cwd": { "type": "string", "description": "Optional relative workspace working directory for op='spawn'" },
+                    "cols": { "type": "integer", "description": "Terminal width in columns (default 120)" },
+                    "rows": { "type": "integer", "description": "Terminal height in rows (default 30)" },
+                    "input": { "type": "string", "description": "Raw text or control sequence to send for op='send'" },
+                    "append_newline": { "type": "boolean", "description": "Append newline after input for op='send' (default false)" },
+                    "pattern": { "type": "string", "description": "Regex pattern to await for op='wait_for'" },
+                    "timeout_secs": { "type": "integer", "description": "Wait timeout in seconds for op='wait_for' (1-30, default 10)" },
+                    "from_offset": { "type": "integer", "description": "Byte offset cursor for incremental op='read' or op='wait_for'" },
+                    "tail_bytes": { "type": "integer", "description": "Tail byte count when from_offset is omitted for op='read' (default 8192)" },
+                    "strip_ansi": { "type": "boolean", "description": "Strip ANSI escape codes from returned output (default true)" },
+                    "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" }
+                },
+                "required": ["op"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        }
+    ]) {
+        items.extend(tier3);
+    }
     for item in &mut items {
         if let Some(obj) = item.as_object_mut() {
             if let Some(name) = obj.get("name").and_then(|v| v.as_str()).map(str::to_string) {
@@ -1138,6 +1232,9 @@ pub(crate) fn is_known_builtin_tool(tool_name: &str) -> bool {
             | "read_skill_resource"
             | "upsert_artifact"
             | "request_plan_approval"
+            | "code_exec"
+            | "dap_debug"
+            | "pty_session"
     )
 }
 
@@ -1168,7 +1265,16 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
         | "poll_command_job"
         | "list_skills"
         | "load_skill"
-        | "read_skill_resource" => true,
+        | "read_skill_resource"
+        | "code_exec" => true,
+        "dap_debug" => matches!(
+            normalized_arg_str(args, "op", "detect").as_str(),
+            "detect" | "stack_trace" | "locals" | "evaluate"
+        ),
+        "pty_session" => matches!(
+            normalized_arg_str(args, "op", "list").as_str(),
+            "list" | "read" | "wait_for"
+        ),
         "lsp_query" => {
             let op = normalized_arg_str(args, "op", "diagnostics");
             let is_write_op = matches!(op.as_str(), "rename" | "code_action" | "code_actions" | "quickfix");
@@ -1226,6 +1332,14 @@ pub(crate) fn requires_hitl_in_safe_edit(tool_name: &str, args: &Value, is_read_
             normalized_arg_str(args, "op", "").as_str(),
             "commit" | "worktree_remove" | "shadow_rollback"
         ),
+        "dap_debug" => matches!(
+            normalized_arg_str(args, "op", "").as_str(),
+            "launch" | "attach"
+        ),
+        "pty_session" => matches!(
+            normalized_arg_str(args, "op", "").as_str(),
+            "spawn" | "send"
+        ),
         _ => false,
     }
 }
@@ -1256,6 +1370,9 @@ fn builtin_tool_meta(name: &str) -> Option<(&'static str, &'static str, &'static
         "run_command" => Some(("Unified shell & jobs", "code", "shell", None)),
         "upsert_artifact" => Some(("Plan / Tasks / Walkthrough", "code", "planning", None)),
         "request_plan_approval" => Some(("HITL plan review", "code", "planning", None)),
+        "code_exec" => Some(("Rhai Code Mode sandbox", "code", "frontier", None)),
+        "dap_debug" => Some(("Headless DAP debugger", "code", "frontier", None)),
+        "pty_session" => Some(("Interactive PTY shell", "code", "frontier", None)),
 
         // CodeAir granular / legacy tools (Full profile)
         "project_overview" => Some(("Tree + Git status", "code", "inspect", Some("batch_inspect"))),
