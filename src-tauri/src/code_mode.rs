@@ -602,10 +602,11 @@ mod tests {
         let ws = ResolvedWorkspace {
             id: "ws-code-mode-test".to_string(),
             alias: "@test".to_string(),
-            name: "test".to_string(),
-            root: dir.clone(),
-            canon_root: canon,
-            guardrail_mode: "autonomous".to_string(),
+            canon_root: canon.clone(),
+            clean_path: canon.display().to_string(),
+            effective_guardrail: "autonomous".to_string(),
+            effective_allow_sensitive: false,
+            effective_sensitive_patterns: Vec::new(),
         };
         (dir, state, ws)
     }

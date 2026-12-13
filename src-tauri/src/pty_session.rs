@@ -722,13 +722,15 @@ mod pty_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::new(dir.clone());
+        let canon = std::fs::canonicalize(&dir).unwrap();
         let ws = ResolvedWorkspace {
             id: "ws-pty-test".to_string(),
             alias: "@test".to_string(),
-            name: "test".to_string(),
-            root: dir.clone(),
-            canon_root: std::fs::canonicalize(&dir).unwrap(),
-            guardrail_mode: "autonomous".to_string(),
+            canon_root: canon.clone(),
+            clean_path: canon.display().to_string(),
+            effective_guardrail: "autonomous".to_string(),
+            effective_allow_sensitive: false,
+            effective_sensitive_patterns: Vec::new(),
         };
         (dir, state, ws)
     }
