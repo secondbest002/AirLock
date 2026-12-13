@@ -74,7 +74,11 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "ocr_fallback": {"type": "boolean", "default": False},
                 "parser_tier": {"type": "string", "enum": ["lite", "docling"], "default": "lite"},
-                "max_seconds": {"type": "number", "default": 12.0},
+                "max_seconds": {
+                    "type": "number",
+                    "default": 0,
+                    "description": "Optional hard time cap in seconds (0 = unlimited background run until all documents finish).",
+                },
                 "file_path": {"type": "string", "description": "Workspace-relative path for reindex_file."},
                 "doi": {"type": "string", "description": "DOI to resolve and upsert when mode='doi'."},
                 "zotero_source": {
@@ -353,12 +357,12 @@ def _handle_notebook_sync(args: dict[str, Any]) -> dict[str, Any]:
     ocr_fallback = bool(args.get("ocr_fallback", False))
     parser_tier = str(args.get("parser_tier") or "lite").strip().lower()
     raw_max_seconds = args.get("max_seconds")
-    if raw_max_seconds is None:
+    if raw_max_seconds is None or float(raw_max_seconds) <= 0:
         ceiling = SOFT_CEILING_SECS
         worker_max_seconds = 0.0
     else:
         explicit_max = float(raw_max_seconds)
-        ceiling = min(SOFT_CEILING_SECS, explicit_max) if explicit_max > 0 else SOFT_CEILING_SECS
+        ceiling = min(SOFT_CEILING_SECS, explicit_max)
         worker_max_seconds = explicit_max
     force_async = bool(args.get("force_async", False))
     file_path = args.get("file_path")

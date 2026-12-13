@@ -18,6 +18,11 @@
     activeTabId: "tab-corpus",
     requestSeq: 0,
     syncPollTimer: null,
+    activeSyncJobId: null,
+    syncCancelled: false,
+    syncInFlight: false,
+    autoSyncOnAdd: true,
+    wsPopoverOpen: false,
     documents: [],
     searchQuery: "",
     filterStatus: "all",
@@ -204,12 +209,80 @@
     });
   }
 
+  function setWsPopoverOpen(open) {
+    const trigger = byId("ws-popover-trigger");
+    const panel = byId("ws-popover-panel");
+    state.wsPopoverOpen = Boolean(open);
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", state.wsPopoverOpen ? "true" : "false");
+    }
+    if (panel) {
+      panel.hidden = !state.wsPopoverOpen;
+    }
+  }
+
+  function createCheckSvg() {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2.2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(svgNs, "polyline");
+    poly.setAttribute("points", "20 6 9 17 4 12");
+    svg.appendChild(poly);
+    return svg;
+  }
+
+  function createUnlinkSvg() {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.9");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const l1 = document.createElementNS(svgNs, "line");
+    l1.setAttribute("x1", "18");
+    l1.setAttribute("y1", "6");
+    l1.setAttribute("x2", "6");
+    l1.setAttribute("y2", "18");
+    const l2 = document.createElementNS(svgNs, "line");
+    l2.setAttribute("x1", "6");
+    l2.setAttribute("y1", "6");
+    l2.setAttribute("x2", "18");
+    l2.setAttribute("y2", "18");
+    svg.append(l1, l2);
+    return svg;
+  }
+
+  function updateWsTriggerCount(count) {
+    const countEl = byId("ws-trigger-count");
+    if (!countEl) return;
+    if (!state.workspace || count <= 0) {
+      countEl.hidden = true;
+      countEl.textContent = "0";
+    } else {
+      countEl.textContent = String(count);
+      countEl.hidden = false;
+    }
+  }
+
   function applyPackWorkspaces(pwState) {
-    const select = byId("ws-select");
+    const triggerName = byId("ws-trigger-name");
+    const totalEl = byId("ws-folder-total");
+    const listEl = byId("ws-folder-list");
     const pathHint = byId("ws-path-hint");
-    const removeBtn = byId("btn-remove-ws");
     const syncBtn = byId("btn-sync-corpus");
-    if (!select) return;
 
     const normalized =
       pwState && Array.isArray(pwState.workspaces)
@@ -218,42 +291,106 @@
     state.packWorkspaces = normalized;
 
     const list = normalized.workspaces;
-    const nodes = [];
+    if (totalEl) totalEl.textContent = String(list.length);
 
     if (list.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No notebook folder added";
-      nodes.push(opt);
       state.workspaceId = "";
       state.workspace = "";
+      if (triggerName) triggerName.textContent = "Add Research Folder";
+      updateWsTriggerCount(0);
       if (pathHint) {
-        pathHint.textContent = "Click + Add Folder to bind a research directory";
+        pathHint.textContent = "Open Research Folders to bind a local directory";
         pathHint.title = "";
       }
-      if (removeBtn) removeBtn.setAttribute("hidden", "");
       if (syncBtn) syncBtn.disabled = true;
     } else {
       const activeEntry =
         list.find((w) => w.id === normalized.active_id) || list[0];
-      list.forEach((ws) => {
-        const opt = document.createElement("option");
-        opt.value = ws.id;
-        opt.textContent = ws.name + (ws.exists === false ? " (missing)" : "");
-        nodes.push(opt);
-      });
       state.workspaceId = activeEntry.id;
       state.workspace = activeEntry.path;
+      if (triggerName) {
+        triggerName.textContent =
+          activeEntry.name + (activeEntry.exists === false ? " (missing)" : "");
+      }
       if (pathHint) {
         pathHint.textContent = activeEntry.path;
         pathHint.title = activeEntry.path;
       }
-      if (removeBtn) removeBtn.removeAttribute("hidden");
       if (syncBtn) syncBtn.disabled = activeEntry.exists === false;
     }
 
-    select.replaceChildren(...nodes);
-    select.value = state.workspaceId;
+    if (!listEl) return;
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "nb-ws-folder-empty";
+      empty.textContent = "No research folders bound yet.";
+      listEl.replaceChildren(empty);
+      return;
+    }
+
+    const items = list.map((ws) => {
+      const isActive = ws.id === state.workspaceId;
+      const row = document.createElement("div");
+      row.className = "nb-ws-folder-item" + (isActive ? " is-active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", isActive ? "true" : "false");
+
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "nb-ws-folder-select";
+      selectBtn.addEventListener("click", () => {
+        setWsPopoverOpen(false);
+        if (ws.id !== state.workspaceId) {
+          handleSelectWorkspace(ws.id);
+        }
+      });
+
+      const checkSpan = document.createElement("span");
+      checkSpan.className = "nb-ws-folder-check";
+      if (isActive) {
+        checkSpan.appendChild(createCheckSvg());
+      }
+
+      const meta = document.createElement("span");
+      meta.className = "nb-ws-folder-meta";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "nb-ws-folder-name";
+      nameSpan.textContent = ws.name + (ws.exists === false ? " (missing)" : "");
+      const pathSpan = document.createElement("span");
+      pathSpan.className = "nb-ws-folder-path";
+      pathSpan.textContent = ws.path || "";
+      pathSpan.title = ws.path || "";
+      meta.append(nameSpan, pathSpan);
+
+      selectBtn.append(checkSpan, meta);
+
+      const actions = document.createElement("div");
+      actions.className = "nb-ws-folder-actions";
+
+      if (isActive && state.documents.length > 0) {
+        const badge = document.createElement("span");
+        badge.className = "nb-ws-folder-badge";
+        badge.textContent = String(state.documents.length) + " PDFs";
+        actions.appendChild(badge);
+      }
+
+      const unlinkBtn = document.createElement("button");
+      unlinkBtn.type = "button";
+      unlinkBtn.className = "nb-ws-unlink-btn";
+      unlinkBtn.title = "Unlink " + ws.name;
+      unlinkBtn.setAttribute("aria-label", "Unlink " + ws.name);
+      unlinkBtn.appendChild(createUnlinkSvg());
+      unlinkBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        handleRemoveWorkspace(ws.id);
+      });
+      actions.appendChild(unlinkBtn);
+
+      row.append(selectBtn, actions);
+      return row;
+    });
+
+    listEl.replaceChildren(...items);
   }
 
   async function handleAddWorkspaceFolder() {
@@ -263,8 +400,12 @@
       const res = await callHost("airlock:pick_pack_workspace_folder", {}, 120000);
       if (res && !res.cancelled && res.packWorkspaces) {
         applyPackWorkspaces(res.packWorkspaces);
+        setWsPopoverOpen(false);
         setStatus("Notebook workspace added.", false);
         await loadAllData();
+        if (state.autoSyncOnAdd && state.workspace) {
+          await handleSyncCorpus();
+        }
       }
     } catch (err) {
       setStatus("Failed to add folder: " + (err instanceof Error ? err.message : String(err)), true);
@@ -286,13 +427,12 @@
     }
   }
 
-  async function handleRemoveWorkspace() {
-    if (!state.workspaceId) return;
-    const btn = byId("btn-remove-ws");
-    if (btn) btn.disabled = true;
+  async function handleRemoveWorkspace(targetWorkspaceId) {
+    const idToRemove = targetWorkspaceId || state.workspaceId;
+    if (!idToRemove) return;
     try {
       const res = await callHost("airlock:remove_pack_workspace", {
-        workspaceId: state.workspaceId,
+        workspaceId: idToRemove,
       });
       if (res && res.packWorkspaces) {
         applyPackWorkspaces(res.packWorkspaces);
@@ -301,13 +441,11 @@
         } else {
           state.documents = [];
           renderCorpusView();
-          setStatus("Workspace removed. Add a folder to begin.", true);
+          setStatus("Workspace unlinked. Select or add a folder to begin.", true);
         }
       }
     } catch (err) {
       setStatus("Failed to remove workspace: " + (err instanceof Error ? err.message : String(err)), true);
-    } finally {
-      if (btn) btn.disabled = false;
     }
   }
 
@@ -417,12 +555,13 @@
         statusEl.textContent = String(docs.length) + " indexed document(s)" + syncedSuffix;
       }
     }
+    updateWsTriggerCount(docs.length);
 
     if (!tbody) return;
     if (!state.workspace) {
       renderCorpusPagination(0, 1);
       tbody.replaceChildren(
-        makeEmptyRow(6, "No Notebook Workspace configured. Click + Folder to select a research or PDF directory.")
+        makeEmptyRow(6, "No Notebook Workspace configured. Open Research Folders to bind a PDF directory.")
       );
       return;
     }
@@ -904,33 +1043,88 @@
     }
   }
 
-  async function pollBackgroundSync(jobId) {
+  function setSyncBanner(visible, label, pct) {
+    const banner = byId("sync-progress-banner");
+    const labelEl = byId("sync-progress-label");
+    const fillEl = byId("sync-progress-fill");
+    if (labelEl && typeof label === "string") {
+      labelEl.textContent = label;
+    }
+    if (fillEl && typeof pct === "number") {
+      const clamped = Math.max(3, Math.min(100, Math.round(pct)));
+      fillEl.style.width = String(clamped) + "%";
+    }
+    if (banner) {
+      banner.hidden = !visible;
+    }
+  }
+
+  async function handleCancelSync() {
+    state.syncCancelled = true;
+    const cancelBtn = byId("btn-cancel-sync");
+    if (cancelBtn) cancelBtn.disabled = true;
+    const jobId = state.activeSyncJobId;
+    if (jobId) {
+      try {
+        await invokeTool("notebook_job", { action: "cancel", job_id: jobId });
+      } catch (_err) {
+        // Ignore cancellation race if job already finished
+      }
+    }
+    setSyncBanner(true, "Cancelling sync...", 100);
+  }
+
+  async function pollBackgroundSync(jobId, continuationDepth) {
+    const depth = Number(continuationDepth || 0);
     if (state.syncPollTimer) {
       window.clearTimeout(state.syncPollTimer);
       state.syncPollTimer = null;
     }
+    state.activeSyncJobId = jobId;
     try {
       const job = await invokeTool("notebook_job", { action: "status", job_id: jobId });
       const statusEl = byId("corpus-status");
       if (job.status === "working" || job.status === "pending") {
-        const pct = typeof job.progress === "number" ? Math.round(job.progress * 100) : 0;
+        const pct = typeof job.progress === "number" ? Math.round(job.progress * 100) : 5;
+        const msg = job.message || "Indexing PDFs...";
+        setSyncBanner(true, "Syncing corpus (" + String(pct) + "%) — " + msg, pct);
         if (statusEl) {
-          statusEl.textContent =
-            "Background sync " + String(pct) + "% (" + (job.message || "working") + ")...";
+          statusEl.textContent = "Background sync " + String(pct) + "%...";
         }
         state.syncPollTimer = window.setTimeout(() => {
-          pollBackgroundSync(jobId);
+          pollBackgroundSync(jobId, depth);
         }, 1200);
         return;
       }
+
+      state.activeSyncJobId = null;
       const jobRes = job && job.result && typeof job.result === "object" ? job.result : null;
       const jobRemaining = jobRes ? Number(jobRes.remaining || 0) : 0;
+
+      if (jobRemaining > 0 && !state.syncCancelled && depth < 40) {
+        setSyncBanner(
+          true,
+          "Continuing sync automatically (" + String(jobRemaining) + " remaining)...",
+          15
+        );
+        await loadAllData();
+        await handleSyncCorpus({ isContinuation: true, continuationDepth: depth + 1 });
+        return;
+      }
+
+      setSyncBanner(false);
+      state.syncInFlight = false;
+      const btn = byId("btn-sync-corpus");
+      const cancelBtn = byId("btn-cancel-sync");
+      if (btn) btn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+
       if (statusEl) {
-        if (job.status === "completed" && jobRes) {
+        if (job.status === "cancelled" || state.syncCancelled) {
+          statusEl.textContent = "Sync cancelled.";
+        } else if (job.status === "completed" && jobRes) {
           const subCount = Number(jobRes.subdirectories || 0);
           const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
-          const remSuffix =
-            jobRemaining > 0 ? " (" + String(jobRemaining) + " remaining — run sync again)" : "";
           statusEl.textContent =
             "Indexed " +
             String(jobRes.indexed || 0) +
@@ -939,8 +1133,7 @@
             ", removed " +
             String(jobRes.deleted || 0) +
             subSuffix +
-            "." +
-            remSuffix;
+            ".";
         } else {
           statusEl.textContent =
             job.status === "completed"
@@ -949,41 +1142,73 @@
         }
       }
       await loadAllData();
-      if (jobRemaining > 0) {
-        setStatus(
-          "Partial sync: " + String(jobRemaining) + " document(s) remaining. Run Sync Local Corpus again.",
-          true
-        );
-      }
+      setStatus("", false);
     } catch (err) {
-      setStatus("Sync job poll failed: " + (err instanceof Error ? err.message : String(err)));
+      state.activeSyncJobId = null;
+      state.syncInFlight = false;
+      setSyncBanner(false);
+      const btn = byId("btn-sync-corpus");
+      const cancelBtn = byId("btn-cancel-sync");
+      if (btn) btn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+      setStatus("Sync job poll failed: " + (err instanceof Error ? err.message : String(err)), true);
     }
   }
 
-  async function handleSyncCorpus() {
+  async function handleSyncCorpus(opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const isContinuation = Boolean(options.isContinuation);
+    const depth = Number(options.continuationDepth || 0);
     const btn = byId("btn-sync-corpus");
+    const cancelBtn = byId("btn-cancel-sync");
     const statusEl = byId("corpus-status");
     if (!state.workspace) {
-      setStatus("No workspace selected.");
+      setStatus("No workspace selected.", true);
       return;
     }
+    if (state.syncInFlight && !isContinuation) {
+      return;
+    }
+    state.syncInFlight = true;
+    if (!isContinuation) {
+      state.syncCancelled = false;
+    }
     if (btn) btn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = false;
+    setSyncBanner(
+      true,
+      isContinuation ? "Continuing local corpus sync..." : "Indexing local workspace PDFs...",
+      isContinuation ? 15 : 8
+    );
     if (statusEl) statusEl.textContent = "Indexing local workspace PDFs...";
 
+    let handedOffToPoll = false;
     try {
       const res = await invokeTool("notebook_sync", {
         mode: "local_pdf",
         ocr_fallback: false,
+        max_seconds: 0,
       });
       if (res.status === "working" && res.job_id) {
-        if (statusEl) statusEl.textContent = "Promoted to background job " + res.job_id + "...";
-        await pollBackgroundSync(res.job_id);
+        handedOffToPoll = true;
+        setSyncBanner(true, "Syncing corpus in background...", 12);
+        if (statusEl) statusEl.textContent = "Background sync running...";
+        await pollBackgroundSync(res.job_id, depth);
       } else {
-        const subCount = Number(res.subdirectories || 0);
         const resRemaining = Number(res.remaining || 0);
+        if (resRemaining > 0 && !state.syncCancelled && depth < 40) {
+          handedOffToPoll = true;
+          setSyncBanner(
+            true,
+            "Continuing sync automatically (" + String(resRemaining) + " remaining)...",
+            20
+          );
+          await loadAllData();
+          await handleSyncCorpus({ isContinuation: true, continuationDepth: depth + 1 });
+          return;
+        }
+        const subCount = Number(res.subdirectories || 0);
         const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
-        const remSuffix =
-          resRemaining > 0 ? " (" + String(resRemaining) + " remaining — run sync again)" : "";
         if (statusEl) {
           statusEl.textContent =
             "Indexed " +
@@ -993,23 +1218,24 @@
             ", removed " +
             String(res.deleted || 0) +
             subSuffix +
-            "." +
-            remSuffix;
+            ".";
         }
         await loadAllData();
-        if (resRemaining > 0) {
-          setStatus(
-            "Partial sync: " + String(resRemaining) + " document(s) remaining. Run Sync Local Corpus again.",
-            true
-          );
-        }
+        setStatus("", false);
       }
     } catch (err) {
       if (statusEl) {
         statusEl.textContent = "Sync error: " + (err instanceof Error ? err.message : String(err));
       }
+      setStatus("Sync error: " + (err instanceof Error ? err.message : String(err)), true);
     } finally {
-      if (btn) btn.disabled = false;
+      if (!handedOffToPoll) {
+        state.syncInFlight = false;
+        state.activeSyncJobId = null;
+        setSyncBanner(false);
+        if (btn) btn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
     }
   }
 
@@ -1080,23 +1306,44 @@
     bindTabs();
     activateTab("tab-corpus", false);
 
-    const wsSelect = byId("ws-select");
-    if (wsSelect) {
-      wsSelect.addEventListener("change", () => {
-        if (wsSelect.value) {
-          handleSelectWorkspace(wsSelect.value);
+    const wsTrigger = byId("ws-popover-trigger");
+    const wsPanel = byId("ws-popover-panel");
+    if (wsTrigger && wsPanel) {
+      wsTrigger.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setWsPopoverOpen(!state.wsPopoverOpen);
+      });
+      document.addEventListener("click", (ev) => {
+        if (!state.wsPopoverOpen) return;
+        const target = ev.target;
+        if (target instanceof Node && !wsPanel.contains(target) && !wsTrigger.contains(target)) {
+          setWsPopoverOpen(false);
         }
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && state.wsPopoverOpen) {
+          setWsPopoverOpen(false);
+          wsTrigger.focus();
+        }
+      });
+    }
+
+    const autoSyncChk = byId("chk-auto-sync-add");
+    if (autoSyncChk) {
+      state.autoSyncOnAdd = Boolean(autoSyncChk.checked);
+      autoSyncChk.addEventListener("change", () => {
+        state.autoSyncOnAdd = Boolean(autoSyncChk.checked);
       });
     }
 
     const addWsBtn = byId("btn-add-ws");
     if (addWsBtn) addWsBtn.addEventListener("click", handleAddWorkspaceFolder);
 
-    const removeWsBtn = byId("btn-remove-ws");
-    if (removeWsBtn) removeWsBtn.addEventListener("click", handleRemoveWorkspace);
+    const cancelSyncBtn = byId("btn-cancel-sync");
+    if (cancelSyncBtn) cancelSyncBtn.addEventListener("click", handleCancelSync);
 
     const syncBtn = byId("btn-sync-corpus");
-    if (syncBtn) syncBtn.addEventListener("click", handleSyncCorpus);
+    if (syncBtn) syncBtn.addEventListener("click", () => handleSyncCorpus());
 
     const searchInput = byId("corpus-search");
     if (searchInput) {

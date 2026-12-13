@@ -1229,11 +1229,6 @@ kbd {
 /* =================================================================
    SANDBOXED PACK MICRO-UI HOST
    ================================================================= */
-.pack-host-header {
-  border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: 10px;
-}
-
 .pack-host-title-block {
   min-width: 0;
 }

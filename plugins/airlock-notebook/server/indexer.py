@@ -1130,7 +1130,7 @@ def sync_workspace(
     workspace_root: Path,
     *,
     mode: str = "incremental",
-    max_seconds: float = 20.0,
+    max_seconds: float = 0.0,
     file_path: str | None = None,
     ocr_fallback: bool = False,
     parser_tier: str = "lite",

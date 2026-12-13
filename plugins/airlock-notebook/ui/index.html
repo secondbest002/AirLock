@@ -40,20 +40,68 @@
         </nav>
 
         <section class="nb-ws-inline" aria-label="Notebook workspace selector">
-          <div class="nb-ws-cluster">
-            <span class="nb-ws-select-wrap">
-              <svg class="nb-ws-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              <select id="ws-select" class="nb-select" aria-label="Select NotebookAir workspace"></select>
-            </span>
-            <span id="ws-path-hint" class="nb-ws-path" title="" hidden></span>
-            <button type="button" id="btn-add-ws" class="nb-ws-action-btn" title="Add notebook folder">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-              <span>Folder</span>
+          <div class="nb-ws-popover-anchor">
+            <button
+              type="button"
+              id="ws-popover-trigger"
+              class="nb-ws-trigger"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="ws-popover-panel"
+            >
+              <svg class="nb-ws-trigger-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span id="ws-trigger-name" class="nb-ws-trigger-name">Add Research Folder</span>
+              <span id="ws-trigger-count" class="nb-ws-trigger-count nb-num" hidden>0</span>
+              <svg class="nb-ws-trigger-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <button type="button" id="btn-remove-ws" class="nb-ws-action-btn nb-ws-remove-btn" hidden title="Remove selected notebook folder" aria-label="Remove selected notebook folder">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-            </button>
+
+            <div
+              id="ws-popover-panel"
+              class="nb-ws-popover"
+              role="dialog"
+              aria-label="Research folders"
+              hidden
+            >
+              <div class="nb-ws-popover-section">
+                <div class="nb-ws-popover-hdr">
+                  <span class="nb-ws-popover-title">RESEARCH FOLDERS</span>
+                  <span id="ws-folder-total" class="nb-ws-total-pill nb-num">0</span>
+                </div>
+                <div id="ws-folder-list" class="nb-ws-folder-list" role="listbox" aria-label="Bound research folders"></div>
+              </div>
+
+              <div class="nb-ws-popover-section nb-ws-add-section">
+                <div class="nb-ws-popover-hdr">
+                  <span class="nb-ws-popover-title">ADD FOLDER</span>
+                </div>
+                <div class="nb-ws-add-card">
+                  <div class="nb-ws-add-card-head">
+                    <span class="nb-ws-add-icon-box" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                    </span>
+                    <div class="nb-ws-add-copy">
+                      <div class="nb-ws-add-heading">Select a local research directory</div>
+                      <div class="nb-ws-add-sub">Recursively indexes PDFs &amp; BibTeX</div>
+                    </div>
+                  </div>
+                  <label class="nb-ws-toggle-row" for="chk-auto-sync-add">
+                    <span>Auto-sync on add</span>
+                    <input type="checkbox" id="chk-auto-sync-add" class="nb-switch" checked />
+                  </label>
+                  <button type="button" id="btn-add-ws" class="nb-btn nb-btn-primary nb-ws-browse-btn">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <span>Browse Local Folder</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="nb-ws-popover-footer">
+                <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                <span>Local storage · Zero cloud upload</span>
+              </div>
+            </div>
           </div>
+          <span id="ws-path-hint" class="nb-ws-path" title="" hidden></span>
         </section>
       </div>
 
@@ -69,6 +117,14 @@
           aria-labelledby="tab-corpus"
         >
           <div class="nb-panel-inner">
+            <div id="sync-progress-banner" class="nb-sync-banner" role="status" aria-live="polite" hidden>
+              <span id="sync-progress-label" class="nb-sync-label">Syncing corpus...</span>
+              <div class="nb-sync-track" aria-hidden="true">
+                <div id="sync-progress-fill" class="nb-sync-fill" style="width: 5%"></div>
+              </div>
+              <button type="button" id="btn-cancel-sync" class="nb-btn nb-sync-cancel-btn">Cancel</button>
+            </div>
+
             <div class="nb-toolbar">
               <div class="nb-toolbar-left">
                 <button type="button" id="btn-sync-corpus" class="nb-btn nb-btn-primary">
