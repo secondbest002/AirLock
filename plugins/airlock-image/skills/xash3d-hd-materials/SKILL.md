@@ -1,6 +1,6 @@
 ---
 name: xash3d-hd-materials
-description: Optional game-modding skill for @cs16 / Xash3D FWGS HD material replacement. Use ONLY when preparing external HD TGA textures, inspecting GoldSrc .mdl internal texture names, or packaging .pk3 archives. Do NOT use for general portrait/UI/design workflows.
+description: Use when preparing Xash3D FWGS HD TGA textures, inspecting GoldSrc .mdl texture names, or packaging .pk3 archives for @cs16. Do NOT use for general portrait, UI, or design workflows.
 license: MIT
 metadata:
   plugin: airlock-image

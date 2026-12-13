@@ -1,6 +1,6 @@
 ---
 name: visual-curation-contact-sheet
-description: Use when deduplicating image batches, assembling role-tagged reference contact sheets, drawing visual markup overlays for localized edits, or auditing before/after versions side-by-side in ImageAir.
+description: Use when deduplicating image batches, assembling role-tagged contact sheets, adding visual markup overlays, or comparing versions in ImageAir. Do NOT use for general coding or text editing.
 license: MIT
 metadata:
   plugin: airlock-image
