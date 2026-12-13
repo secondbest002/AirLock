@@ -953,6 +953,7 @@ mod tests {
             text: "ok_12".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -973,6 +974,7 @@ mod tests {
             text: "CHECKPOINT_SAVED".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -988,6 +990,7 @@ mod tests {
             text: "ok_after".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1020,6 +1023,7 @@ mod tests {
             text: "Wrote .gemini/Blueprints/09-feature.md (120 bytes)".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1057,6 +1061,7 @@ mod tests {
             text: "Applied atomic multi_surgical_edit".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1080,6 +1085,7 @@ mod tests {
             text: "Applied atomic multi_surgical_edit".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1105,6 +1111,7 @@ mod tests {
             text: "Error writing blueprint".to_string(),
             is_error: true,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1192,6 +1199,7 @@ mod tests {
             text: "Mounted enabled workspaces (2)".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1209,6 +1217,7 @@ mod tests {
             text: "ok beta".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1230,6 +1239,7 @@ mod tests {
             text: "ok alpha".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1271,6 +1281,7 @@ mod tests {
             text: "=== OVERVIEW ===\nok".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1293,6 +1304,7 @@ mod tests {
             text: "=== SEARCHES ===\nok".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1351,6 +1363,7 @@ mod tests {
             text: "ok_30".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1368,6 +1381,7 @@ mod tests {
             text: "Wrote .gemini/blueprints/01-task.md".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1404,6 +1418,7 @@ mod tests {
                 text: "fn main() {}".to_string(),
                 is_error: false,
                 extra_content: Vec::new(),
+                structured: None,
             };
             mgr.after_tool_call_with_mode(
                 &state,
@@ -1425,6 +1440,7 @@ mod tests {
             text: "error[E0425]: cannot find value".to_string(),
             is_error: true,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1440,6 +1456,7 @@ mod tests {
             text: "error[E0425]: cannot find value".to_string(),
             is_error: true,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1476,6 +1493,7 @@ mod tests {
             text: "Applied edit".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1498,6 +1516,7 @@ mod tests {
             text: "EXIT CODE: 0".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1517,6 +1536,7 @@ mod tests {
                 text: format!("Applied edit #{attempt}"),
                 is_error: false,
                 extra_content: Vec::new(),
+                structured: None,
             };
             mgr.after_tool_call_with_mode(
                 &state,
@@ -1550,6 +1570,7 @@ mod tests {
             text: "Applied 4-file edit".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_mode(
             &state,
@@ -1615,6 +1636,7 @@ mod tests {
             text: "inspect ok".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1636,6 +1658,7 @@ mod tests {
             text: "inspect ok 2".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call(
             &state,
@@ -1677,6 +1700,7 @@ mod tests {
             text: "workflow read ok".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_context(
             &state,
@@ -1701,6 +1725,7 @@ mod tests {
             text: "workflow read 2".to_string(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         };
         mgr.after_tool_call_with_context(
             &state,

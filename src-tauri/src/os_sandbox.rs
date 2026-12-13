@@ -100,6 +100,11 @@ impl SandboxPolicy {
         check_escape_target(path)
     }
 
+    /// Convenience alias for `check_write_target` accepting any `AsRef<Path>`.
+    pub fn check_escape_target(&self, path: impl AsRef<Path>) -> EscapeTargetCheck {
+        check_escape_target(path.as_ref())
+    }
+
     /// Validates an outbound resolved IP against SSRF rules and this policy's allowlist.
     pub fn validate_egress(&self, ip: IpAddr) -> Result<(), String> {
         validate_egress_ip(ip, &self.allowed_egress_ips)
