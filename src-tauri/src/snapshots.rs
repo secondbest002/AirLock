@@ -245,7 +245,9 @@ impl ShadowGitStore {
         let git_dir_str = crate::workspace::clean_path_string(&self.shadow_git_dir);
         let work_tree_str = crate::workspace::clean_path_string(&self.work_tree);
         let index_str = crate::workspace::clean_path_string(&self.shadow_git_dir.join("index"));
-        cmd.env("GIT_DIR", git_dir_str)
+        // Enforce byte-exact line endings on Windows/macOS/Linux during shadow checkpoint & rollback
+        cmd.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
+            .env("GIT_DIR", git_dir_str)
             .env("GIT_WORK_TREE", work_tree_str)
             .env("GIT_INDEX_FILE", index_str)
             .env("GIT_TERMINAL_PROMPT", "0")
