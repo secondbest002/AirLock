@@ -8,6 +8,9 @@
     Dry-run by default. Pass `-Apply` to perform edits with timestamped backups,
     or `-Revert` to remove `disable-model-invocation: true` added by this script.
     Targets only overlapping global skill folders under:
+      - $HOME\.smart-tauri-hub\skills (AirLock global_skills_dir)
+      - $env:AIRLOCK_DATA_DIR\skills (when set)
+      - airlock-data\skills (portable mode, if present)
       - $HOME\.gemini\skills
       - $HOME\.agents\skills
       - $HOME\.claude\skills
@@ -50,10 +53,24 @@ $TargetSkills = @(
 )
 
 $SkillRoots = @(
+    (Join-Path $HOME '.smart-tauri-hub\skills'),
     (Join-Path $HOME '.gemini\skills'),
     (Join-Path $HOME '.agents\skills'),
     (Join-Path $HOME '.claude\skills')
 )
+if ($env:AIRLOCK_DATA_DIR -and $env:AIRLOCK_DATA_DIR.Trim()) {
+    $SkillRoots = @((Join-Path $env:AIRLOCK_DATA_DIR.Trim() 'skills')) + $SkillRoots
+}
+$PortableCandidates = @(
+    (Join-Path $PSScriptRoot '..\airlock-data\skills'),
+    (Join-Path $PSScriptRoot '..\src-tauri\target\release\airlock-data\skills')
+)
+foreach ($cand in $PortableCandidates) {
+    if (Test-Path $cand) {
+        $SkillRoots += (Resolve-Path -LiteralPath $cand).Path
+    }
+}
+$SkillRoots = $SkillRoots | Select-Object -Unique
 
 $Mode = if ($Revert) { 'REVERT' } elseif ($Apply) { 'APPLY' } else { 'DRY-RUN' }
 Write-Host "=== AirLock Global Skill Pruning ($Mode) ===" -ForegroundColor Cyan

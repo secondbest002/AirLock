@@ -36,6 +36,7 @@ pub fn build_shell_command(root: &Path, command: &str) -> Command {
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TERM_PROGRESS_WHEN", "never");
 
+    let _ = crate::os_sandbox::apply_child_env_sanitization(&mut cmd, &[]);
     configure_child_process_group(&mut cmd);
 
     cmd

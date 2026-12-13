@@ -578,18 +578,18 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "git_ops",
-            "description": "Safe structured Git operations with compressed output: status, diff, diff_staged, log, branch, show, blame, stash_list, add, commit, worktree_list, worktree_create, worktree_remove.",
+            "description": "Safe structured Git operations with compressed output: status, diff, diff_staged, log, branch, show, blame, stash_list, add, commit, worktree_list, worktree_create, worktree_remove, plus transactional shadow_checkpoint, shadow_list, shadow_diff, shadow_rollback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "op": {
                         "type": "string",
-                        "enum": ["status", "diff", "diff_staged", "log", "branch", "show", "blame", "stash_list", "add", "commit", "worktree_list", "worktree_create", "worktree_remove"]
+                        "enum": ["status", "diff", "diff_staged", "log", "branch", "show", "blame", "stash_list", "add", "commit", "worktree_list", "worktree_create", "worktree_remove", "shadow_checkpoint", "shadow_list", "shadow_diff", "shadow_rollback"]
                     },
                     "path": { "type": "string", "description": "Optional relative file/folder path" },
-                    "message": { "type": "string", "description": "Commit message (required for op=commit)" },
-                    "target": { "type": "string", "description": "Commit/ref for op=show, or worktree slug for worktree_create/worktree_remove" },
+                    "message": { "type": "string", "description": "Commit message (for op=commit) or checkpoint label (for op=shadow_checkpoint)" },
+                    "target": { "type": "string", "description": "Commit/ref for op=show, worktree slug for worktree_create/worktree_remove, or shadow checkpoint SHA for shadow_diff/shadow_rollback" },
                     "branch": { "type": "string", "description": "Optional branch name for op=worktree_create (defaults to airlock/<target>)" },
                     "limit": { "type": "integer", "description": "Max commits for op=log (default 15, max 50)" }
                 },
@@ -808,30 +808,51 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "lsp_query",
-            "description": "Unified IDE intelligence powered by workspace LSP & AST: op='diagnostics' | 'definition' | 'references' | 'hover' | 'impact' | 'workspace_symbol'.",
+            "description": "Unified IDE intelligence powered by workspace LSP & AST: op='diagnostics' | 'definition' | 'references' | 'hover' | 'impact' | 'workspace_symbol' | 'implementation' | 'call_hierarchy' | 'rename' | 'code_action' | 'simulate_edit'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
                     "op": {
                         "type": "string",
-                        "enum": ["diagnostics", "definition", "references", "hover", "impact", "workspace_symbol"],
+                        "enum": ["diagnostics", "definition", "references", "hover", "impact", "workspace_symbol", "implementation", "call_hierarchy", "rename", "code_action", "simulate_edit"],
                         "description": "LSP/AST operation (default 'diagnostics')"
                     },
-                    "path": { "type": "string", "description": "Relative file path (required for definition/references/hover/impact, optional for workspace diagnostics)" },
+                    "path": { "type": "string", "description": "Relative file path (required for position/file ops, optional for workspace diagnostics)" },
                     "query": { "type": "string", "description": "Symbol search query for op='workspace_symbol'" },
                     "symbol": { "type": "string", "description": "Symbol name for op='impact' or op='workspace_symbol' (auto-locates declaration line/column via AST when line/character omitted)" },
-                    "line": { "type": "integer", "description": "1-based line number (required for definition/references/hover, optional for impact when symbol is provided)" },
-                    "character": { "type": "integer", "description": "1-based character column (required for definition/references/hover, optional for impact when symbol is provided)" },
+                    "line": { "type": "integer", "description": "1-based line number" },
+                    "character": { "type": "integer", "description": "1-based character column" },
+                    "end_line": { "type": "integer", "description": "Optional 1-based end line for op='code_action'" },
+                    "end_character": { "type": "integer", "description": "Optional 1-based end column for op='code_action'" },
                     "severity": { "type": "string", "enum": ["all", "error", "warning"], "description": "Severity filter for op='diagnostics'" },
                     "include_declaration": { "type": "boolean", "description": "Include declaration for op='references'" },
-                    "max_results": { "type": "integer", "description": "Max locations for op='references' or op='impact'" }
+                    "direction": { "type": "string", "enum": ["incoming", "outgoing", "both"], "description": "Traversal direction for op='call_hierarchy' (default 'both')" },
+                    "new_name": { "type": "string", "description": "Target symbol name for op='rename'" },
+                    "kind": { "type": "string", "description": "Optional codeAction kind filter (e.g. 'quickfix', 'source.organizeImports')" },
+                    "apply_index": { "type": "integer", "description": "Action index from op='code_action' listing to preview/apply" },
+                    "dry_run": { "type": "boolean", "description": "Preview WorkspaceEdit diff without disk writes for op='rename'/'code_action' (default true)" },
+                    "edits": {
+                        "type": "array",
+                        "description": "In-memory [{search, replace, replace_all?}] edits for zero-disk op='simulate_edit'",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "search": { "type": "string" },
+                                "replace": { "type": "string" },
+                                "replace_all": { "type": "boolean" }
+                            },
+                            "required": ["search", "replace"]
+                        }
+                    },
+                    "simulated_content": { "type": "string", "description": "Optional full simulated file text for op='simulate_edit'" },
+                    "max_results": { "type": "integer", "description": "Max locations/items returned" }
                 }
             },
             "annotations": {
-                "readOnlyHint": true,
+                "readOnlyHint": false,
                 "destructiveHint": false,
-                "idempotentHint": true,
+                "idempotentHint": false,
                 "openWorldHint": false
             }
         },
@@ -931,7 +952,108 @@ pub fn mcp_tools_list() -> Value {
     ]) {
         items.extend(rest);
     }
+    for item in &mut items {
+        if let Some(obj) = item.as_object_mut() {
+            if let Some(name) = obj.get("name").and_then(|v| v.as_str()).map(str::to_string) {
+                if let Some(schema) = output_schema_for_tool(&name) {
+                    obj.insert("outputSchema".to_string(), schema);
+                }
+            }
+        }
+    }
     Value::Array(items)
+}
+
+fn output_schema_for_tool(name: &str) -> Option<Value> {
+    match name {
+        "run_command" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "action": { "type": "string" },
+                "status": { "type": "string" },
+                "exit_code": { "type": ["integer", "null"] },
+                "job_id": { "type": ["string", "null"] },
+                "command": { "type": ["string", "null"] },
+                "test_report": {
+                    "type": "object",
+                    "properties": {
+                        "runner": { "type": "string" },
+                        "passed": { "type": "integer" },
+                        "failed": { "type": "integer" },
+                        "skipped": { "type": "integer" },
+                        "duration_ms": { "type": "integer" },
+                        "failures": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "test": { "type": "string" },
+                                    "location": { "type": "string" },
+                                    "summary": { "type": "string" }
+                                },
+                                "required": ["test", "summary"]
+                            }
+                        }
+                    },
+                    "required": ["runner", "passed", "failed", "skipped", "failures"]
+                }
+            },
+            "required": ["ok", "action", "status"]
+        })),
+        "batch_inspect" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "sections": { "type": "array", "items": { "type": "string" } },
+                "char_count": { "type": "integer" }
+            },
+            "required": ["ok", "sections", "char_count"]
+        })),
+        "multi_surgical_edit" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "dry_run": { "type": "boolean" },
+                "group_id": { "type": ["string", "null"] },
+                "files_requested": { "type": "integer" },
+                "ast_rules_requested": { "type": "integer" }
+            },
+            "required": ["ok", "dry_run"]
+        })),
+        "lsp_query" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "op": { "type": "string" },
+                "path": { "type": ["string", "null"] },
+                "dry_run": { "type": ["boolean", "null"] },
+                "line_count": { "type": "integer" }
+            },
+            "required": ["ok", "op", "line_count"]
+        })),
+        "git_ops" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "op": { "type": "string" },
+                "line_count": { "type": "integer" }
+            },
+            "required": ["ok", "op", "line_count"]
+        })),
+        "session_checkpoint" => Some(json!({
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "op": { "type": "string" },
+                "stage": { "type": ["string", "null"] },
+                "status": { "type": ["string", "null"] },
+                "git_head": { "type": ["string", "null"] }
+            },
+            "required": ["ok", "op"]
+        })),
+        _ => None,
+    }
 }
 
 /// Returns built-in tool schemas filtered/shaped for the active connection profile.
@@ -1043,11 +1165,19 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
         | "lsp_definition"
         | "lsp_references"
         | "lsp_hover"
-        | "lsp_query"
         | "poll_command_job"
         | "list_skills"
         | "load_skill"
         | "read_skill_resource" => true,
+        "lsp_query" => {
+            let op = normalized_arg_str(args, "op", "diagnostics");
+            let is_write_op = matches!(op.as_str(), "rename" | "code_action" | "code_actions" | "quickfix");
+            if is_write_op {
+                args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true)
+            } else {
+                true
+            }
+        }
         "run_command" => normalized_arg_str(args, "action", "run") == "poll",
         "session_checkpoint" => normalized_arg_str(args, "op", "load") == "load",
         "memory_ops" => {
@@ -1073,6 +1203,8 @@ pub fn is_tool_read_only(tool_name: &str, args: &Value) -> bool {
                     | "blame"
                     | "stash_list"
                     | "worktree_list"
+                    | "shadow_list"
+                    | "shadow_diff"
             )
         }
         _ => false,
@@ -1092,7 +1224,7 @@ pub(crate) fn requires_hitl_in_safe_edit(tool_name: &str, args: &Value, is_read_
         "file_ops" => normalized_arg_str(args, "action", "") == "delete",
         "git_ops" => matches!(
             normalized_arg_str(args, "op", "").as_str(),
-            "commit" | "worktree_remove"
+            "commit" | "worktree_remove" | "shadow_rollback"
         ),
         _ => false,
     }

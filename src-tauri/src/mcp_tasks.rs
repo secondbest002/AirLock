@@ -233,6 +233,7 @@ impl McpTaskManager {
                                 text,
                                 is_error: is_err,
                                 extra_content: Vec::new(),
+                                structured: None,
                             };
                         }
                     }

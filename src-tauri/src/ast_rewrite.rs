@@ -32,6 +32,18 @@ pub struct StructuralRewriteReport {
     pub previews: Vec<RewriteFilePreview>,
 }
 
+/// Planned single-file structural rewrite with original & rewritten contents
+/// for transactional pre-flight validation, snapshot recording, and atomic commit.
+#[derive(Debug, Clone)]
+pub struct PlannedFileRewrite {
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+    pub original: String,
+    pub new_content: String,
+    pub match_count: usize,
+    pub unified_diff: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PatternPart {
     Literal(String),
@@ -173,6 +185,60 @@ pub fn structural_rewrite(
         total_matches,
         previews,
     })
+}
+
+/// Plans structural rewrites under `root_dir` without modifying any file on disk.
+/// Callers can validate paths, record rollback snapshots, and commit atomically.
+pub fn plan_structural_rewrite(
+    root_dir: &Path,
+    pattern: &str,
+    replacement: &str,
+    ext_filter: Option<&str>,
+    max_files: usize,
+) -> Result<Vec<PlannedFileRewrite>, String> {
+    let compiled = CompiledPattern::parse(pattern)?;
+    let files = collect_candidate_files(root_dir, ext_filter)?;
+    let mut planned = Vec::new();
+
+    for (rel_path, abs_path) in files {
+        let Ok(content) = fs::read_to_string(&abs_path) else {
+            continue;
+        };
+        let ext = abs_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        let raw_matches = find_matches_in_source(&compiled, ext, &content);
+        if raw_matches.is_empty() {
+            continue;
+        }
+
+        let new_content = apply_rewrites(&content, &raw_matches, replacement);
+        if new_content == content {
+            continue;
+        }
+
+        let unified_diff = TextDiff::from_lines(&content, &new_content)
+            .unified_diff()
+            .context_radius(3)
+            .header(&format!("a/{}", rel_path), &format!("b/{}", rel_path))
+            .to_string();
+
+        planned.push(PlannedFileRewrite {
+            rel_path,
+            abs_path,
+            original: content,
+            new_content,
+            match_count: raw_matches.len(),
+            unified_diff,
+        });
+
+        if max_files > 0 && planned.len() >= max_files {
+            break;
+        }
+    }
+
+    Ok(planned)
 }
 
 impl CompiledPattern {

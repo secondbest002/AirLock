@@ -1998,16 +1998,894 @@ pub async fn exec_lsp_query(
         "workspace_symbol" | "symbols" | "symbol_search" => {
             exec_lsp_workspace_symbol(state, source, ws, args).await
         }
+        "implementation" | "impl" | "implementations" => {
+            exec_lsp_implementation(state, source, ws, args).await
+        }
+        "call_hierarchy" | "calls" => exec_lsp_call_hierarchy(state, source, ws, args).await,
+        "rename" => exec_lsp_rename(state, source, ws, args).await,
+        "code_action" | "code_actions" | "quickfix" => {
+            exec_lsp_code_action(state, source, ws, args).await
+        }
+        "simulate_edit" | "simulate" | "preview_edit" => {
+            exec_lsp_simulate_edit(state, source, ws, args).await
+        }
         _ => Err(format!(
-            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, hover, impact, atau workspace_symbol."
+            "Parameter 'op' tidak valid ('{op}'). Pilih: diagnostics, definition, references, hover, impact, workspace_symbol, implementation, call_hierarchy, rename, code_action, atau simulate_edit."
         )),
     }
+}
+
+fn lsp_line_col_to_byte_offset(text: &str, line_0: usize, char_0: usize) -> usize {
+    let mut cur_line = 0usize;
+    let mut line_start = 0usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if cur_line == line_0 {
+            line_start = idx;
+            break;
+        }
+        if b == b'\n' {
+            cur_line += 1;
+            line_start = idx + 1;
+        }
+    }
+    if cur_line < line_0 {
+        return text.len();
+    }
+    let slice = &text[line_start..];
+    let line_end = slice.find('\n').unwrap_or(slice.len());
+    let line_str = &slice[..line_end];
+    let mut utf16_units = 0usize;
+    for (byte_idx, ch) in line_str.char_indices() {
+        if utf16_units >= char_0 {
+            return line_start + byte_idx;
+        }
+        utf16_units += ch.len_utf16();
+    }
+    line_start + line_str.len()
+}
+
+pub(crate) fn apply_lsp_text_edits(original: &str, edits: &[Value]) -> Result<String, String> {
+    let mut spans: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let start_line = edit["range"]["start"]["line"]
+            .as_u64()
+            .ok_or("LSP TextEdit tidak memiliki range.start.line")? as usize;
+        let start_char = edit["range"]["start"]["character"]
+            .as_u64()
+            .ok_or("LSP TextEdit tidak memiliki range.start.character")? as usize;
+        let end_line = edit["range"]["end"]["line"]
+            .as_u64()
+            .ok_or("LSP TextEdit tidak memiliki range.end.line")? as usize;
+        let end_char = edit["range"]["end"]["character"]
+            .as_u64()
+            .ok_or("LSP TextEdit tidak memiliki range.end.character")? as usize;
+        let new_text = edit["newText"].as_str().unwrap_or("").to_string();
+        let start_byte = lsp_line_col_to_byte_offset(original, start_line, start_char);
+        let end_byte = lsp_line_col_to_byte_offset(original, end_line, end_char);
+        if start_byte > end_byte || end_byte > original.len() {
+            return Err(format!(
+                "LSP TextEdit range tidak valid (start={start_byte}, end={end_byte}, len={}).",
+                original.len()
+            ));
+        }
+        spans.push((start_byte, end_byte, new_text));
+    }
+    spans.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut out = original.to_string();
+    for (s, e, replacement) in spans {
+        out.replace_range(s..e, &replacement);
+    }
+    Ok(out)
+}
+
+pub(crate) fn collect_workspace_edit_changes(workspace_edit: &Value) -> Vec<(String, Vec<Value>)> {
+    let mut per_uri: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    if let Some(changes) = workspace_edit.get("changes").and_then(|v| v.as_object()) {
+        for (uri, edits_val) in changes {
+            if let Some(arr) = edits_val.as_array() {
+                per_uri.entry(uri.clone()).or_default().extend(arr.clone());
+            }
+        }
+    }
+    if let Some(doc_changes) = workspace_edit
+        .get("documentChanges")
+        .and_then(|v| v.as_array())
+    {
+        for item in doc_changes {
+            if let (Some(uri), Some(edits)) = (
+                item.get("textDocument")
+                    .and_then(|d| d.get("uri"))
+                    .and_then(|u| u.as_str()),
+                item.get("edits").and_then(|e| e.as_array()),
+            ) {
+                per_uri
+                    .entry(uri.to_string())
+                    .or_default()
+                    .extend(edits.clone());
+            }
+        }
+    }
+    per_uri.into_iter().collect()
+}
+
+async fn apply_workspace_edit_transactional(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    op_label: &str,
+    workspace_edit: &Value,
+    dry_run: bool,
+) -> Result<String, String> {
+    let file_edits = collect_workspace_edit_changes(workspace_edit);
+    if file_edits.is_empty() {
+        return Ok(format!(
+            "LSP {op_label}: tidak ada perubahan file yang dihasilkan oleh language server."
+        ));
+    }
+
+    let sandbox_policy = crate::os_sandbox::SandboxPolicy::for_workspace(
+        crate::os_sandbox::SandboxMode::Standard,
+        Some(ws.canon_root.clone()),
+    );
+
+    struct PlannedLspEdit {
+        rel_path: String,
+        target: PathBuf,
+        original: String,
+        updated: String,
+        diff_text: String,
+        edit_count: usize,
+    }
+
+    let mut planned = Vec::with_capacity(file_edits.len());
+    let mut total_edits = 0usize;
+
+    for (uri, edits) in file_edits {
+        let Some((jailed, rel_path)) = lsp_uri_to_jailed_path(&ws.canon_root, &uri)? else {
+            return Err(format!(
+                "LSP {op_label} mencoba mengubah file di luar workspace jail: {uri}"
+            ));
+        };
+        check_sensitive_guard_for_workspace(state, ws, &jailed, &rel_path).await?;
+        let esc = sandbox_policy.check_escape_target(&rel_path);
+        if esc.blocked {
+            return Err(format!(
+                "LSP {op_label} diblokir pada target terproteksi '{rel_path}' (aturan: {}).",
+                esc.matched_rule.unwrap_or_else(|| "escape_target".to_string())
+            ));
+        }
+        let original = fs::read_to_string(&jailed)
+            .map_err(|e| format!("Gagal membaca '{rel_path}': {e}"))?;
+        let updated = apply_lsp_text_edits(&original, &edits)?;
+        if updated == original {
+            continue;
+        }
+        let diff_text = similar::TextDiff::from_lines(&original, &updated)
+            .unified_diff()
+            .context_radius(2)
+            .header(&format!("a/{rel_path}"), &format!("b/{rel_path}"))
+            .to_string();
+        total_edits += edits.len();
+        planned.push(PlannedLspEdit {
+            rel_path,
+            target: jailed,
+            original,
+            updated,
+            diff_text,
+            edit_count: edits.len(),
+        });
+    }
+
+    if planned.is_empty() {
+        return Ok(format!(
+            "LSP {op_label}: perubahan identik dengan isi file saat ini (0 diff)."
+        ));
+    }
+
+    if dry_run {
+        let diffs: Vec<String> = planned.iter().map(|p| p.diff_text.clone()).collect();
+        return Ok(format!(
+            "LSP {op_label} DRY-RUN (@{} · {} file, {} edit · zero disk writes):\n\n{}\n\nHINT: jalankan ulang dengan dry_run=false untuk menerapkan perubahan secara transaksional.",
+            ws.alias,
+            planned.len(),
+            total_edits,
+            diffs.join("\n")
+        ));
+    }
+
+    let group_id = format!("lsp-{}", &AppState::generate_token()[..8]);
+    let mut diffs = Vec::with_capacity(planned.len());
+    let files_count = planned.len();
+
+    for item in planned {
+        fs::write(&item.target, &item.updated)
+            .map_err(|e| format!("Gagal menulis hasil LSP {op_label} ke '{}': {e}", item.rel_path))?;
+        let blob_hash = state.snapshot_store.save_blob(&item.original);
+        let post_hash = sha256_hex(item.updated.as_bytes());
+        diffs.push(item.diff_text.clone());
+        state
+            .record_audit(
+                AuditEntry {
+                    id: AppState::next_audit_id(),
+                    timestamp: AppState::now_timestamp(),
+                    source: source.to_string(),
+                    tool_name: "lsp_query".to_string(),
+                    target_path: Some(item.rel_path),
+                    summary: format!(
+                        "LSP {op_label} ({} edit) [group: {group_id}]",
+                        item.edit_count
+                    ),
+                    diff_text: Some(item.diff_text),
+                    can_revert: true,
+                    reverted: false,
+                    tokens_saved: (item.original.len() / 4).saturating_sub(24),
+                    original_content: Some(item.original),
+                    original_blob_hash: blob_hash,
+                    file_existed_before: true,
+                    post_edit_hash: Some(post_hash),
+                    group_id: Some(group_id.clone()),
+                    move_from_path: None,
+                    workspace_id: Some(ws.id.clone()),
+                    workspace_alias: Some(ws.alias.clone()),
+                    workspace_root: Some(ws.clean_path.clone()),
+                    pack_id: None,
+                },
+                0,
+            )
+            .await;
+    }
+
+    Ok(format!(
+        "LSP {op_label} APPLIED (@{} · {files_count} file, {total_edits} edit · GROUP_ID: {group_id}):\n\n{}",
+        ws.alias,
+        diffs.join("\n")
+    ))
+}
+
+pub async fn exec_lsp_implementation(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let (rel_path, line_1, char_1) = parse_pos_args(args)?;
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 50) as usize;
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (lang_id, default_cmd, default_args) = detect_lsp_for_ext(ext)
+        .ok_or_else(|| format!("Ekstensi file '{rel_path}' belum didukung LspBridge."))?;
+
+    let client = state
+        .lsp_manager
+        .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+        .await?;
+    let (_, uri) = client.sync_document(state, ws, rel_path).await?;
+    let resp = client
+        .send_request(
+            "textDocument/implementation",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line_1 - 1, "character": char_1 - 1 }
+            }),
+            lsp_timeout_for_source(source),
+        )
+        .await?;
+
+    if let Some(err) = resp.get("error") {
+        return Err(format!(
+            "ERR CAPABILITY_UNSUPPORTED: LSP implementation error: {err} | HINT: gunakan lsp_query(op='references') sebagai fallback."
+        ));
+    }
+
+    let locs = extract_locations(&resp["result"]);
+    if locs.is_empty() {
+        return Ok(format!(
+            "LSP IMPLEMENTATION: tidak ada implementasi ditemukan pada {rel_path}:L{line_1}:{char_1}."
+        ));
+    }
+
+    let mut sections = Vec::new();
+    for (loc_uri, loc_line, loc_col) in locs.into_iter().take(max_results) {
+        match lsp_uri_to_jailed_path(&ws.canon_root, &loc_uri)? {
+            Some((jailed, rel_loc)) => {
+                if check_sensitive_guard_for_workspace(state, ws, &jailed, &rel_loc)
+                    .await
+                    .is_err()
+                {
+                    sections.push(format!("[sensitive-blocked] {rel_loc}:L{loc_line}:{loc_col}"));
+                    continue;
+                }
+                let snippet = preview_lines_around(&jailed, loc_line, 1)
+                    .unwrap_or_else(|| "(tidak bisa membaca cuplikan)".to_string());
+                sections.push(format!("@{}/{rel_loc}:L{loc_line}:{loc_col}\n{snippet}", ws.alias));
+            }
+            None => {
+                let short_name = loc_uri.rsplit('/').next().unwrap_or(&loc_uri);
+                sections.push(format!("[external] {short_name}:L{loc_line}:{loc_col}"));
+            }
+        }
+    }
+
+    let out = format!(
+        "LSP IMPLEMENTATION ({} · {rel_path}:L{line_1}:{char_1} · {} lokasi):\n{}",
+        client.command,
+        sections.len(),
+        sections.join("\n---\n")
+    );
+    record_lsp_audit(
+        state,
+        source,
+        ws,
+        "lsp_query",
+        Some(rel_path.to_string()),
+        format!("LSP implementation at {rel_path}:L{line_1}:{char_1}"),
+        out.len(),
+    )
+    .await;
+    Ok(out)
+}
+
+pub async fn exec_lsp_call_hierarchy(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let (rel_path, line_1, char_1) = parse_pos_args(args)?;
+    let direction = args
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "incoming" | "outgoing" | "both"))
+        .unwrap_or_else(|| "both".to_string());
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 50) as usize;
+
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (lang_id, default_cmd, default_args) = detect_lsp_for_ext(ext)
+        .ok_or_else(|| format!("Ekstensi file '{rel_path}' belum didukung LspBridge."))?;
+
+    let client = state
+        .lsp_manager
+        .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+        .await?;
+    let (_, uri) = client.sync_document(state, ws, rel_path).await?;
+    let timeout = lsp_timeout_for_source(source);
+
+    let prep_resp = client
+        .send_request(
+            "textDocument/prepareCallHierarchy",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line_1 - 1, "character": char_1 - 1 }
+            }),
+            timeout,
+        )
+        .await?;
+
+    if let Some(err) = prep_resp.get("error") {
+        return Err(format!(
+            "ERR CAPABILITY_UNSUPPORTED: LSP prepareCallHierarchy error: {err} | HINT: gunakan lsp_query(op='impact') sebagai fallback."
+        ));
+    }
+
+    let Some(root_item) = prep_resp["result"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .cloned()
+    else {
+        return Ok(format!(
+            "LSP CALL HIERARCHY: tidak ada simbol callable pada {rel_path}:L{line_1}:{char_1}."
+        ));
+    };
+
+    let root_name = root_item["name"].as_str().unwrap_or("<symbol>");
+    let mut lines = vec![format!(
+        "LSP CALL HIERARCHY ({} · `{root_name}` @ {rel_path}:L{line_1}:{char_1} · direction={direction}):",
+        client.command
+    )];
+
+    if direction == "incoming" || direction == "both" {
+        let in_resp = client
+            .send_request("callHierarchy/incomingCalls", json!({ "item": root_item }), timeout)
+            .await?;
+        let incoming = in_resp["result"].as_array().cloned().unwrap_or_default();
+        lines.push(format!("\nINCOMING CALLERS ({}):", incoming.len()));
+        for call in incoming.into_iter().take(max_results) {
+            let from = &call["from"];
+            let name = from["name"].as_str().unwrap_or("?");
+            let from_uri = from["uri"].as_str().unwrap_or("");
+            let line = from["selectionRange"]["start"]["line"]
+                .as_u64()
+                .map(|l| l + 1)
+                .unwrap_or(1);
+            let display_loc = match lsp_uri_to_jailed_path(&ws.canon_root, from_uri) {
+                Ok(Some((_, rel))) => format!("{rel}:L{line}"),
+                _ => format!("[external]:L{line}"),
+            };
+            lines.push(format!("  <- `{name}` ({display_loc})"));
+        }
+    }
+
+    if direction == "outgoing" || direction == "both" {
+        let out_resp = client
+            .send_request("callHierarchy/outgoingCalls", json!({ "item": root_item }), timeout)
+            .await?;
+        let outgoing = out_resp["result"].as_array().cloned().unwrap_or_default();
+        lines.push(format!("\nOUTGOING CALLEES ({}):", outgoing.len()));
+        for call in outgoing.into_iter().take(max_results) {
+            let to = &call["to"];
+            let name = to["name"].as_str().unwrap_or("?");
+            let to_uri = to["uri"].as_str().unwrap_or("");
+            let line = to["selectionRange"]["start"]["line"]
+                .as_u64()
+                .map(|l| l + 1)
+                .unwrap_or(1);
+            let display_loc = match lsp_uri_to_jailed_path(&ws.canon_root, to_uri) {
+                Ok(Some((_, rel))) => format!("{rel}:L{line}"),
+                _ => format!("[external]:L{line}"),
+            };
+            lines.push(format!("  -> `{name}` ({display_loc})"));
+        }
+    }
+
+    let out = lines.join("\n");
+    record_lsp_audit(
+        state,
+        source,
+        ws,
+        "lsp_query",
+        Some(rel_path.to_string()),
+        format!("LSP call_hierarchy `{root_name}` ({direction})"),
+        out.len(),
+    )
+    .await;
+    Ok(out)
+}
+
+pub async fn exec_lsp_rename(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let (rel_path, line_1, char_1) = parse_pos_args(args)?;
+    let new_name = args
+        .get("new_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Parameter 'new_name' wajib diisi untuk op='rename'.")?;
+    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (lang_id, default_cmd, default_args) = detect_lsp_for_ext(ext)
+        .ok_or_else(|| format!("Ekstensi file '{rel_path}' belum didukung LspBridge."))?;
+
+    let client = state
+        .lsp_manager
+        .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+        .await?;
+    let (_, uri) = client.sync_document(state, ws, rel_path).await?;
+    let timeout = lsp_timeout_for_source(source);
+
+    let resp = client
+        .send_request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line_1 - 1, "character": char_1 - 1 },
+                "newName": new_name
+            }),
+            timeout,
+        )
+        .await?;
+
+    if let Some(err) = resp.get("error") {
+        return Err(format!(
+            "ERR CAPABILITY_UNSUPPORTED: LSP rename error: {err} | HINT: pastikan kursor berada di identifier valid atau gunakan multi_surgical_edit."
+        ));
+    }
+
+    apply_workspace_edit_transactional(
+        state,
+        source,
+        ws,
+        &format!("RENAME -> `{new_name}`"),
+        &resp["result"],
+        dry_run,
+    )
+    .await
+}
+
+pub async fn exec_lsp_code_action(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let (rel_path, line_1, char_1) = parse_pos_args(args)?;
+    let end_line_1 = args
+        .get("end_line")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(line_1)
+        .max(line_1);
+    let end_char_1 = args
+        .get("end_character")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(char_1);
+    let kind_filter = args
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+    let apply_index = args.get("apply_index").and_then(|v| v.as_u64()).map(|i| i as usize);
+
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (lang_id, default_cmd, default_args) = detect_lsp_for_ext(ext)
+        .ok_or_else(|| format!("Ekstensi file '{rel_path}' belum didukung LspBridge."))?;
+
+    let client = state
+        .lsp_manager
+        .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+        .await?;
+    let (_, uri) = client.sync_document(state, ws, rel_path).await?;
+    let timeout = lsp_timeout_for_source(source);
+
+    let key_uri = normalize_uri_key(&uri);
+    let file_diags = client
+        .diagnostics
+        .read()
+        .await
+        .get(&key_uri)
+        .cloned()
+        .unwrap_or_default();
+    let overlapping_diags: Vec<Value> = file_diags
+        .into_iter()
+        .filter(|d| {
+            let dl = d["range"]["start"]["line"].as_u64().unwrap_or(u64::MAX);
+            dl >= line_1 - 1 && dl <= end_line_1 - 1
+        })
+        .collect();
+
+    let mut context = json!({ "diagnostics": overlapping_diags });
+    if let Some(k) = kind_filter {
+        context["only"] = json!([k]);
+    }
+
+    let resp = client
+        .send_request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": line_1 - 1, "character": char_1 - 1 },
+                    "end": { "line": end_line_1 - 1, "character": end_char_1.saturating_sub(1) }
+                },
+                "context": context
+            }),
+            timeout,
+        )
+        .await?;
+
+    if let Some(err) = resp.get("error") {
+        return Err(format!("LSP codeAction error: {err}"));
+    }
+
+    let actions = resp["result"].as_array().cloned().unwrap_or_default();
+    if actions.is_empty() {
+        return Ok(format!(
+            "LSP CODE ACTIONS ({rel_path}:L{line_1}:{char_1}): tidak ada quickfix/refactor tersedia."
+        ));
+    }
+
+    if let Some(idx) = apply_index {
+        let action = actions.get(idx).ok_or_else(|| {
+            format!(
+                "apply_index={idx} di luar jangkauan (tersedia 0..{}).",
+                actions.len().saturating_sub(1)
+            )
+        })?;
+        let title = action["title"].as_str().unwrap_or("code_action");
+        let Some(edit) = action.get("edit").filter(|v| !v.is_null()) else {
+            return Err(format!(
+                "Code action [{idx}] '{title}' tidak memiliki WorkspaceEdit langsung (memerlukan server command)."
+            ));
+        };
+        return apply_workspace_edit_transactional(
+            state,
+            source,
+            ws,
+            &format!("CODE_ACTION `{title}`"),
+            edit,
+            dry_run,
+        )
+        .await;
+    }
+
+    let mut lines = vec![format!(
+        "LSP CODE ACTIONS ({} · {rel_path}:L{line_1}:{char_1} · {} aksi):",
+        client.command,
+        actions.len()
+    )];
+    for (idx, act) in actions.iter().take(20).enumerate() {
+        let title = act["title"].as_str().unwrap_or("<untitled>");
+        let kind = act["kind"].as_str().unwrap_or("action");
+        let has_edit = act.get("edit").map(|v| !v.is_null()).unwrap_or(false);
+        lines.push(format!(
+            "  [{idx}] ({kind}) {title}{}",
+            if has_edit { " [workspace-edit]" } else { " [command-only]" }
+        ));
+    }
+    lines.push("HINT: panggil ulang dengan apply_index=<N> dan dry_run=true/false untuk preview/terapkan.".to_string());
+    Ok(lines.join("\n"))
+}
+
+pub(crate) fn compute_diagnostic_diff(
+    baseline: &[String],
+    simulated: &[String],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let base_set: std::collections::HashSet<&str> = baseline.iter().map(String::as_str).collect();
+    let sim_set: std::collections::HashSet<&str> = simulated.iter().map(String::as_str).collect();
+    let introduced: Vec<String> = simulated
+        .iter()
+        .filter(|d| !base_set.contains(d.as_str()))
+        .cloned()
+        .collect();
+    let resolved: Vec<String> = baseline
+        .iter()
+        .filter(|d| !sim_set.contains(d.as_str()))
+        .cloned()
+        .collect();
+    let remaining: Vec<String> = simulated
+        .iter()
+        .filter(|d| base_set.contains(d.as_str()))
+        .cloned()
+        .collect();
+    (introduced, resolved, remaining)
+}
+
+async fn fetch_uri_diagnostics(client: &LspClient, uri: &str, timeout_secs: u64) -> Vec<String> {
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(pull_resp) = client
+        .send_request(
+            "textDocument/diagnostic",
+            json!({ "textDocument": { "uri": uri } }),
+            timeout_secs.min(4),
+        )
+        .await
+    {
+        if let Some(arr) = pull_resp["result"]["items"].as_array() {
+            items = arr.clone();
+        }
+    }
+    if items.is_empty() {
+        let key_uri = normalize_uri_key(uri);
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        items = client
+            .diagnostics
+            .read()
+            .await
+            .get(&key_uri)
+            .cloned()
+            .unwrap_or_default();
+    }
+    items.iter().map(format_lsp_diagnostic_line).collect()
+}
+
+pub async fn exec_lsp_simulate_edit(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
+    let rel_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Parameter 'path' wajib diisi untuk op='simulate_edit'.")?;
+
+    let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
+    check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    let original = fs::read_to_string(&target)
+        .map_err(|e| format!("Gagal membaca '{rel_path}': {e}"))?;
+
+    let simulated = if let Some(raw) = args.get("simulated_content").and_then(|v| v.as_str()) {
+        raw.to_string()
+    } else if let Some(edits_arr) = args.get("edits").and_then(|v| v.as_array()) {
+        if edits_arr.is_empty() {
+            return Err("Parameter 'edits' tidak boleh kosong untuk op='simulate_edit'.".to_string());
+        }
+        let mut buf = original.clone();
+        for (idx, edit) in edits_arr.iter().enumerate() {
+            let search = edit
+                .get("search")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("simulate_edit edit #{idx} memerlukan field 'search'."))?;
+            let replace = edit
+                .get("replace")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("simulate_edit edit #{idx} memerlukan field 'replace'."))?;
+            let replace_all = edit
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !buf.contains(search) {
+                return Err(format!(
+                    "simulate_edit edit #{idx}: blok 'search' tidak ditemukan di '{rel_path}'."
+                ));
+            }
+            buf = if replace_all {
+                buf.replace(search, replace)
+            } else {
+                buf.replacen(search, replace, 1)
+            };
+        }
+        buf
+    } else {
+        return Err(
+            "op='simulate_edit' memerlukan parameter 'edits' ([{search, replace}]) atau 'simulated_content'."
+                .to_string(),
+        );
+    };
+
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (lang_id, default_cmd, default_args) = detect_lsp_for_ext(ext)
+        .ok_or_else(|| format!("Ekstensi file '{rel_path}' belum didukung LspBridge."))?;
+
+    let client = state
+        .lsp_manager
+        .get_or_spawn(state, ws, lang_id, default_cmd, &default_args)
+        .await?;
+    let (_, uri) = client.sync_document(state, ws, rel_path).await?;
+    let timeout = lsp_timeout_for_source(source);
+
+    let baseline_diags = fetch_uri_diagnostics(&client, &uri, timeout).await;
+
+    // Push in-memory simulated version to warm LSP (zero disk writes)
+    let sim_ver = {
+        let mut docs = client.open_docs.lock().await;
+        let entry = docs
+            .entry(uri.clone())
+            .or_insert_with(|| (1, sha256_hex(original.as_bytes())));
+        entry.0 += 1;
+        entry.0
+    };
+    let send_sim_res = client
+        .send_notification(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": sim_ver },
+                "contentChanges": [{ "text": simulated }]
+            }),
+        )
+        .await;
+
+    let sim_diags = if send_sim_res.is_ok() {
+        fetch_uri_diagnostics(&client, &uri, timeout).await
+    } else {
+        Vec::new()
+    };
+
+    // Always restore original disk content in warm LSP state regardless of simulation outcome
+    let restore_ver = {
+        let mut docs = client.open_docs.lock().await;
+        let entry = docs
+            .entry(uri.clone())
+            .or_insert_with(|| (sim_ver, sha256_hex(original.as_bytes())));
+        entry.0 += 1;
+        entry.1 = sha256_hex(original.as_bytes());
+        entry.0
+    };
+    let _ = client
+        .send_notification(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": restore_ver },
+                "contentChanges": [{ "text": original }]
+            }),
+        )
+        .await;
+
+    send_sim_res?;
+
+    let (introduced, resolved, remaining) = compute_diagnostic_diff(&baseline_diags, &sim_diags);
+    let mut out = vec![format!(
+        "LSP SIMULATE EDIT ({} · {rel_path} · zero disk writes):\n  baseline={} | simulated={} | introduced={} | resolved={} | remaining={}",
+        client.command,
+        baseline_diags.len(),
+        sim_diags.len(),
+        introduced.len(),
+        resolved.len(),
+        remaining.len()
+    )];
+    if !introduced.is_empty() {
+        out.push(format!("\nINTRODUCED ({}):\n{}", introduced.len(), introduced.join("\n")));
+    }
+    if !resolved.is_empty() {
+        out.push(format!("\nRESOLVED ({}):\n{}", resolved.len(), resolved.join("\n")));
+    }
+    if introduced.is_empty() {
+        out.push("\nVERDICT: SAFE — simulasi tidak menimbulkan error diagnostik baru.".to_string());
+    } else {
+        out.push("\nVERDICT: WARNING — simulasi menimbulkan diagnostik baru sebelum ditulis ke disk.".to_string());
+    }
+
+    let rendered = out.join("\n");
+    record_lsp_audit(
+        state,
+        source,
+        ws,
+        "lsp_query",
+        Some(rel_path.to_string()),
+        format!(
+            "LSP simulate_edit {rel_path} (introduced={}, resolved={})",
+            introduced.len(),
+            resolved.len()
+        ),
+        rendered.len(),
+    )
+    .await;
+    Ok(rendered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::normalize_clean_path;
+
+    #[test]
+    fn test_apply_lsp_text_edits_and_workspace_edit_collector() {
+        let src = "fn old_name(x: i32) -> i32 {\n    old_name(x - 1)\n}\n";
+        let ws_edit = json!({
+            "changes": {
+                "file:///repo/a.rs": [
+                    {
+                        "range": { "start": { "line": 0, "character": 3 }, "end": { "line": 0, "character": 11 } },
+                        "newText": "new_name"
+                    },
+                    {
+                        "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 12 } },
+                        "newText": "new_name"
+                    }
+                ]
+            }
+        });
+        let collected = collect_workspace_edit_changes(&ws_edit);
+        assert_eq!(collected.len(), 1);
+        let updated = apply_lsp_text_edits(src, &collected[0].1).unwrap();
+        assert_eq!(
+            updated,
+            "fn new_name(x: i32) -> i32 {\n    new_name(x - 1)\n}\n"
+        );
+    }
+
+    #[test]
+    fn test_compute_diagnostic_diff() {
+        let base = vec!["L1: old error".to_string(), "L5: kept warn".to_string()];
+        let sim = vec!["L5: kept warn".to_string(), "L9: new type error".to_string()];
+        let (intro, resolved, kept) = compute_diagnostic_diff(&base, &sim);
+        assert_eq!(intro, vec!["L9: new type error"]);
+        assert_eq!(resolved, vec!["L1: old error"]);
+        assert_eq!(kept, vec!["L5: kept warn"]);
+    }
 
     #[tokio::test]
     async fn test_lsp_content_length_framing_with_utf8_multibyte() {

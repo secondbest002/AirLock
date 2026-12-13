@@ -520,6 +520,7 @@ async fn register_and_watch_managed_job(
     )>,
 ) -> (JobSummary, watch::Receiver<bool>) {
     let pid = child.id();
+    let containment_guard = crate::os_sandbox::attach_child_containment(pid, Some(2048), Some(64));
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -569,6 +570,7 @@ async fn register_and_watch_managed_job(
 
     let jid_watch = job_id.clone();
     tokio::spawn(async move {
+        let _containment_guard = containment_guard;
         let sleep_fut = tokio::time::sleep(Duration::from_secs(effective_timeout));
         tokio::pin!(sleep_fut);
 
@@ -693,6 +695,7 @@ pub async fn start_job_for_source(
 ) -> Result<(JobSummary, watch::Receiver<bool>), String> {
     let (cmd_policy, cmd_allowlist) = state.command_policy_and_allowlist().await;
     validate_command_with_policy(command, &cmd_policy, &cmd_allowlist)?;
+    crate::os_sandbox::validate_command_escape_targets(command)?;
     let effective_timeout = timeout_secs.clamp(5, 1800);
 
     let handoff_ctx =
@@ -772,6 +775,7 @@ pub async fn start_pipeline_job_for_source(
             return Err("Setiap step dalam pipeline 'commands' tidak boleh kosong.".to_string());
         }
         validate_command_with_policy(trimmed, &cmd_policy, &cmd_allowlist)?;
+        crate::os_sandbox::validate_command_escape_targets(trimmed)?;
         validated_steps.push(trimmed.to_string());
     }
 
@@ -888,6 +892,8 @@ pub async fn start_pipeline_job_for_source(
             };
 
             let step_pid = child.id();
+            let _step_containment =
+                crate::os_sandbox::attach_child_containment(step_pid, Some(2048), Some(64));
             {
                 let mut guard = jobs_map.write().await;
                 if let Some(job) = guard.get_mut(&jid_watch) {

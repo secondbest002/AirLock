@@ -144,6 +144,29 @@ struct BatchSymbolSpec {
 }
 
 #[derive(Debug, Deserialize)]
+struct BatchAstSearchSpec {
+    pattern: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    ext: Option<String>,
+    #[serde(default)]
+    max_results: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AstRewriteSpec {
+    pattern: String,
+    replace: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    ext: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct MultiEditFile {
     path: String,
     edits: Value,
@@ -1531,16 +1554,26 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         _ => Vec::new(),
     };
 
+    let ast_searches: Vec<BatchAstSearchSpec> = match args.get("ast_searches") {
+        Some(v) if !v.is_null() => serde_json::from_value::<Vec<BatchAstSearchSpec>>(v.clone())
+            .map_err(|e| format!("Format 'ast_searches' tidak valid: {e}"))?
+            .into_iter()
+            .take(3)
+            .collect(),
+        _ => Vec::new(),
+    };
+
     if !include_instructions
         && !include_overview
         && find_patterns.is_empty()
         && outline_paths.is_empty()
         && searches.is_empty()
+        && ast_searches.is_empty()
         && read_slices.is_empty()
         && symbol_reads.is_empty()
     {
         return Err(
-            "batch_inspect memerlukan minimal satu dari: include_instructions=true, include_overview=true, find_patterns, outline_paths, searches, read_slices, atau symbol_reads."
+            "batch_inspect memerlukan minimal satu dari: include_instructions=true, include_overview=true, find_patterns, outline_paths, searches, ast_searches, read_slices, atau symbol_reads."
                 .to_string(),
         );
     }
@@ -1922,11 +1955,77 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         .flatten()
     };
 
+    let ast_searches_fut = async {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, spec) in ast_searches.iter().enumerate() {
+            let root = ws.canon_root.clone();
+            let pattern = spec.pattern.clone();
+            let rel_scope = spec.path.clone();
+            let ext_filter = spec.ext.clone();
+            let max_results = spec.max_results.unwrap_or(25).clamp(1, 80) as usize;
+            set.spawn_blocking(move || {
+                let search_root = match rel_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(sub) => match resolve_jailed_path(&root, sub) {
+                        Ok(p) => p,
+                        Err(e) => return (idx, format!("[AST Search: '{pattern}'] ERROR: {e}")),
+                    },
+                    None => root.clone(),
+                };
+                match crate::ast_rewrite::structural_search(
+                    &search_root,
+                    &pattern,
+                    ext_filter.as_deref(),
+                    max_results,
+                ) {
+                    Ok(matches) if matches.is_empty() => (
+                        idx,
+                        format!("[AST Search: '{pattern}'] Tidak ada kecocokan struktural."),
+                    ),
+                    Ok(matches) => {
+                        let mut lines = Vec::with_capacity(matches.len() + 1);
+                        lines.push(format!(
+                            "[AST Search: '{pattern}'] {} kecocokan:",
+                            matches.len()
+                        ));
+                        for m in matches {
+                            let display_path = if let Some(sub) = rel_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                if search_root.is_file() {
+                                    sub.replace('\\', "/")
+                                } else {
+                                    format!("{}/{}", sub.trim_end_matches(['/', '\\']), m.rel_path)
+                                }
+                            } else {
+                                m.rel_path
+                            };
+                            let snippet = m.matched_text.replace('\n', " ");
+                            let snippet_short: String = snippet.chars().take(120).collect();
+                            lines.push(format!(
+                                "  {}:L{}-L{} | {}",
+                                display_path, m.line, m.end_line, snippet_short
+                            ));
+                        }
+                        (idx, lines.join("\n"))
+                    }
+                    Err(e) => (idx, format!("[AST Search: '{pattern}'] ERROR: {e}")),
+                }
+            });
+        }
+        let mut results = Vec::with_capacity(ast_searches.len());
+        while let Some(joined) = set.join_next().await {
+            if let Ok(item) = joined {
+                results.push(item);
+            }
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        results.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
+    };
+
     let (
         overview_res,
         find_results,
         outline_results,
         search_results,
+        ast_search_results,
         slice_results,
         symbol_results,
         memory_res,
@@ -1935,6 +2034,7 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         finds_fut,
         outlines_fut,
         searches_fut,
+        ast_searches_fut,
         slices_fut,
         symbols_fut,
         memory_fut
@@ -1969,6 +2069,12 @@ pub(crate) async fn exec_batch_inspect_with_mode(
     if !search_results.is_empty() {
         sections.push(format!("=== SEARCHES ===\n{}", search_results.join("\n\n")));
     }
+    if !ast_search_results.is_empty() {
+        sections.push(format!(
+            "=== AST SEARCHES ===\n{}",
+            ast_search_results.join("\n\n")
+        ));
+    }
     if !slice_results.is_empty() {
         sections.push(format!("=== FILE SLICES ===\n{}", slice_results.join("\n\n")));
     }
@@ -1987,6 +2093,7 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         + find_results.len()
         + outline_results.len()
         + search_results.len()
+        + ast_search_results.len()
         + slice_results.len()
         + symbol_results.len();
     let turns_saved = subtask_count.saturating_sub(1);
@@ -2142,14 +2249,66 @@ pub(crate) async fn exec_multi_surgical_edit(
     ws: &ResolvedWorkspace,
     args: &Value,
 ) -> Result<String, String> {
-    let files_val = args.get("files").ok_or("Argumen 'files' wajib diisi.")?;
-    let files: Vec<MultiEditFile> = serde_json::from_value(files_val.clone())
-        .map_err(|e| format!("Format 'files' tidak valid: {e}"))?;
-    if files.is_empty() {
-        return Err("Array 'files' tidak boleh kosong.".to_string());
+    let files: Vec<MultiEditFile> = match args.get("files") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            .map_err(|e| format!("Format 'files' tidak valid: {e}"))?,
+        _ => Vec::new(),
+    };
+    let ast_rewrites: Vec<AstRewriteSpec> = match args.get("ast_rewrites") {
+        Some(v) if !v.is_null() => serde_json::from_value::<Vec<AstRewriteSpec>>(v.clone())
+            .map_err(|e| format!("Format 'ast_rewrites' tidak valid: {e}"))?
+            .into_iter()
+            .take(4)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if files.is_empty() && ast_rewrites.is_empty() {
+        return Err(
+            "multi_surgical_edit memerlukan minimal satu dari: 'files' atau 'ast_rewrites'."
+                .to_string(),
+        );
     }
     if files.len() > 8 {
-        return Err("multi_surgical_edit dibatasi maksimal 8 file per eksekusi.".to_string());
+        return Err("multi_surgical_edit dibatasi maksimal 8 file eksplisit per eksekusi.".to_string());
+    }
+
+    // Pure dry-run preview path when only ast_rewrites with dry_run=true are requested.
+    if files.is_empty() && !ast_rewrites.is_empty() && ast_rewrites.iter().all(|r| r.dry_run) {
+        let mut preview_blocks = Vec::new();
+        let mut total_files = 0usize;
+        let mut total_matches = 0usize;
+        for rule in &ast_rewrites {
+            let scope_root = match rule.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(sub) => resolve_jailed_path(&ws.canon_root, sub)?,
+                None => ws.canon_root.clone(),
+            };
+            let planned = crate::ast_rewrite::plan_structural_rewrite(
+                &scope_root,
+                &rule.pattern,
+                &rule.replace,
+                rule.ext.as_deref(),
+                24,
+            )?;
+            total_files += planned.len();
+            for p in planned {
+                total_matches += p.match_count;
+                preview_blocks.push(format!(
+                    "# {} ({} match)\n{}",
+                    p.rel_path, p.match_count, p.unified_diff
+                ));
+            }
+        }
+        return Ok(format!(
+            "AST REWRITE DRY-RUN (@{}): {} file(s), {} match(es) (zero disk writes)\n\n{}",
+            ws.alias,
+            total_files,
+            total_matches,
+            if preview_blocks.is_empty() {
+                "Tidak ada kecocokan struktural.".to_string()
+            } else {
+                preview_blocks.join("\n")
+            }
+        ));
     }
 
     let verify_cmds = parse_optional_verify_commands(args)?;
@@ -2168,6 +2327,73 @@ pub(crate) async fn exec_multi_surgical_edit(
             ));
         }
         jailed_targets.push((item, target));
+    }
+
+    // Plan AST structural rewrites and validate every matched file against jail, sensitive guard & escape targets.
+    let sandbox_policy = crate::os_sandbox::SandboxPolicy::for_workspace(
+        crate::os_sandbox::SandboxMode::Standard,
+        Some(ws.canon_root.clone()),
+    );
+    let mut planned_ast_edits: Vec<PreparedEdit> = Vec::new();
+    for rule in &ast_rewrites {
+        if rule.dry_run {
+            continue;
+        }
+        let scope_root = match rule.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sub) => resolve_jailed_path(&ws.canon_root, sub)?,
+            None => ws.canon_root.clone(),
+        };
+        let planned = crate::ast_rewrite::plan_structural_rewrite(
+            &scope_root,
+            &rule.pattern,
+            &rule.replace,
+            rule.ext.as_deref(),
+            24,
+        )?;
+        for item in planned {
+            let rel_from_ws = item
+                .abs_path
+                .strip_prefix(&ws.canon_root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| item.rel_path.clone());
+            let target = resolve_jailed_path(&ws.canon_root, &rel_from_ws)?;
+            check_sensitive_guard_for_workspace(state, ws, &target, &rel_from_ws).await?;
+            let esc = sandbox_policy.check_escape_target(&rel_from_ws);
+            if esc.blocked {
+                return Err(format!(
+                    "AST rewrite diblokir pada target terproteksi '{}' (aturan: {}).",
+                    rel_from_ws,
+                    esc.matched_rule.unwrap_or_else(|| "escape_target".to_string())
+                ));
+            }
+            if !seen_targets.insert(target.clone()) {
+                return Err(format!(
+                    "Konflik file '{}' antara 'files' dan 'ast_rewrites' dalam satu panggilan multi_surgical_edit.",
+                    rel_from_ws
+                ));
+            }
+            let payload_len = rule.pattern.len() + rule.replace.len();
+            let tokens_saved = (item.original.len() / 4).saturating_sub(payload_len / 4);
+            let post_edit_hash = sha256_hex(item.new_content.as_bytes());
+            planned_ast_edits.push(PreparedEdit {
+                rel_path: rel_from_ws,
+                target,
+                original: item.original,
+                final_content: item.new_content,
+                diff_text: item.unified_diff,
+                summary: format!(
+                    "Applied {} AST structural rewrite(s) for `{}`",
+                    item.match_count, rule.pattern
+                ),
+                tokens_saved,
+                post_edit_hash,
+            });
+        }
+    }
+    if jailed_targets.is_empty() && planned_ast_edits.is_empty() {
+        return Err(
+            "Tidak ada file yang cocok untuk diubah oleh ast_rewrites (0 match).".to_string(),
+        );
     }
 
     if !verify_cmds.is_empty() {
@@ -2194,11 +2420,13 @@ pub(crate) async fn exec_multi_surgical_edit(
     // Hold write lock only across prepare -> atomic writes -> snapshots -> post-checks,
     // dropping it before verify_cmds wait so concurrent sessions are not starved.
     let write_guard = acquire_ws_write_lock(state, ws).await;
-    let mut prepared_list: Vec<PreparedEdit> = Vec::with_capacity(jailed_targets.len());
+    let mut prepared_list: Vec<PreparedEdit> =
+        Vec::with_capacity(jailed_targets.len() + planned_ast_edits.len());
     for (item, target) in jailed_targets {
         let prep = prepare_surgical_edits(&item.path, target, &item.edits)?;
         prepared_list.push(prep);
     }
+    prepared_list.extend(planned_ast_edits);
 
     // PHASE 2: Write all validated files + record under one shared group_id
     let group_id = match current_turn_group_id(state).await {

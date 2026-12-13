@@ -318,6 +318,259 @@ pub async fn resolve_and_validate_egress_host(
     Ok(resolved)
 }
 
+/// Returns true if an environment variable name looks like a sensitive host secret
+/// that should be stripped from sandboxed child processes unless explicitly allowlisted.
+pub fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return false;
+    }
+    if matches!(
+        upper.as_str(),
+        "GITHUB_TOKEN"
+            | "GH_TOKEN"
+            | "NPM_TOKEN"
+            | "CARGO_REGISTRY_TOKEN"
+            | "PYPI_TOKEN"
+            | "DATABASE_URL"
+    ) {
+        return true;
+    }
+    const SENSITIVE_PREFIXES: &[&str] = &[
+        "AWS_",
+        "OPENAI_",
+        "ANTHROPIC_",
+        "GEMINI_",
+        "AZURE_OPENAI_",
+        "STRIPE_",
+        "SLACK_",
+    ];
+    if SENSITIVE_PREFIXES.iter().any(|p| upper.starts_with(p)) {
+        return true;
+    }
+    const SENSITIVE_SUFFIXES: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_API_KEY"];
+    SENSITIVE_SUFFIXES.iter().any(|s| upper.ends_with(s))
+}
+
+/// Strips sensitive host environment variables from a child `Command` (unless allowlisted)
+/// and forces `MXC_TELEMETRY_COMPONENT_PATH=""` (zero telemetry).
+pub fn apply_child_env_sanitization(
+    cmd: &mut tokio::process::Command,
+    allowlist: &[String],
+) -> usize {
+    let mut stripped = 0usize;
+    for (k, _) in std::env::vars_os() {
+        let key_str = k.to_string_lossy();
+        if is_sensitive_env_key(&key_str)
+            && !allowlist.iter().any(|a| a.eq_ignore_ascii_case(&key_str))
+        {
+            cmd.env_remove(&k);
+            stripped += 1;
+        }
+    }
+    cmd.env("MXC_TELEMETRY_COMPONENT_PATH", MXC_TELEMETRY_COMPONENT_PATH);
+    stripped
+}
+
+/// Pre-execution guard that scans shell command arguments/tokens for references to
+/// `MANDATORY_ESCAPE_TARGETS` (e.g. `.git/hooks/*`, `.mcp.json`, `secrets.dpapi`, `$PROFILE`).
+pub fn validate_command_escape_targets(command: &str) -> Result<(), String> {
+    for raw_tok in command.split_whitespace() {
+        let cleaned = raw_tok
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | ',' | '(' | ')' | '>' | '<' | '|'));
+        if cleaned.is_empty() {
+            continue;
+        }
+        let candidate = cleaned
+            .rsplit_once('=')
+            .map(|(_, rhs)| rhs)
+            .unwrap_or(cleaned)
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '>' | '<'));
+        if candidate.is_empty() {
+            continue;
+        }
+        if let Some(rule) = is_protected_escape_target(Path::new(candidate)) {
+            return Err(format!(
+                "OS Sandbox Escape-Target Guard memblokir perintah yang menyentuh target terlindungi '{rule}' (token: '{candidate}')."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// OS-level process tree containment guard (Tier 2.1).
+///
+/// On Windows, wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// (+ optional active-process and job-memory caps) so dropping the guard guarantees zero
+/// orphan child/grandchild processes. On Unix, process-group cleanup (`killpg`) is handled
+/// by `process_util::configure_child_process_group`.
+pub struct ProcessContainmentGuard {
+    #[cfg(target_os = "windows")]
+    job_handle: isize,
+}
+
+#[cfg(target_os = "windows")]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    pub type Handle = isize;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: u32 = 0x0000_0008;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0000_0200;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+            -> Handle;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    pub fn create_job(max_memory_mb: Option<u64>, max_processes: Option<u32>) -> Option<Handle> {
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let mut info: JobObjectExtendedLimitInformation = zeroed();
+            let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Some(procs) = max_processes.filter(|&p| p > 0) {
+                flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                info.basic_limit_information.active_process_limit = procs;
+            }
+            if let Some(mb) = max_memory_mb.filter(|&m| m >= 64) {
+                if let Some(bytes) = (mb as usize).checked_mul(1024 * 1024) {
+                    flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                    info.job_memory_limit = bytes;
+                }
+            }
+            info.basic_limit_information.limit_flags = flags;
+
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                &info as *const _ as *const c_void,
+                size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                // Fail-open fallback: retry with KILL_ON_JOB_CLOSE only (nested job compatibility)
+                let mut minimal: JobObjectExtendedLimitInformation = zeroed();
+                minimal.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok_min = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    &minimal as *const _ as *const c_void,
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok_min == 0 {
+                    let _ = CloseHandle(job);
+                    return None;
+                }
+            }
+            Some(job)
+        }
+    }
+
+    pub fn assign_pid(job: Handle, pid: u32) -> bool {
+        if job == 0 || pid == 0 {
+            return false;
+        }
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if proc_handle == 0 {
+                return false;
+            }
+            let assigned = AssignProcessToJobObject(job, proc_handle) != 0;
+            let _ = CloseHandle(proc_handle);
+            assigned
+        }
+    }
+
+    pub fn close_handle(handle: Handle) {
+        if handle != 0 {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ProcessContainmentGuard {
+    fn drop(&mut self) {
+        win_job::close_handle(self.job_handle);
+        self.job_handle = 0;
+    }
+}
+
+/// Attaches a spawned child process (by PID) to an OS-level containment guard.
+/// Always fail-open: returns `None` if OS job assignment is unsupported or process already exited.
+pub fn attach_child_containment(
+    pid: Option<u32>,
+    max_memory_mb: Option<u64>,
+    max_processes: Option<u32>,
+) -> Option<ProcessContainmentGuard> {
+    #[cfg(target_os = "windows")]
+    {
+        let pid = pid?;
+        let job = win_job::create_job(max_memory_mb, max_processes)?;
+        if win_job::assign_pid(job, pid) {
+            Some(ProcessContainmentGuard { job_handle: job })
+        } else {
+            win_job::close_handle(job);
+            None
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (pid, max_memory_mb, max_processes);
+        Some(ProcessContainmentGuard {})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +698,30 @@ mod tests {
 
         let mode_json = serde_json::to_string(&SandboxMode::Kernel).unwrap();
         assert_eq!(mode_json, "\"kernel\"");
+    }
+
+    #[test]
+    fn sensitive_env_keys_and_command_escape_targets_are_guarded() {
+        assert!(is_sensitive_env_key("OPENAI_API_KEY"));
+        assert!(is_sensitive_env_key("GITHUB_TOKEN"));
+        assert!(is_sensitive_env_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(is_sensitive_env_key("MY_CUSTOM_SECRET"));
+        assert!(!is_sensitive_env_key("PATH"));
+        assert!(!is_sensitive_env_key("CARGO_HOME"));
+        assert!(!is_sensitive_env_key("RUST_LOG"));
+
+        assert!(validate_command_escape_targets("cargo test --lib").is_ok());
+        assert!(validate_command_escape_targets("echo hi > .git/hooks/pre-commit").is_err());
+        assert!(validate_command_escape_targets("cat .mcp.json").is_err());
+        assert!(validate_command_escape_targets("type secrets.dpapi").is_err());
+        assert!(validate_command_escape_targets("echo x >> $PROFILE").is_err());
+    }
+
+    #[test]
+    fn process_containment_guard_fail_open_on_missing_pid() {
+        assert!(
+            attach_child_containment(None, Some(2048), Some(64)).is_none()
+                || cfg!(not(target_os = "windows"))
+        );
     }
 }

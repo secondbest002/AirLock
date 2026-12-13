@@ -932,6 +932,7 @@ mod tests {
                 text: format!("ok_{i}"),
                 is_error: false,
                 extra_content: Vec::new(),
+                structured: None,
             };
             mgr.after_tool_call(
                 &state,
@@ -1328,6 +1329,7 @@ mod tests {
                 text: format!("ok_{i}"),
                 is_error: false,
                 extra_content: Vec::new(),
+                structured: None,
             };
             mgr.after_tool_call_with_mode(
                 &state,

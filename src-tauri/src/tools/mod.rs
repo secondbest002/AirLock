@@ -62,6 +62,7 @@ pub struct ToolOutput {
     pub text: String,
     pub is_error: bool,
     pub extra_content: Vec<ToolContentBlock>,
+    pub structured: Option<Value>,
 }
 
 impl ToolOutput {
@@ -70,14 +71,18 @@ impl ToolOutput {
             text: text.into(),
             is_error: false,
             extra_content: Vec::new(),
+            structured: None,
         }
     }
 
     pub fn error(text: impl Into<String>) -> Self {
+        let msg = text.into();
+        let structured = Some(classify_error_structured(&msg));
         Self {
-            text: text.into(),
+            text: msg,
             is_error: true,
             extra_content: Vec::new(),
+            structured,
         }
     }
 
@@ -86,11 +91,23 @@ impl ToolOutput {
         extra_content: Vec<ToolContentBlock>,
         is_error: bool,
     ) -> Self {
+        let msg = text.into();
+        let structured = if is_error {
+            Some(classify_error_structured(&msg))
+        } else {
+            None
+        };
         Self {
-            text: text.into(),
+            text: msg,
             is_error,
             extra_content,
+            structured,
         }
+    }
+
+    pub fn with_structured(mut self, structured: Value) -> Self {
+        self.structured = Some(structured);
+        self
     }
 
     pub fn to_mcp_content_json(&self) -> Vec<Value> {
@@ -107,6 +124,235 @@ impl ToolOutput {
             }
         }
         items
+    }
+
+    /// Serializes this tool output into an MCP `2026-07-28` `tools/call` result object,
+    /// emitting both `content` and (when available) `structuredContent`.
+    pub fn to_mcp_result_json(&self) -> Value {
+        let mut obj = serde_json::json!({
+            "content": self.to_mcp_content_json(),
+            "isError": self.is_error
+        });
+        if let Some(ref structured) = self.structured {
+            obj["structuredContent"] = structured.clone();
+        }
+        obj
+    }
+}
+
+pub(crate) fn classify_error_structured(message: &str) -> Value {
+    let lower = message.to_ascii_lowercase();
+    let (code, hint, retryable) = if lower.contains("timeout") || lower.contains("timed out") {
+        (
+            "TIMEOUT",
+            "Persempit scope atau gunakan run_command(action='start') + poll untuk operasi panjang.",
+            true,
+        )
+    } else if lower.contains("jail") || lower.contains("keluar dari workspace") || lower.contains("escape") {
+        (
+            "PATH_JAIL_VIOLATION",
+            "Pastikan semua path berada relatif di dalam root workspace yang aktif.",
+            false,
+        )
+    } else if lower.contains("ditolak") || lower.contains("hitl") || lower.contains("denied") {
+        (
+            "APPROVAL_DENIED",
+            "Operasi memerlukan persetujuan eksplisit pengguna atau diblokir oleh kebijakan aktif.",
+            false,
+        )
+    } else if lower.contains("policy") || lower.contains("tidak diizinkan") || lower.contains("diblokir") || lower.contains("scope pack") {
+        (
+            "POLICY_DENIED",
+            "Periksa surface/pack/OAuth policy yang aktif pada endpoint MCP ini.",
+            false,
+        )
+    } else if lower.contains("tidak ditemukan") || lower.contains("not found") || lower.contains("no such file") {
+        (
+            "NOT_FOUND",
+            "Verifikasi path atau simbol dengan batch_inspect sebelum mencoba lagi.",
+            false,
+        )
+    } else if lower.contains("wajib diisi") || lower.contains("tidak valid") || lower.contains("invalid") {
+        (
+            "INVALID_PARAMS",
+            "Periksa parameter input sesuai inputSchema tool.",
+            false,
+        )
+    } else {
+        (
+            "TOOL_ERROR",
+            "Periksa pesan error di atas untuk langkah perbaikan.",
+            false,
+        )
+    };
+
+    serde_json::json!({
+        "ok": false,
+        "error": {
+            "code": code,
+            "message": message,
+            "hint": hint,
+            "retryable": retryable
+        }
+    })
+}
+
+fn parse_prefixed_line<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix(prefix).map(str::trim))
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn build_structured_content_for_tool(
+    tool_name: &str,
+    args: &Value,
+    text: &str,
+) -> Option<Value> {
+    match tool_name {
+        "run_command" | "run_command_compressed" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("run");
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| {
+                    args.get("commands")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" && ")
+                        })
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| parse_prefixed_line(text, "COMMAND:").map(str::to_string));
+
+            let exit_code = parse_prefixed_line(text, "EXIT CODE:")
+                .or_else(|| parse_prefixed_line(text, "EXIT_CODE:"))
+                .and_then(|s| s.parse::<i32>().ok());
+            let job_id = parse_prefixed_line(text, "JOB_ID:")
+                .or_else(|| parse_prefixed_line(text, "JOB_STARTED:"))
+                .map(str::to_string);
+            let status = parse_prefixed_line(text, "STATUS:")
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| {
+                    if job_id.is_some() && exit_code.is_none() {
+                        "running".to_string()
+                    } else if exit_code == Some(0) {
+                        "completed".to_string()
+                    } else if exit_code.is_some() {
+                        "failed".to_string()
+                    } else {
+                        "ok".to_string()
+                    }
+                });
+
+            let test_report = command
+                .as_deref()
+                .and_then(|cmd| crate::command_filters::parse_structured_test_report(cmd, text));
+
+            let mut payload = serde_json::json!({
+                "ok": exit_code.map(|c| c == 0).unwrap_or(status != "failed" && status != "timed_out"),
+                "action": action,
+                "status": status,
+                "exit_code": exit_code,
+                "job_id": job_id,
+                "command": command,
+            });
+            if let Some(report) = test_report {
+                if let Ok(val) = serde_json::to_value(report) {
+                    payload["test_report"] = val;
+                }
+            }
+            Some(payload)
+        }
+        "batch_inspect" => {
+            let mut sections: Vec<&'static str> = Vec::new();
+            for (marker, name) in [
+                ("=== WORKSPACE RULES", "instructions"),
+                ("=== PROJECT OVERVIEW", "overview"),
+                ("=== FIND FILES", "find_patterns"),
+                ("=== CODE OUTLINES", "outlines"),
+                ("=== SEARCHES", "searches"),
+                ("=== AST SEARCHES", "ast_searches"),
+                ("=== FILE SLICES", "read_slices"),
+                ("=== SYMBOL READS", "symbol_reads"),
+            ] {
+                if text.contains(marker) {
+                    sections.push(name);
+                }
+            }
+            Some(serde_json::json!({
+                "ok": true,
+                "sections": sections,
+                "char_count": text.chars().count()
+            }))
+        }
+        "multi_surgical_edit" => {
+            let dry_run = args
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let group_id = parse_prefixed_line(text, "GROUP_ID:").map(str::to_string);
+            let files_requested = args
+                .get("files")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let ast_rules_requested = args
+                .get("ast_rewrites")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            Some(serde_json::json!({
+                "ok": true,
+                "dry_run": dry_run,
+                "group_id": group_id,
+                "files_requested": files_requested,
+                "ast_rules_requested": ast_rules_requested
+            }))
+        }
+        "lsp_query" => {
+            let op = args
+                .get("op")
+                .and_then(|v| v.as_str())
+                .unwrap_or("diagnostics");
+            let path = args.get("path").and_then(|v| v.as_str());
+            let dry_run = args.get("dry_run").and_then(|v| v.as_bool());
+            Some(serde_json::json!({
+                "ok": true,
+                "op": op,
+                "path": path,
+                "dry_run": dry_run,
+                "line_count": text.lines().count()
+            }))
+        }
+        "git_ops" => {
+            let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("status");
+            Some(serde_json::json!({
+                "ok": true,
+                "op": op,
+                "line_count": text.lines().count()
+            }))
+        }
+        "session_checkpoint" => {
+            let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("load");
+            let stage = parse_prefixed_line(text, "STAGE:").map(str::to_string);
+            let status = parse_prefixed_line(text, "STATUS:").map(str::to_string);
+            let git_head = parse_prefixed_line(text, "SAVED_GIT_HEAD:").map(str::to_string);
+            Some(serde_json::json!({
+                "ok": true,
+                "op": op,
+                "stage": stage,
+                "status": status,
+                "git_head": git_head
+            }))
+        }
+        _ => None,
     }
 }
 
@@ -1146,7 +1392,14 @@ async fn execute_tool_core_inner(
     };
 
     match result {
-        Ok(text) => ToolOutput::text(text),
+        Ok(text) => {
+            let structured = build_structured_content_for_tool(tool_name, &args, &text);
+            let mut out = ToolOutput::text(text);
+            if let Some(s) = structured {
+                out = out.with_structured(s);
+            }
+            out
+        }
         Err(err) => {
             record_tool_error(state, source, tool_name, &args, Some(&ws), &err).await;
             ToolOutput::error(err)

@@ -17,6 +17,8 @@ pub enum CommandFilterKind {
     CargoTest,
     CargoCheckClippy,
     VitestTsc,
+    Pytest,
+    GoTest,
     GitStatusDiffLog,
     Generic,
 }
@@ -27,10 +29,31 @@ impl CommandFilterKind {
             Self::CargoTest => "cargo_test",
             Self::CargoCheckClippy => "cargo_check_clippy",
             Self::VitestTsc => "vitest_tsc",
+            Self::Pytest => "pytest",
+            Self::GoTest => "go_test",
             Self::GitStatusDiffLog => "git_status_diff_log",
             Self::Generic => "generic",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredTestFailure {
+    pub test: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredTestReport {
+    pub runner: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub failures: Vec<StructuredTestFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +64,8 @@ pub struct FilteredOutput {
     pub compressed_bytes: usize,
     pub bytes_saved: usize,
     pub filter_applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_test: Option<StructuredTestReport>,
 }
 
 fn ansi_re() -> &'static Regex {
@@ -172,12 +197,27 @@ fn detect_segment_filter(segment: &str) -> CommandFilterKind {
             }
             CommandFilterKind::Generic
         }
-        "vitest" | "tsc" => CommandFilterKind::VitestTsc,
+        "vitest" | "jest" | "tsc" => CommandFilterKind::VitestTsc,
+        "pytest" | "py.test" => CommandFilterKind::Pytest,
+        "python" | "python3" | "py" | "uv" | "poetry" => {
+            if rest.iter().any(|t| matches!(*t, "pytest" | "py.test")) {
+                CommandFilterKind::Pytest
+            } else {
+                CommandFilterKind::Generic
+            }
+        }
+        "go" => {
+            if rest.first().copied() == Some("test") {
+                CommandFilterKind::GoTest
+            } else {
+                CommandFilterKind::Generic
+            }
+        }
         "npm" | "pnpm" | "yarn" | "bun" => {
             if rest.iter().any(|t| {
                 matches!(
                     *t,
-                    "test" | "vitest" | "tsc" | "typecheck" | "type-check" | "check-types"
+                    "test" | "vitest" | "jest" | "tsc" | "typecheck" | "type-check" | "check-types"
                 )
             }) {
                 CommandFilterKind::VitestTsc
@@ -738,11 +778,537 @@ fn filter_git_status_diff_log(raw_output: &str) -> Option<String> {
     None
 }
 
+fn filter_pytest(raw_output: &str) -> Option<String> {
+    let lines = strip_ansi_and_split(raw_output);
+    let has_pytest_marker = lines.iter().any(|l| {
+        let t = l.trim();
+        t.contains("test session starts")
+            || t.starts_with("FAILED ")
+            || (t.starts_with("===") && t.ends_with("===") && (t.contains("passed") || t.contains("failed")))
+    });
+    if !has_pytest_marker {
+        return None;
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut in_failures = false;
+    let mut passed_dropped = 0usize;
+
+    for line in &lines {
+        let t = line.trim();
+        if t.starts_with("=== FAILURES ===") || t.starts_with("=== ERRORS ===") || t.starts_with("=== short test summary info ===") {
+            in_failures = true;
+            out.push(line.clone());
+            continue;
+        }
+        if t.starts_with("===") && t.ends_with("===") && (t.contains("passed") || t.contains("failed") || t.contains("error")) {
+            in_failures = false;
+            out.push(line.clone());
+            continue;
+        }
+        if in_failures || t.starts_with("FAILED ") || t.starts_with("ERROR ") || t.starts_with("E   ") {
+            out.push(line.clone());
+        } else if t.contains(" PASSED") {
+            passed_dropped += 1;
+        }
+    }
+
+    if out.is_empty() && passed_dropped == 0 {
+        return None;
+    }
+    if passed_dropped > 0 {
+        out.insert(0, format!("[pytest: {passed_dropped} passing test lines omitted]"));
+    }
+    Some(out.join("\n"))
+}
+
+fn filter_go_test(raw_output: &str) -> Option<String> {
+    let lines = strip_ansi_and_split(raw_output);
+    let has_go_marker = lines.iter().any(|l| {
+        let t = l.trim();
+        t.starts_with("--- PASS:")
+            || t.starts_with("--- FAIL:")
+            || t.starts_with("ok  \t")
+            || t.starts_with("FAIL\t")
+            || t == "PASS"
+            || t == "FAIL"
+    });
+    if !has_go_marker {
+        return None;
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut pass_dropped = 0usize;
+    let mut in_fail_block = false;
+
+    for line in &lines {
+        let t = line.trim();
+        if t.starts_with("=== RUN ") {
+            in_fail_block = false;
+            continue;
+        }
+        if t.starts_with("--- PASS:") {
+            pass_dropped += 1;
+            in_fail_block = false;
+            continue;
+        }
+        if t.starts_with("--- FAIL:") {
+            in_fail_block = true;
+            out.push(line.clone());
+            continue;
+        }
+        if t.starts_with("ok  \t") || t.starts_with("FAIL\t") || t == "PASS" || t == "FAIL" || in_fail_block {
+            out.push(line.clone());
+        }
+    }
+
+    if out.is_empty() && pass_dropped == 0 {
+        return None;
+    }
+    if pass_dropped > 0 {
+        out.insert(0, format!("[go test: {pass_dropped} passing test lines omitted]"));
+    }
+    Some(out.join("\n"))
+}
+
+fn parse_duration_secs_to_ms(secs_str: &str) -> Option<u64> {
+    secs_str
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| (v * 1000.0).round() as u64)
+}
+
+fn truncate_summary(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{head}...")
+    }
+}
+
+fn parse_cargo_test_report(lines: &[String]) -> Option<StructuredTestReport> {
+    static RESULT_RE: OnceLock<Regex> = OnceLock::new();
+    let result_re = RESULT_RE.get_or_init(|| {
+        Regex::new(
+            r"test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;.*?finished in\s+([0-9.]+)s",
+        )
+        .expect("valid cargo result regex")
+    });
+    static STDOUT_HDR_RE: OnceLock<Regex> = OnceLock::new();
+    let stdout_hdr_re = STDOUT_HDR_RE.get_or_init(|| {
+        Regex::new(r"^----\s+(.+?)\s+stdout\s+----$").expect("valid cargo stdout header regex")
+    });
+    static PANIC_LOC_RE: OnceLock<Regex> = OnceLock::new();
+    let panic_loc_re = PANIC_LOC_RE.get_or_init(|| {
+        Regex::new(r"at\s+([^\s:]+:\d+(?::\d+)?)").expect("valid panic loc regex")
+    });
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut duration_ms = 0u64;
+    let mut matched_summary = false;
+
+    for line in lines {
+        let t = line.trim();
+        if let Some(cap) = result_re.captures(t) {
+            matched_summary = true;
+            passed += cap[1].parse::<usize>().unwrap_or(0);
+            failed += cap[2].parse::<usize>().unwrap_or(0);
+            skipped += cap[3].parse::<usize>().unwrap_or(0);
+            if let Some(ms) = parse_duration_secs_to_ms(&cap[4]) {
+                duration_ms = duration_ms.saturating_add(ms);
+            }
+        }
+    }
+
+    if !matched_summary {
+        return None;
+    }
+
+    let mut failures: Vec<StructuredTestFailure> = Vec::new();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let t = lines[idx].trim();
+        if let Some(cap) = stdout_hdr_re.captures(t) {
+            let test_name = cap[1].trim().to_string();
+            let mut location: Option<String> = None;
+            let mut summary_parts: Vec<String> = Vec::new();
+            idx += 1;
+            while idx < lines.len() {
+                let lt = lines[idx].trim();
+                if lt.is_empty()
+                    || stdout_hdr_re.is_match(lt)
+                    || lt == "failures:"
+                    || lt.starts_with("test result:")
+                {
+                    if lt.is_empty() && summary_parts.is_empty() {
+                        idx += 1;
+                        continue;
+                    }
+                    if stdout_hdr_re.is_match(lt) || lt == "failures:" || lt.starts_with("test result:") {
+                        break;
+                    }
+                }
+                if location.is_none() {
+                    if let Some(loc_cap) = panic_loc_re.captures(lt) {
+                        location = Some(loc_cap[1].to_string());
+                    }
+                }
+                if !lt.is_empty() && !lt.starts_with("note: run with `RUST_BACKTRACE") && summary_parts.len() < 3 {
+                    summary_parts.push(lt.to_string());
+                }
+                idx += 1;
+            }
+            let summary = if summary_parts.is_empty() {
+                "Test failed".to_string()
+            } else {
+                truncate_summary(&summary_parts.join(" | "), 240)
+            };
+            failures.push(StructuredTestFailure {
+                test: test_name,
+                location,
+                summary,
+            });
+            continue;
+        }
+        idx += 1;
+    }
+
+    // Fallback: if failed > 0 but no stdout blocks were present, scan `test <name> ... FAILED`
+    if failures.is_empty() && failed > 0 {
+        for line in lines {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("test ") {
+                if let Some(name) = rest.strip_suffix(" ... FAILED") {
+                    failures.push(StructuredTestFailure {
+                        test: name.trim().to_string(),
+                        location: None,
+                        summary: "FAILED".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    Some(StructuredTestReport {
+        runner: "cargo_test".to_string(),
+        passed,
+        failed,
+        skipped,
+        duration_ms: Some(duration_ms),
+        failures,
+    })
+}
+
+fn parse_vitest_jest_report(command: &str, lines: &[String]) -> Option<StructuredTestReport> {
+    static NUM_WORD_RE: OnceLock<Regex> = OnceLock::new();
+    let num_word_re = NUM_WORD_RE.get_or_init(|| {
+        Regex::new(r"(\d+)\s+(failed|passed|skipped|todo)\b").expect("valid vitest/jest count regex")
+    });
+    static DURATION_RE: OnceLock<Regex> = OnceLock::new();
+    let duration_re = DURATION_RE.get_or_init(|| {
+        Regex::new(r"(?:Duration|Time:)\s+([0-9.]+)\s*(ms|s)\b").expect("valid vitest/jest duration regex")
+    });
+    static LOC_RE: OnceLock<Regex> = OnceLock::new();
+    let loc_re = LOC_RE.get_or_init(|| {
+        Regex::new(r"([^\s():]+\.(?:[cm]?[jt]sx?):\d+(?::\d+)?)").expect("valid js loc regex")
+    });
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut duration_ms: Option<u64> = None;
+    let mut matched_summary = false;
+
+    for line in lines {
+        let t = line.trim();
+        if t.starts_with("Tests ") || t.starts_with("Tests:") {
+            let mut line_matched = false;
+            for cap in num_word_re.captures_iter(t) {
+                let n = cap[1].parse::<usize>().unwrap_or(0);
+                match &cap[2] {
+                    "passed" => {
+                        passed = n;
+                        line_matched = true;
+                    }
+                    "failed" => {
+                        failed = n;
+                        line_matched = true;
+                    }
+                    "skipped" | "todo" => {
+                        skipped += n;
+                        line_matched = true;
+                    }
+                    _ => {}
+                }
+            }
+            if line_matched {
+                matched_summary = true;
+            }
+        } else if duration_ms.is_none() {
+            if let Some(cap) = duration_re.captures(t) {
+                if let Ok(val) = cap[1].parse::<f64>() {
+                    if val.is_finite() && val >= 0.0 {
+                        duration_ms = Some(if &cap[2] == "ms" {
+                            val.round() as u64
+                        } else {
+                            (val * 1000.0).round() as u64
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if !matched_summary {
+        return None;
+    }
+
+    let mut failures: Vec<StructuredTestFailure> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        let maybe_test = t
+            .strip_prefix("FAIL ")
+            .or_else(|| t.strip_prefix("× "))
+            .or_else(|| t.strip_prefix("✕ "))
+            .or_else(|| t.strip_prefix("● "));
+        if let Some(test_name) = maybe_test {
+            let name_clean = test_name.trim();
+            if name_clean.is_empty() || (t.starts_with("FAIL ") && !name_clean.contains('>') && lines.iter().any(|l| l.trim().starts_with("× ") || l.trim().starts_with("✕ ") || l.trim().starts_with("● "))) {
+                continue;
+            }
+            let mut location = loc_re.captures(t).map(|c| c[1].to_string());
+            let mut summary = String::new();
+            for next in lines.iter().skip(idx + 1).take(6) {
+                let nt = next.trim();
+                if nt.is_empty() {
+                    continue;
+                }
+                if location.is_none() {
+                    if let Some(c) = loc_re.captures(nt) {
+                        location = Some(c[1].to_string());
+                    }
+                }
+                if summary.is_empty()
+                    && (nt.contains("Error") || nt.contains("Expected") || nt.contains("Received") || nt.starts_with("→"))
+                {
+                    summary = truncate_summary(nt, 240);
+                }
+            }
+            if summary.is_empty() {
+                summary = "Test failed".to_string();
+            }
+            failures.push(StructuredTestFailure {
+                test: name_clean.to_string(),
+                location,
+                summary,
+            });
+        }
+    }
+
+    let runner = if command.to_ascii_lowercase().contains("jest") {
+        "jest"
+    } else {
+        "vitest"
+    };
+
+    Some(StructuredTestReport {
+        runner: runner.to_string(),
+        passed,
+        failed,
+        skipped,
+        duration_ms,
+        failures,
+    })
+}
+
+fn parse_pytest_report(lines: &[String]) -> Option<StructuredTestReport> {
+    static COUNT_RE: OnceLock<Regex> = OnceLock::new();
+    let count_re = COUNT_RE.get_or_init(|| {
+        Regex::new(r"(\d+)\s+(failed|passed|skipped|xfailed|error|errors)\b").expect("valid pytest count regex")
+    });
+    static TIME_RE: OnceLock<Regex> = OnceLock::new();
+    let time_re = TIME_RE.get_or_init(|| {
+        Regex::new(r"\bin\s+([0-9.]+)s\b").expect("valid pytest time regex")
+    });
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut duration_ms: Option<u64> = None;
+    let mut matched_summary = false;
+
+    for line in lines.iter().rev() {
+        let t = line.trim();
+        if t.starts_with('=') && t.ends_with('=') && t.contains(" in ") {
+            let mut hit = false;
+            for cap in count_re.captures_iter(t) {
+                let n = cap[1].parse::<usize>().unwrap_or(0);
+                match &cap[2] {
+                    "passed" => {
+                        passed = n;
+                        hit = true;
+                    }
+                    "failed" | "error" | "errors" => {
+                        failed += n;
+                        hit = true;
+                    }
+                    "skipped" | "xfailed" => {
+                        skipped += n;
+                        hit = true;
+                    }
+                    _ => {}
+                }
+            }
+            if hit {
+                matched_summary = true;
+                if let Some(tc) = time_re.captures(t) {
+                    duration_ms = parse_duration_secs_to_ms(&tc[1]);
+                }
+                break;
+            }
+        }
+    }
+
+    if !matched_summary {
+        return None;
+    }
+
+    let mut failures: Vec<StructuredTestFailure> = Vec::new();
+    for line in lines {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("FAILED ") {
+            let (test_part, summary_part) = match rest.split_once(" - ") {
+                Some((a, b)) => (a.trim(), truncate_summary(b, 240)),
+                None => (rest.trim(), "FAILED".to_string()),
+            };
+            let location = test_part.split("::").next().map(str::to_string);
+            failures.push(StructuredTestFailure {
+                test: test_part.to_string(),
+                location,
+                summary: summary_part,
+            });
+        }
+    }
+
+    Some(StructuredTestReport {
+        runner: "pytest".to_string(),
+        passed,
+        failed,
+        skipped,
+        duration_ms,
+        failures,
+    })
+}
+
+fn parse_go_test_report(lines: &[String]) -> Option<StructuredTestReport> {
+    static PKG_TIME_RE: OnceLock<Regex> = OnceLock::new();
+    let pkg_time_re = PKG_TIME_RE.get_or_init(|| {
+        Regex::new(r"^(?:ok\s+|FAIL\s+)\S+\s+([0-9.]+)s\b").expect("valid go test pkg time regex")
+    });
+    static GO_LOC_RE: OnceLock<Regex> = OnceLock::new();
+    let go_loc_re = GO_LOC_RE.get_or_init(|| {
+        Regex::new(r"([^\s:]+_test\.go:\d+):\s*(.+)").expect("valid go loc regex")
+    });
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut total_ms = 0u64;
+    let mut has_time = false;
+    let mut failures: Vec<StructuredTestFailure> = Vec::new();
+
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("--- PASS:") {
+            passed += 1;
+        } else if t.starts_with("--- SKIP:") {
+            skipped += 1;
+        } else if let Some(rest) = t.strip_prefix("--- FAIL:") {
+            failed += 1;
+            let test_name = rest
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("unknown")
+                .to_string();
+            let mut location: Option<String> = None;
+            let mut summary = String::new();
+            for next in lines.iter().skip(idx + 1).take(6) {
+                let nt = next.trim();
+                if nt.starts_with("--- ") || nt.starts_with("=== ") || nt.starts_with("FAIL\t") {
+                    break;
+                }
+                if let Some(cap) = go_loc_re.captures(nt) {
+                    location = Some(cap[1].to_string());
+                    summary = truncate_summary(&cap[2], 240);
+                    break;
+                }
+            }
+            if summary.is_empty() {
+                summary = "FAIL".to_string();
+            }
+            failures.push(StructuredTestFailure {
+                test: test_name,
+                location,
+                summary,
+            });
+        } else if let Some(cap) = pkg_time_re.captures(t) {
+            if let Some(ms) = parse_duration_secs_to_ms(&cap[1]) {
+                total_ms = total_ms.saturating_add(ms);
+                has_time = true;
+            }
+        }
+    }
+
+    if passed == 0 && failed == 0 && skipped == 0 && !has_time {
+        return None;
+    }
+
+    Some(StructuredTestReport {
+        runner: "go_test".to_string(),
+        passed,
+        failed,
+        skipped,
+        duration_ms: if has_time { Some(total_ms) } else { None },
+        failures,
+    })
+}
+
+/// Fail-open structured test runner parser for `cargo test`, `vitest`/`jest`, `pytest`, and `go test`.
+pub fn parse_structured_test_report(
+    command: &str,
+    raw_output: &str,
+) -> Option<StructuredTestReport> {
+    if raw_output.trim().is_empty() {
+        return None;
+    }
+    let kind = detect_command_filter(command);
+    let attempt = catch_unwind(AssertUnwindSafe(|| {
+        let lines = strip_ansi_and_split(raw_output);
+        match kind {
+            CommandFilterKind::CargoTest => parse_cargo_test_report(&lines),
+            CommandFilterKind::VitestTsc => parse_vitest_jest_report(command, &lines),
+            CommandFilterKind::Pytest => parse_pytest_report(&lines),
+            CommandFilterKind::GoTest => parse_go_test_report(&lines),
+            _ => None,
+        }
+    }));
+    attempt.ok().flatten()
+}
+
 fn apply_filter_inner(kind: CommandFilterKind, raw_output: &str) -> Option<String> {
     match kind {
         CommandFilterKind::CargoTest => filter_cargo_test(raw_output),
         CommandFilterKind::CargoCheckClippy => filter_cargo_check_clippy(raw_output),
         CommandFilterKind::VitestTsc => filter_vitest_tsc(raw_output),
+        CommandFilterKind::Pytest => filter_pytest(raw_output),
+        CommandFilterKind::GoTest => filter_go_test(raw_output),
         CommandFilterKind::GitStatusDiffLog => filter_git_status_diff_log(raw_output),
         CommandFilterKind::Generic => None,
     }
@@ -760,6 +1326,7 @@ pub fn compress_command_output(
 ) -> FilteredOutput {
     let kind = detect_command_filter(command);
     let raw_bytes = raw_output.len();
+    let structured_test = parse_structured_test_report(command, raw_output);
 
     if raw_output.is_empty() || kind == CommandFilterKind::Generic {
         return FilteredOutput {
@@ -769,6 +1336,7 @@ pub fn compress_command_output(
             compressed_bytes: raw_bytes,
             bytes_saved: 0,
             filter_applied: false,
+            structured_test,
         };
     }
 
@@ -783,6 +1351,7 @@ pub fn compress_command_output(
                 compressed_bytes: raw_bytes,
                 bytes_saved: 0,
                 filter_applied: false,
+                structured_test,
             };
         }
     };
@@ -802,6 +1371,7 @@ pub fn compress_command_output(
         compressed_bytes,
         bytes_saved,
         filter_applied: true,
+        structured_test,
     }
 }
 
@@ -1075,5 +1645,85 @@ Date:   Sat Dec 5 10:00:00 2026 +0800
         assert!(!generic_out.filter_applied);
         assert_eq!(generic_out.text, "hello\n");
         assert_eq!(generic_out.bytes_saved, 0);
+        assert!(generic_out.structured_test.is_none());
+    }
+
+    #[test]
+    fn test_structured_test_report_parsers_all_runners() {
+        // 1. cargo test
+        let cargo_raw = "\
+running 3 tests
+test foo::ok_one ... ok
+test foo::ignored_one ... ignored
+test foo::fail_one ... FAILED
+
+failures:
+
+---- foo::fail_one stdout ----
+thread 'foo::fail_one' panicked at src/foo.rs:42:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.25s
+";
+        let cargo_rep = parse_structured_test_report("cargo test --lib", cargo_raw).unwrap();
+        assert_eq!(cargo_rep.runner, "cargo_test");
+        assert_eq!(cargo_rep.passed, 1);
+        assert_eq!(cargo_rep.failed, 1);
+        assert_eq!(cargo_rep.skipped, 1);
+        assert_eq!(cargo_rep.duration_ms, Some(250));
+        assert_eq!(cargo_rep.failures.len(), 1);
+        assert_eq!(cargo_rep.failures[0].test, "foo::fail_one");
+        assert_eq!(cargo_rep.failures[0].location.as_deref(), Some("src/foo.rs:42:9"));
+
+        // 2. vitest
+        let vitest_raw = "\
+ FAIL  src/math.test.ts > adds numbers
+AssertionError: expected 3 to be 4
+ ❯ src/math.test.ts:12:5
+
+ Tests  1 failed | 9 passed (10)
+ Duration  1.42s
+";
+        let vitest_rep = parse_structured_test_report("npx vitest run", vitest_raw).unwrap();
+        assert_eq!(vitest_rep.runner, "vitest");
+        assert_eq!(vitest_rep.passed, 9);
+        assert_eq!(vitest_rep.failed, 1);
+        assert_eq!(vitest_rep.duration_ms, Some(1420));
+        assert_eq!(vitest_rep.failures.len(), 1);
+        assert_eq!(vitest_rep.failures[0].location.as_deref(), Some("src/math.test.ts:12:5"));
+
+        // 3. pytest
+        let pytest_raw = "\
+=== short test summary info ===
+FAILED tests/test_api.py::test_auth - AssertionError: expected 200
+=== 1 failed, 5 passed, 1 skipped in 0.85s ===
+";
+        let pytest_rep = parse_structured_test_report("python -m pytest -q", pytest_raw).unwrap();
+        assert_eq!(pytest_rep.runner, "pytest");
+        assert_eq!(pytest_rep.passed, 5);
+        assert_eq!(pytest_rep.failed, 1);
+        assert_eq!(pytest_rep.skipped, 1);
+        assert_eq!(pytest_rep.duration_ms, Some(850));
+        assert_eq!(pytest_rep.failures[0].test, "tests/test_api.py::test_auth");
+
+        // 4. go test
+        let go_raw = "\
+=== RUN   TestAlpha
+--- PASS: TestAlpha (0.00s)
+=== RUN   TestBeta
+--- FAIL: TestBeta (0.01s)
+    beta_test.go:18: expected 42, got 0
+FAIL\tgithub.com/example/pkg\t0.150s
+";
+        let go_rep = parse_structured_test_report("go test ./...", go_raw).unwrap();
+        assert_eq!(go_rep.runner, "go_test");
+        assert_eq!(go_rep.passed, 1);
+        assert_eq!(go_rep.failed, 1);
+        assert_eq!(go_rep.duration_ms, Some(150));
+        assert_eq!(go_rep.failures[0].test, "TestBeta");
+        assert_eq!(go_rep.failures[0].location.as_deref(), Some("beta_test.go:18"));
     }
 }

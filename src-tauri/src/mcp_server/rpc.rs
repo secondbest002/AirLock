@@ -820,10 +820,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     return Some(json!({
                         "jsonrpc": "2.0",
                         "id": rpc_id,
-                        "result": {
-                            "content": denied.to_mcp_content_json(),
-                            "isError": true
-                        }
+                        "result": denied.to_mcp_result_json()
                     }));
                 }
                 if !policy.allowed_workspaces.is_empty() {
@@ -845,10 +842,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         return Some(json!({
                             "jsonrpc": "2.0",
                             "id": rpc_id,
-                            "result": {
-                                "content": denied.to_mcp_content_json(),
-                                "isError": true
-                            }
+                            "result": denied.to_mcp_result_json()
                         }));
                     }
                 }
@@ -863,10 +857,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         return Some(json!({
                             "jsonrpc": "2.0",
                             "id": rpc_id,
-                            "result": {
-                                "content": denied.to_mcp_content_json(),
-                                "isError": true
-                            }
+                            "result": denied.to_mcp_result_json()
                         }));
                     }
                 }
@@ -884,10 +875,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         return Some(json!({
                             "jsonrpc": "2.0",
                             "id": rpc_id,
-                            "result": {
-                                "content": denied.to_mcp_content_json(),
-                                "isError": true
-                            }
+                            "result": denied.to_mcp_result_json()
                         }));
                     }
                 }
@@ -908,10 +896,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     return Some(json!({
                         "jsonrpc": "2.0",
                         "id": rpc_id,
-                        "result": {
-                            "content": denied.to_mcp_content_json(),
-                            "isError": true
-                        }
+                        "result": denied.to_mcp_result_json()
                     }));
                 }
             }
@@ -1008,10 +993,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 json!({
                     "jsonrpc": "2.0",
                     "id": rpc_id,
-                    "result": {
-                        "content": output.to_mcp_content_json(),
-                        "isError": output.is_error
-                    }
+                    "result": output.to_mcp_result_json()
                 })
             }
         }
@@ -1958,6 +1940,104 @@ mod init_instructions_tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_structured_output_schema_and_content() {
+        let base_dir = std::env::temp_dir().join("smart_mcp_structured_output_test");
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let state = Arc::new(AppState::new(base_dir.clone()));
+
+        let ctx = RpcRequestContext {
+            pinned_ws: None,
+            tool_profile: McpToolProfile::Compact,
+            execution_mode: WebMcpExecutionMode::Task,
+            tool_surface: McpToolSurface::Implement,
+            tool_pack: Some("code"),
+            source: "WebMCP",
+            session_id: Some("sess-structured"),
+            principal: None,
+            base_url: None,
+        };
+
+        // 1. tools/list exposes outputSchema on core CodeAir tools & keeps compact budget <= 11
+        let list_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+            ctx,
+        )
+        .await
+        .unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert!(
+            tools.len() <= 11,
+            "Compact CodeAir tool budget exceeded 11: got {}",
+            tools.len()
+        );
+        for core_name in [
+            "batch_inspect",
+            "multi_surgical_edit",
+            "lsp_query",
+            "run_command",
+            "git_ops",
+            "session_checkpoint",
+        ] {
+            let tool = tools
+                .iter()
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(core_name))
+                .unwrap_or_else(|| panic!("missing core tool {core_name}"));
+            assert_eq!(
+                tool["outputSchema"]["type"].as_str(),
+                Some("object"),
+                "tool {core_name} missing JSON Schema object outputSchema"
+            );
+        }
+
+        // 2. tools/call emits structuredContent on success
+        let ok_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "batch_inspect",
+                    "arguments": { "include_overview": true }
+                }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_resp["result"]["isError"], json!(false));
+        assert!(ok_resp["result"]["content"].is_array());
+        assert_eq!(ok_resp["result"]["structuredContent"]["ok"], json!(true));
+
+        // 3. tools/call emits structured error payload on isError=true
+        let err_resp = handle_single_rpc_with_request_context(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_command",
+                    "arguments": { "action": "invalid_action" }
+                }
+            }),
+            ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(err_resp["result"]["isError"], json!(true));
+        assert_eq!(err_resp["result"]["structuredContent"]["ok"], json!(false));
+        assert_eq!(
+            err_resp["result"]["structuredContent"]["error"]["code"].as_str(),
+            Some("INVALID_PARAMS")
+        );
+
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

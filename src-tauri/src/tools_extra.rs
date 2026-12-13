@@ -502,6 +502,61 @@ pub async fn exec_git_ops(
 
     let mut git_args: Vec<String> = Vec::new();
     match op {
+        "shadow_checkpoint" | "shadow_list" | "shadow_diff" | "shadow_rollback" => {
+            let data_dir = crate::snapshots::default_data_dir();
+            let store = crate::snapshots::ShadowGitStore::for_workspace(
+                &data_dir,
+                &ws.id,
+                root.to_path_buf(),
+            );
+            let op_owned = op.to_string();
+            let msg_owned = args
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("manual shadow checkpoint")
+                .to_string();
+            let target_owned = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let lim = limit as usize;
+
+            let out_text = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                match op_owned.as_str() {
+                    "shadow_checkpoint" => {
+                        let cp = store.capture_checkpoint(&msg_owned)?;
+                        Ok(format!(
+                            "SHADOW_CHECKPOINT_SAVED: {}\nTREE: {}\nLABEL: {}\nCREATED_AT: {}",
+                            cp.id, cp.tree_sha, cp.label, cp.created_at
+                        ))
+                    }
+                    "shadow_list" => {
+                        let items = store.list_checkpoints(lim)?;
+                        if items.is_empty() {
+                            return Ok("Belum ada shadow checkpoint untuk workspace ini.".to_string());
+                        }
+                        let mut lines = vec![format!("SHADOW_CHECKPOINTS ({}):", items.len())];
+                        for cp in items {
+                            let short_id = &cp.id[..cp.id.len().min(12)];
+                            lines.push(format!("- {short_id} | {} | {}", cp.created_at, cp.label));
+                        }
+                        Ok(lines.join("\n"))
+                    }
+                    "shadow_diff" => store.diff_checkpoint(target_owned.as_deref()),
+                    "shadow_rollback" => {
+                        let tgt = target_owned
+                            .as_deref()
+                            .ok_or("Argumen 'target' (shadow checkpoint SHA) wajib diisi untuk shadow_rollback.")?;
+                        store.rollback_checkpoint(tgt)
+                    }
+                    _ => unreachable!(),
+                }
+            })
+            .await
+            .map_err(|e| format!("Task shadow_git gagal: {e}"))??;
+
+            return Ok(format!("GIT OP: {op} (exit 0)\n{out_text}"));
+        }
         "status" => {
             git_args.push("status".to_string());
             git_args.push("-sb".to_string());
