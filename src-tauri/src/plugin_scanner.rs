@@ -413,8 +413,24 @@ fn format_snippet(raw: &str) -> String {
     }
 }
 
+fn is_ignored_scan_entry(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | ".airlock-meta.json"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
+    )
+}
+
 /// Computes deterministic per-file SHA-256 hashes for all regular files under `root_dir`,
-/// skipping `.git` VCS metadata. Paths are normalized to `/` separators.
+/// skipping VCS metadata, virtual environments, dependency folders, and local caches
+/// (aligned with `copy_plugin_tree`). Paths are normalized to `/` separators.
 pub fn compute_owned_file_hashes(root_dir: &Path) -> Result<BTreeMap<String, String>, String> {
     if !root_dir.exists() {
         return Err(format!(
@@ -437,7 +453,14 @@ pub fn compute_owned_file_hashes(root_dir: &Path) -> Result<BTreeMap<String, Str
         .git_exclude(false)
         .parents(false)
         .follow_links(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || entry
+                    .file_name()
+                    .to_str()
+                    .map(|name| !is_ignored_scan_entry(name))
+                    .unwrap_or(true)
+        })
         .build();
 
     for entry in walker {
@@ -1833,5 +1856,46 @@ mod tests {
                 report.findings
             );
         }
+    }
+
+    #[test]
+    fn test_scan_directory_skips_venv_and_local_caches() {
+        let base = std::env::temp_dir().join(format!(
+            "airlock_scanner_ignore_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".venv/Lib/site-packages")).unwrap();
+        fs::create_dir_all(base.join("venv/bin")).unwrap();
+        fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(base.join("server/__pycache__")).unwrap();
+        fs::create_dir_all(base.join(".pytest_cache")).unwrap();
+        fs::create_dir_all(base.join(".mypy_cache")).unwrap();
+        fs::create_dir_all(base.join(".ruff_cache")).unwrap();
+
+        fs::write(base.join("plugin.json"), r#"{"name":"clean-pack","version":"0.1.0"}"#).unwrap();
+        fs::write(base.join("server/ok.py"), "print('hello')\n").unwrap();
+
+        // Plant critical-triggering content inside ignored directories only.
+        let critical_fixture = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n";
+        fs::write(base.join(".venv/Lib/site-packages/leak.py"), critical_fixture).unwrap();
+        fs::write(base.join("venv/bin/leak.py"), critical_fixture).unwrap();
+        fs::write(base.join("node_modules/pkg/index.js"), critical_fixture).unwrap();
+        fs::write(base.join("server/__pycache__/leak.py"), critical_fixture).unwrap();
+        fs::write(base.join(".pytest_cache/leak.txt"), critical_fixture).unwrap();
+        fs::write(base.join(".mypy_cache/leak.txt"), critical_fixture).unwrap();
+        fs::write(base.join(".ruff_cache/leak.txt"), critical_fixture).unwrap();
+        fs::write(base.join(".airlock-meta.json"), critical_fixture).unwrap();
+
+        let report = scan_directory("clean-pack", &base).expect("scan_directory should succeed");
+        assert_eq!(report.scanned_files, 2);
+        assert!(
+            report.findings.is_empty(),
+            "expected no findings when only ignored dirs contain triggers, got: {:?}",
+            report.findings
+        );
+        assert_eq!(evaluate_install_policy(&report, false), InstallPolicyDecision::Allow);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

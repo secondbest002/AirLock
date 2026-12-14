@@ -66,8 +66,6 @@ function renderSignalPipeline(snap: DashboardSnapshot): void {
     pill.className = `badge ${snap.server_running ? "badge-ok" : "badge-muted"}`;
   }
 
-  const reqCount = (snap.http_traffic ?? []).length;
-  const oauthCount = (snap.oauth_clients ?? []).length;
   const tunnelLabel = snap.tunnel_running
     ? snap.tunnel_url
       ? "Tunnel ONLINE"
@@ -79,11 +77,6 @@ function renderSignalPipeline(snap: DashboardSnapshot): void {
   const defWs = mounted.find((w) => w.is_default) ?? enabledWs[0] ?? null;
   const defAlias = defWs ? defWs.alias : "workspace";
   const lspCount = (snap.active_lsp_servers ?? []).length;
-
-  const clientVal = document.getElementById("pipe-client-val");
-  const clientSub = document.getElementById("pipe-client-sub");
-  if (clientVal) clientVal.textContent = `${reqCount} reqs`;
-  if (clientSub) clientSub.textContent = `${oauthCount} OAuth`;
 
   const transVal = document.getElementById("pipe-transport-val");
   const transSub = document.getElementById("pipe-transport-sub");
@@ -596,8 +589,6 @@ export function appendTrafficIncremental(
         : `${visibleCount} / ${snap.http_traffic.length} requests`;
     const railMon = document.getElementById("rail-monitor-count");
     if (railMon) railMon.textContent = String(snap.http_traffic.length);
-    const pipeClientVal = document.getElementById("pipe-client-val");
-    if (pipeClientVal) pipeClientVal.textContent = `${snap.http_traffic.length} reqs`;
   }
 
   renderTrafficSparkline(snap ? snap.http_traffic : [entry]);
@@ -836,6 +827,7 @@ export function initBridgeView(
 ): void {
   initSubTabs("bridge");
   initSubTabs("hub");
+  initSubTabs("monitor");
 
   const presetSel = $("mcp-preset-select") as HTMLSelectElement;
   const populatePresetSelect = (): void => {

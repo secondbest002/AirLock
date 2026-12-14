@@ -135,17 +135,18 @@ function setupBp27Dom(): void {
     <section id="panel-codeair" class="view-panel active">
       <h1 id="heading-codeair">CodeAir</h1>
       <p id="codeair-workspace-subtitle"></p>
+      <button id="btn-codeair-tools" type="button" aria-expanded="false" aria-controls="codeair-tools-drawer">Tools <span id="codeair-tools-count">0</span></button>
       <button id="btn-codeair-copy-url" type="button">Copy ?pack=code</button>
       <button id="btn-codeair-refresh" type="button">Refresh</button>
       <button id="btn-codeair-handoff" type="button">Handoff</button>
+      <div id="codeair-tools-drawer" hidden></div>
       <div id="codeair-subtabs" class="subtab-bar">
         <button type="button" class="subtab-btn active" data-codeair-subtab="overview" aria-selected="true">Overview</button>
-        <button type="button" class="subtab-btn" data-codeair-subtab="workspaces" aria-selected="false">Code Workspaces</button>
-        <button type="button" class="subtab-btn" data-codeair-subtab="lsp" aria-selected="false">LSP</button>
+        <button type="button" class="subtab-btn" data-codeair-subtab="workspaces" aria-selected="false">Workspaces</button>
+        <button type="button" class="subtab-btn" data-codeair-subtab="lsp" aria-selected="false">LSP &amp; Symbols</button>
         <button type="button" class="subtab-btn" data-codeair-subtab="jobs" aria-selected="false">Jobs</button>
         <button type="button" class="subtab-btn" data-codeair-subtab="checkpoints" aria-selected="false">Checkpoints</button>
       </div>
-      <span id="codeair-status-pill"></span>
       <div id="codeair-body"></div>
     </section>
 
@@ -259,9 +260,7 @@ describe("BP-27 CodeAir Native Studio, Cross-Pack Handoff Modal & Audit Pack Fil
     renderCodeAirView(snap);
 
     const body = document.getElementById("codeair-body")!;
-    expect(document.getElementById("codeair-status-pill")!.textContent).toBe(
-      "LSP: Active · 1 Workspace"
-    );
+    expect(document.getElementById("codeair-status-pill")).toBeNull();
     expect(body.textContent).toContain("@tauri-mcp-hub");
     expect(body.textContent).toContain("rust");
     expect(body.textContent).toContain("multi_surgical_edit");

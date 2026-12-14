@@ -260,11 +260,13 @@ describe("Dynamic Core & Pack Tools Catalog", () => {
         <ul id="hub-builtin-tools-grid" class="builtin-tools-grid"></ul>
       </section>
       <section id="panel-codeair" class="view-panel">
+        <button id="btn-codeair-tools" type="button" aria-expanded="false" aria-controls="codeair-tools-drawer">
+          Tools <span id="codeair-tools-count">0</span>
+        </button>
+        <div id="codeair-tools-drawer" hidden></div>
         <div id="codeair-subtabs">
           <button type="button" data-codeair-subtab="overview" class="active"></button>
-          <button type="button" data-codeair-subtab="tools">Tools <span id="codeair-tools-count">0</span></button>
         </div>
-        <span id="codeair-status-pill"></span>
         <div id="codeair-body"></div>
       </section>
       <section id="panel-pack-host" class="view-panel">
@@ -322,7 +324,7 @@ describe("Dynamic Core & Pack Tools Catalog", () => {
     expect(computeActiveWebMcpCount(makeSnapshot({ webmcp_expose_skills: false }))).toBe(3);
   });
 
-  it("renders CodeAir Tools sub-tab with primary tools, collapsible legacy tools, and inherited Core tools", () => {
+  it("renders CodeAir header Tools drawer with primary tools, collapsible legacy tools, and inherited Core tools", () => {
     const snap = makeSnapshot();
     initCodeAirView(
       () => snap,
@@ -333,16 +335,17 @@ describe("Dynamic Core & Pack Tools Catalog", () => {
 
     expect(document.getElementById("codeair-tools-count")!.textContent).toBe("2");
 
-    document
-      .querySelector<HTMLButtonElement>('#codeair-subtabs [data-codeair-subtab="tools"]')!
-      .click();
+    const drawer = document.getElementById("codeair-tools-drawer")!;
+    expect(drawer.hidden).toBe(true);
 
-    const body = document.getElementById("codeair-body")!;
-    expect(body.textContent).toContain("CodeAir Active Tools (2)");
-    expect(body.textContent).toContain("batch_inspect");
-    expect(body.textContent).toContain("lsp_query");
-    expect(body.textContent).toContain("Granular / Full-Profile Tools (1)");
-    expect(body.textContent).toContain("Inherited Core Platform Tools (3)");
+    document.getElementById("btn-codeair-tools")!.click();
+
+    expect(drawer.hidden).toBe(false);
+    expect(drawer.textContent).toContain("CodeAir Active Tools (2)");
+    expect(drawer.textContent).toContain("batch_inspect");
+    expect(drawer.textContent).toContain("lsp_query");
+    expect(drawer.textContent).toContain("Granular / Full-Profile Tools (1)");
+    expect(drawer.textContent).toContain("Inherited Core Platform Tools (3)");
   });
 
   it("renders NotebookAir Pack Tools drawer with downstream MCP + Core allowlist", () => {

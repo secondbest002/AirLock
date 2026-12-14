@@ -1,0 +1,3092 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirLock Studio — QoL Prototype (v0.7.0 -> v0.8.0)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #111214;
+      --bg-code: #0E1013;
+      --bg-surface: #16181C;
+      --bg-elevated: #1E2127;
+      --bg-hover: #252931;
+      --ink-primary: #F3F4F6;
+      --ink-secondary: #9CA3AF;
+      --ink-muted: #6B7280;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --accent: #2964DC;
+      --accent-hover: #3B76EE;
+      --accent-soft: rgba(41, 100, 220, 0.14);
+      --accent-ink: #93C5FD;
+      --ok: #34D399;
+      --ok-soft: rgba(52, 211, 153, 0.12);
+      --warn: #F59E0B;
+      --warn-soft: rgba(245, 158, 11, 0.13);
+      --danger: #F87171;
+      --danger-soft: rgba(248, 113, 113, 0.13);
+      --info: #60A5FA;
+      --info-soft: rgba(96, 165, 250, 0.13);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--border-subtle);
+      --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-strong);
+      --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-ui: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+      --topbar-h: 42px;
+      --sidebar-w: 224px;
+    }
+
+    html[data-theme="light"] {
+      --bg-canvas: #FFFFFF;
+      --bg-code: #F7F8FA;
+      --bg-surface: #FFFFFF;
+      --bg-elevated: #F0F2F5;
+      --bg-hover: #E5E8EE;
+      --ink-primary: #111318;
+      --ink-secondary: #4B5563;
+      --ink-muted: #6B7280;
+      --border-subtle: rgba(17, 19, 24, 0.09);
+      --border-strong: rgba(17, 19, 24, 0.18);
+      --accent: #1F5FD6;
+      --accent-hover: #184EB8;
+      --accent-soft: rgba(31, 95, 214, 0.10);
+      --accent-ink: #1D4ED8;
+      --ok: #057A55;
+      --ok-soft: rgba(5, 122, 85, 0.10);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.10);
+      --danger: #DC2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --info: #1D4ED8;
+      --info-soft: rgba(29, 78, 216, 0.10);
+      --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.06), 0 0 0 1px var(--border-subtle);
+      --shadow-pop: 0 12px 28px rgba(17, 19, 24, 0.16), 0 0 0 1px var(--border-strong);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      line-height: 1.5;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    button { cursor: pointer; }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* Shell layout */
+    .app-shell {
+      display: grid;
+      grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+      height: 100vh;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    /* Top Command Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 12px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      min-width: 0;
+      z-index: 20;
+    }
+
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .brand-mark {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #FFFFFF;
+      display: grid;
+      place-items: center;
+    }
+
+    .version-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ws-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-primary);
+      max-width: 210px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ws-pill:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+
+    .ws-count {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--bg-code);
+    }
+
+    .seg-control {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-btn {
+      border: 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 4px;
+      transition: background 120ms ease, color 120ms ease;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--ink-primary); }
+    .seg-btn[aria-pressed="true"] {
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      box-shadow: 0 0 0 1px var(--border-subtle);
+    }
+    .seg-btn[data-mode="auto"][aria-pressed="true"] {
+      color: var(--ok);
+    }
+
+    .update-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      background: var(--warn-soft);
+      color: var(--warn);
+      white-space: nowrap;
+    }
+    .update-pill:hover { filter: brightness(1.08); }
+    .update-pill.updated {
+      border-color: rgba(52, 211, 153, 0.32);
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .icon-btn:hover { color: var(--ink-primary); border-color: var(--border-strong); background: var(--bg-hover); }
+
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-muted);
+    }
+
+    /* Main Workspace Grid */
+    .workspace-frame {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .workspace-frame.drawer-open {
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 360px;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border-subtle);
+      padding: 10px 8px;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .nav-group { display: flex; flex-direction: column; gap: 3px; }
+
+    .nav-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      padding: 10px 10px 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .nav-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .nav-item:hover { background: var(--bg-elevated); color: var(--ink-primary); }
+    .nav-item[aria-current="page"] {
+      background: var(--accent-soft);
+      color: var(--ink-primary);
+      box-shadow: inset 0 0 0 1px rgba(41, 100, 220, 0.28);
+    }
+    .nav-item-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .nav-item-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .nav-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+    .nav-badge.accent {
+      background: var(--accent-soft);
+      border-color: rgba(41, 100, 220, 0.3);
+      color: var(--accent-ink);
+    }
+
+    .sidebar-footer {
+      border-top: 1px solid var(--border-subtle);
+      padding: 10px 6px 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .telemetry-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      padding: 1px 4px;
+    }
+
+    .btn-ghost-sm {
+      width: 100%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .btn-ghost-sm:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+
+    /* Main Stage */
+    .main-stage {
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 20px 24px 36px;
+      container-type: inline-size;
+      container-name: stage;
+    }
+
+    .view-section { display: none; max-width: 1120px; margin: 0 auto; min-width: 0; }
+    .view-section.active { display: block; }
+
+    .view-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .view-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .view-subtitle {
+      margin: 3px 0 0;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      max-width: 68ch;
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-ok {
+      background: var(--ok-soft);
+      border-color: rgba(52, 211, 153, 0.35);
+      color: var(--ok);
+    }
+    .btn-danger-ghost {
+      background: transparent;
+      border-color: rgba(248, 113, 113, 0.35);
+      color: var(--danger);
+    }
+    .btn-danger-ghost:hover { background: var(--danger-soft); }
+
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+
+    .input {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-code);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      min-width: 0;
+    }
+    .input::placeholder { color: var(--ink-muted); }
+
+    /* Subtabs */
+    .subtabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 14px;
+    }
+
+    .subtab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      border: 0;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .subtab-btn:hover { color: var(--ink-primary); }
+    .subtab-btn[aria-selected="true"] {
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      box-shadow: 0 0 0 1px var(--border-subtle);
+    }
+
+    .subtab-panel { display: none; min-width: 0; }
+    .subtab-panel.active { display: block; }
+
+    /* Filter Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .filter-pill {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-code);
+      color: var(--ink-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .filter-pill:hover { color: var(--ink-primary); border-color: var(--border-strong); }
+    .filter-pill[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: rgba(41, 100, 220, 0.35);
+      color: var(--ink-primary);
+    }
+
+    /* Row-Cards (Zero horizontal scroll!) */
+    .row-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .row-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      min-width: 0;
+      transition: border-color 120ms ease, background 120ms ease;
+      container-type: inline-size;
+    }
+    .row-card:hover { border-color: var(--border-strong); }
+    .row-card.selected {
+      border-color: var(--accent);
+      background: var(--bg-elevated);
+    }
+
+    .row-card-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .row-identity {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      min-width: 0;
+      flex: 1 1 320px;
+    }
+
+    .row-body {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .row-title-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .row-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--ink-primary);
+      cursor: pointer;
+    }
+    .row-title:hover { color: var(--accent-ink); }
+
+    .row-desc {
+      margin: 3px 0 0;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .row-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      min-width: 0;
+    }
+
+    .path-code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-secondary);
+      background: var(--bg-code);
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .row-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Status Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 21px;
+      padding: 0 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-code);
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-soft); border-color: rgba(52, 211, 153, 0.30); color: var(--ok); }
+    .badge-warn { background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.30); color: var(--warn); }
+    .badge-danger { background: var(--danger-soft); border-color: rgba(248, 113, 113, 0.32); color: var(--danger); }
+    .badge-info { background: var(--info-soft); border-color: rgba(96, 165, 250, 0.32); color: var(--info); }
+
+    /* Native Switch Checkbox */
+    .switch-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    input[type="checkbox"][role="switch"] {
+      appearance: none;
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-strong);
+      position: relative;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+      flex-shrink: 0;
+      margin: 0;
+    }
+    input[type="checkbox"][role="switch"]::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: var(--ink-secondary);
+      transition: transform 140ms ease, background 140ms ease;
+    }
+    input[type="checkbox"][role="switch"]:checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    input[type="checkbox"][role="switch"]:checked::after {
+      transform: translateX(15px);
+      background: #FFFFFF;
+    }
+
+    /* Native Popover Overflow Menu */
+    .menu-popover[popover] {
+      margin: 0;
+      inset: auto;
+      padding: 5px;
+      min-width: 196px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-primary);
+      box-shadow: var(--shadow-pop);
+    }
+    .menu-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--ink-primary);
+      font-size: 12px;
+      text-align: left;
+    }
+    .menu-item:hover { background: var(--bg-hover); }
+    .menu-item.danger { color: var(--danger); }
+
+    /* Native Details / Error Callouts */
+    .cmd-details {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 8px;
+    }
+    .cmd-details > summary {
+      cursor: pointer;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      user-select: none;
+      list-style-position: inside;
+    }
+    .cmd-details > summary:hover { color: var(--ink-primary); }
+
+    .log-box {
+      margin-top: 7px;
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--ink-secondary);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .timeout-callout {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--danger-soft);
+      border: 1px solid rgba(248, 113, 113, 0.34);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .timeout-callout-text {
+      min-width: 0;
+      flex: 1 1 320px;
+    }
+    .timeout-callout-title {
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--danger);
+    }
+    .timeout-callout-desc {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: var(--ink-primary);
+      overflow-wrap: anywhere;
+    }
+
+    /* Comparison Banner in MCP Servers */
+    .ux-compare-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 12px;
+    }
+
+    /* Local Agent & AI Plugin Install */
+    .agent-shell {
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .prompt-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .chat-stream {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .chat-msg {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+    .chat-msg.user {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+    .chat-author {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tool-call-card {
+      margin-top: 9px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      overflow-wrap: anywhere;
+    }
+
+    .hitl-card {
+      margin-top: 10px;
+      padding: 13px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid rgba(41, 100, 220, 0.42);
+    }
+    .hitl-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .hitl-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 13.5px;
+    }
+    .scan-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 7px;
+      margin: 8px 0;
+    }
+    .scan-item {
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+    }
+
+    .progress-track {
+      height: 6px;
+      width: 100%;
+      border-radius: 999px;
+      background: var(--bg-code);
+      overflow: hidden;
+      margin: 8px 0 6px;
+      border: 1px solid var(--border-subtle);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 220ms ease;
+    }
+
+    .webmcp-banner {
+      display: none;
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      background: var(--info-soft);
+      border: 1px solid rgba(96, 165, 250, 0.40);
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .webmcp-banner.visible { display: flex; }
+
+    .composer {
+      display: flex;
+      gap: 8px;
+      padding: 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+    }
+    .composer input {
+      flex: 1 1 auto;
+      border: 0;
+      background: transparent;
+      outline: none;
+      font-size: 12.5px;
+      min-width: 0;
+    }
+
+    /* Two-column Bridge & App Layouts */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @container stage (max-width: 760px) {
+      .two-col { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    .panel-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 15px;
+      min-width: 0;
+    }
+    .panel-card h3 {
+      margin: 0 0 4px;
+      font-family: var(--font-display);
+      font-size: 14.5px;
+      font-weight: 600;
+    }
+    .panel-desc {
+      margin: 0 0 12px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .code-copy-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      overflow-wrap: anywhere;
+    }
+
+    .pre-json {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: var(--ink-secondary);
+    }
+
+    /* Right Inspector Drawer */
+    .inspector-drawer {
+      display: none;
+      flex-direction: column;
+      background: var(--bg-surface);
+      border-left: 1px solid var(--border-subtle);
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+    }
+    .workspace-frame.drawer-open .inspector-drawer { display: flex; }
+
+    .drawer-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 12px;
+    }
+    .drawer-title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 15px;
+      margin: 0;
+    }
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-bottom: 14px;
+    }
+    .kv-item-label {
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-bottom: 2px;
+    }
+
+    /* Native Dialogs */
+    dialog {
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      padding: 0;
+      max-width: 680px;
+      width: calc(100vw - 32px);
+      box-shadow: var(--shadow-pop);
+    }
+    dialog::backdrop {
+      background: rgba(8, 10, 14, 0.72);
+    }
+    html[data-theme="light"] dialog::backdrop {
+      background: rgba(17, 19, 24, 0.42);
+    }
+
+    .dialog-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .dialog-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .dialog-sub {
+      margin: 3px 0 0;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+    .dialog-body { padding: 16px 18px; }
+    .dialog-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-code);
+      border-bottom-left-radius: var(--radius-lg);
+      border-bottom-right-radius: var(--radius-lg);
+    }
+
+    .guide-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 620px) {
+      .guide-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .guide-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+    }
+    .guide-step-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent-ink);
+    }
+    .guide-card h4 {
+      margin: 3px 0 4px;
+      font-family: var(--font-display);
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .guide-card p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    /* Command Palette */
+    dialog#palette-dialog { max-width: 520px; }
+    .palette-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .palette-input-wrap input {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      outline: none;
+      font-size: 13.5px;
+    }
+    .palette-list {
+      padding: 6px;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    .palette-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink-primary);
+      text-align: left;
+      font-size: 12.5px;
+    }
+    .palette-item:hover, .palette-item[aria-selected="true"] {
+      background: var(--accent-soft);
+    }
+
+    /* Toast */
+    .toast-host {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 60;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-pop);
+      font-size: 12px;
+      color: var(--ink-primary);
+      max-width: 340px;
+    }
+
+    @media (max-width: 860px) {
+      .workspace-frame { grid-template-columns: minmax(0, 1fr); }
+      .workspace-frame.drawer-open { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { display: none; }
+      .inspector-drawer {
+        position: fixed;
+        top: var(--topbar-h);
+        right: 0;
+        bottom: 0;
+        width: min(360px, 100vw);
+        z-index: 40;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP COMMAND BAR -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="9" rx="2"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            </svg>
+          </span>
+          <span>AirLock</span>
+          <span class="version-chip" id="app-version-chip">v0.7.0</span>
+        </div>
+
+        <button class="ws-pill" id="ws-switcher-btn" popovertarget="ws-popover" title="Switch active workspace">
+          <span id="active-ws-name">@penelitian</span>
+          <span class="ws-count">+3</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+
+        <div class="seg-control" role="group" aria-label="Agent execution guardrail">
+          <button class="seg-btn" data-mode="read" aria-pressed="false">Read</button>
+          <button class="seg-btn" data-mode="safe" aria-pressed="false">Safe</button>
+          <button class="seg-btn" data-mode="auto" aria-pressed="true">Auto</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="update-pill" id="topbar-update-pill" title="GitHub Releases Update Available">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="topbar-update-label">Update v0.8.0</span>
+        </button>
+
+        <button class="icon-btn" id="open-guide-btn" title="Open Quick-Start Guide">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg>
+          <span>Guide</span>
+        </button>
+
+        <button class="icon-btn" id="theme-toggle-btn" title="Toggle dark/light theme">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          <span id="theme-label">Dark</span>
+        </button>
+
+        <button class="icon-btn" id="open-palette-btn" title="Open Command Palette">
+          <span>Commands</span>
+          <span class="kbd">Ctrl+K</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Workspace Switcher Popover -->
+    <div id="ws-popover" class="menu-popover" popover="auto">
+      <button class="menu-item" data-ws="@penelitian"><span>@penelitian</span><span class="badge badge-ok">active</span></button>
+      <button class="menu-item" data-ws="@tauri-mcp-hub"><span>@tauri-mcp-hub</span><span class="badge">repo</span></button>
+      <button class="menu-item" data-ws="@personal-notes"><span>@personal-notes</span><span class="badge">vault</span></button>
+      <button class="menu-item" data-ws="@design-system"><span>@design-system</span><span class="badge">docs</span></button>
+    </div>
+
+    <!-- MAIN FRAME -->
+    <div class="workspace-frame" id="workspace-frame">
+      <!-- SIDEBAR -->
+      <aside class="sidebar" aria-label="Main navigation">
+        <div>
+          <div class="nav-group">
+            <button class="nav-item" data-view="hub" aria-current="page">
+              <span class="nav-item-left">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
+                <span class="nav-item-text">Hub &amp; Plugins</span>
+              </span>
+              <span class="nav-badge tabular" id="sidebar-plugin-count">4/6</span>
+            </button>
+
+            <button class="nav-item" data-view="agent">
+              <span class="nav-item-left">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                <span class="nav-item-text">Local Agent</span>
+              </span>
+              <span class="nav-badge accent">AI Install</span>
+            </button>
+
+            <button class="nav-item" data-view="bridge">
+              <span class="nav-item-left">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12h16M4 12a4 4 0 0 1 4-4h2M20 12a4 4 0 0 1-4 4h-2"></path><circle cx="12" cy="12" r="2"></circle></svg>
+                <span class="nav-item-text">MCP Bridge</span>
+              </span>
+              <span class="nav-badge tabular">:9494</span>
+            </button>
+
+            <button class="nav-item" data-view="monitor">
+              <span class="nav-item-left">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                <span class="nav-item-text">Live Monitor</span>
+              </span>
+              <span class="nav-badge tabular" id="monitor-count-badge">3</span>
+            </button>
+          </div>
+
+          <div class="nav-label">
+            <span>Apps</span>
+            <span class="tabular" id="sidebar-apps-count">1</span>
+          </div>
+          <div class="nav-group" id="sidebar-apps-list">
+            <button class="nav-item" data-view="notebook" id="nav-notebook-app">
+              <span class="nav-item-left">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+                <span class="nav-item-text">NotebookAir</span>
+              </span>
+              <span class="nav-badge badge-ok" id="notebook-app-pill">ON</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="telemetry-row">
+            <span style="display:inline-flex;align-items:center;gap:6px;color:var(--ok);">
+              <span class="dot"></span> Server Online
+            </span>
+            <span class="mono tabular">:9494</span>
+          </div>
+          <div class="telemetry-row">
+            <span>Device Scan</span>
+            <span class="mono" style="color:var(--ink-primary);">~/.gemini/config</span>
+          </div>
+          <button class="btn-ghost-sm" id="sidebar-check-update-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span>Check Updates</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- MAIN STAGE -->
+      <main class="main-stage" id="main-stage">
+        <!-- VIEW 1: HUB & PLUGINS -->
+        <section class="view-section active" id="view-hub">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Hub &amp; Device Plugins</h1>
+              <p class="view-subtitle">
+                AirLock otomatis memindai folder asli <code>~/.gemini/config/plugins</code> dan pack bawaan tanpa menyalin file. Centang untuk aktifkan, atau suruh AI memasang plugin baru.
+              </p>
+            </div>
+            <div class="header-actions">
+              <button class="btn" id="rescan-device-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>
+                <span>Rescan Device</span>
+              </button>
+              <button class="btn btn-primary" id="install-from-ai-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 5v14M5 12h14"></path></svg>
+                <span>Install with AI / Git</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="subtabs" role="tablist" aria-label="Hub sections">
+            <button class="subtab-btn" role="tab" data-subtab="plugins" aria-selected="true">
+              Plugins &amp; Device Checklist <span class="nav-badge tabular" id="tab-plugin-count">6</span>
+            </button>
+            <button class="subtab-btn" role="tab" data-subtab="servers" aria-selected="false">
+              MCP Servers <span class="nav-badge tabular">3</span>
+            </button>
+            <button class="subtab-btn" role="tab" data-subtab="skills" aria-selected="false">
+              Skills Catalog <span class="nav-badge tabular" id="tab-skill-count">6</span>
+            </button>
+          </div>
+
+          <!-- SUBTAB A: PLUGINS CHECKLIST -->
+          <div class="subtab-panel active" id="subtab-plugins">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <input type="search" class="input" id="plugin-search" placeholder="Cari plugin, path, atau skill..." style="width: 230px;" />
+                <button class="filter-pill" data-pfilter="all" aria-pressed="true">All</button>
+                <button class="filter-pill" data-pfilter="active" aria-pressed="false">Active</button>
+                <button class="filter-pill" data-pfilter="device" aria-pressed="false">~/.gemini/config/plugins</button>
+                <button class="filter-pill" data-pfilter="builtin" aria-pressed="false">Built-in Packs</button>
+              </div>
+              <div class="toolbar-right">
+                <span class="badge badge-info">Zero horizontal scroll</span>
+              </div>
+            </div>
+            <div class="row-list" id="plugin-row-list"></div>
+          </div>
+
+          <!-- SUBTAB B: MCP SERVERS -->
+          <div class="subtab-panel" id="subtab-servers">
+            <div class="ux-compare-banner">
+              <div>
+                <strong style="font-size:12.5px;">Row-Card Layout (Pengganti Tabel Scroll Samping)</strong>
+                <div style="font-size:11.5px;color:var(--ink-secondary);margin-top:2px;">
+                  Setiap server tampil penuh dengan path yang bisa dibungkus rapi, log error yang dapat dibuka tutup, dan aksi pemulihan 1 klik.
+                </div>
+              </div>
+              <label class="switch-wrap" style="font-size:12px;font-weight:500;">
+                <input type="checkbox" role="switch" id="simulate-timeout-toggle" />
+                <span>Simulate 15s Timeout Error</span>
+              </label>
+            </div>
+            <div class="row-list" id="mcp-server-list"></div>
+          </div>
+
+          <!-- SUBTAB C: SKILLS CATALOG -->
+          <div class="subtab-panel" id="subtab-skills">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <span style="font-size:12px;color:var(--ink-secondary);">Skill dari plugin yang dicentang otomatis diekspos ke AI client &amp; WebMCP.</span>
+              </div>
+              <div class="toolbar-right">
+                <span class="badge tabular" id="total-skill-tokens">~2,140 tok total</span>
+              </div>
+            </div>
+            <div class="row-list" id="skills-row-list"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: LOCAL AGENT & AI PLUGIN INSTALL -->
+        <section class="view-section" id="view-agent">
+          <div class="agent-shell">
+            <div class="view-header" style="margin-bottom:4px;">
+              <div>
+                <h1 class="view-title">Local Agent &amp; AI Plugin Installer</h1>
+                <p class="view-subtitle">
+                  Suruh AI internal AirLock atau kirim permintaan dari Antigravity / WebMCP. Setiap pemasangan melewati tahap scan manifest + konfirmasi 1-klik.
+                </p>
+              </div>
+            </div>
+
+            <div class="webmcp-banner" id="webmcp-remote-banner" role="region" aria-label="Incoming WebMCP Request">
+              <div style="min-width:0;flex:1 1 280px;">
+                <div style="font-weight:600;font-size:12.5px;color:var(--info);">
+                  WebMCP Request dari Antigravity (agy)
+                </div>
+                <div style="font-size:11.5px;color:var(--ink-primary);margin-top:2px;">
+                  Memanggil <code>plugin_manager(op="stage_install", source="github:airlock-labs/mcp-fetch-clean")</code>
+                </div>
+              </div>
+              <div style="display:flex;gap:7px;">
+                <button class="btn btn-primary btn-sm" id="banner-review-btn">Review &amp; Approve</button>
+                <button class="btn btn-sm" id="banner-dismiss-btn">Dismiss</button>
+              </div>
+            </div>
+
+            <div class="prompt-chips">
+              <button class="btn btn-sm" id="demo-notebook-install">Ask AI: Pasangin plugin NotebookAir</button>
+              <button class="btn btn-sm" id="demo-webmcp-sim">Simulate Request from Antigravity / WebMCP</button>
+              <button class="btn btn-sm" id="demo-github-install">Ask AI: Pasang plugin dari GitHub</button>
+            </div>
+
+            <div class="chat-stream" id="agent-chat-stream"></div>
+
+            <form class="composer" id="agent-composer-form">
+              <input type="text" id="agent-composer-input" placeholder="Tulis perintah ke AI, misal: pasangin plugin frontend-craft atau github:org/repo..." />
+              <button type="submit" class="btn btn-primary btn-sm">Send</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- VIEW 3: MCP BRIDGE & PACKS -->
+        <section class="view-section" id="view-bridge">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">MCP Bridge &amp; Packs</h1>
+              <p class="view-subtitle">
+                Hubungkan Antigravity, Claude Desktop, Cursor, atau Gemini CLI ke endpoint lokal AirLock dalam hitungan detik.
+              </p>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="panel-card">
+              <h3>Quick Connect</h3>
+              <p class="panel-desc">Pilih Pack untuk membatasi tools yang diekspos ke client agar hemat context window.</p>
+
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+                <button class="filter-pill" data-pack="default" aria-pressed="false">Default (All Active)</button>
+                <button class="filter-pill" data-pack="notebook" aria-pressed="true">?pack=notebook</button>
+                <button class="filter-pill" data-pack="research" aria-pressed="false">?pack=research</button>
+              </div>
+
+              <div class="code-copy-box">
+                <span id="bridge-url-text">http://127.0.0.1:9494/mcp?pack=notebook</span>
+                <button class="btn btn-sm" id="copy-bridge-url-btn">Copy URL</button>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;flex-wrap:wrap;">
+                <div class="seg-control" role="group" aria-label="Client JSON preset">
+                  <button class="seg-btn" data-client="antigravity" aria-pressed="true">Antigravity</button>
+                  <button class="seg-btn" data-client="claude" aria-pressed="false">Claude</button>
+                  <button class="seg-btn" data-client="cursor" aria-pressed="false">Cursor</button>
+                  <button class="seg-btn" data-client="gemini" aria-pressed="false">Gemini CLI</button>
+                </div>
+                <button class="btn btn-sm btn-primary" id="copy-bridge-json-btn">Copy JSON</button>
+              </div>
+              <pre class="pre-json" id="bridge-json-preview"></pre>
+            </div>
+
+            <div class="panel-card">
+              <h3>Connection Health &amp; Edition</h3>
+              <p class="panel-desc">Status HTTP/SSE bridge, exposur WebMCP untuk <code>agy</code>, serta kontrol rilis GitHub.</p>
+
+              <div class="kv-list">
+                <div class="code-copy-box">
+                  <span>Listener</span>
+                  <span class="badge badge-ok">127.0.0.1:9494 Online</span>
+                </div>
+                <div class="code-copy-box">
+                  <span>WebMCP &amp; Agent Bridge</span>
+                  <span class="badge badge-info">plugin_manager Exposed</span>
+                </div>
+                <div class="code-copy-box">
+                  <span>Active Pack Scope</span>
+                  <span id="bridge-pack-summary" class="mono">notebook (8 tools + 7 skills)</span>
+                </div>
+                <div class="code-copy-box">
+                  <span>Tailscale Funnel</span>
+                  <label class="switch-wrap">
+                    <input type="checkbox" role="switch" id="tailscale-toggle" />
+                    <span id="tailscale-state" style="font-size:11.5px;">Local only</span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="tailscale-url-box" class="tool-call-card" style="display:none;margin-bottom:12px;">
+                Public HTTPS: https://desktop-airlock.tailnet-01.ts.net/mcp?pack=notebook
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--border-subtle);flex-wrap:wrap;">
+                <div>
+                  <div style="font-weight:600;font-size:12.5px;">Release Channel</div>
+                  <div style="font-size:11.5px;color:var(--ink-secondary);" id="bridge-edition-label">Current: v0.7.0 (NSIS / Portable)</div>
+                </div>
+                <button class="btn btn-sm" id="bridge-check-update-btn">Check for Updates</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: LIVE MONITOR -->
+        <section class="view-section" id="view-monitor">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Live Monitor</h1>
+              <p class="view-subtitle">
+                Klik baris event untuk memeriksa JSON payload di panel kanan tanpa scroll ke samping.
+              </p>
+            </div>
+            <button class="btn btn-sm" id="sim-event-btn">+ Simulate WebMCP Call</button>
+          </div>
+
+          <div class="row-list" id="monitor-events-list"></div>
+
+          <h2 style="font-family:var(--font-display);font-size:15px;margin:18px 0 10px;">Background Jobs</h2>
+          <div class="two-col">
+            <div class="panel-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>Core Lite venv Sync</strong>
+                <span class="badge badge-ok">Ready</span>
+              </div>
+              <p class="panel-desc" style="margin-top:4px;"><code>plg_airlock_notebook_4fbdd0\.venv</code> (CPython 3.12.16 · 31 packages)</p>
+              <div class="progress-track"><div class="progress-fill" style="width:100%;background:var(--ok);"></div></div>
+            </div>
+            <div class="panel-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong>GitHub Release Poll</strong>
+                <span class="badge badge-warn" id="job-update-badge">v0.8.0 Found</span>
+              </div>
+              <p class="panel-desc" style="margin-top:4px;">Repo: <code>secondbest002/AirLock</code> · Cek startup + setiap 6 jam</p>
+              <div class="progress-track"><div class="progress-fill" style="width:100%;"></div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: NOTEBOOKAIR PACK APP -->
+        <section class="view-section" id="view-notebook">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">NotebookAir</h1>
+              <p class="view-subtitle">Embedded pack app terhubung ke workspace <code id="nb-ws-code">@penelitian</code>.</p>
+            </div>
+            <span class="badge badge-ok" id="nb-status-badge">Connected · 8 MCP tools</span>
+          </div>
+
+          <div id="nb-disabled-notice" class="panel-card" style="display:none;border-color:rgba(245,158,11,0.4);">
+            <h3>NotebookAir sedang dimatikan</h3>
+            <p class="panel-desc">Plugin <code>airlock-notebook</code> tidak dicentang di checklist. Aktifkan untuk menjalankan embedded workspace ini.</p>
+            <button class="btn btn-primary btn-sm" id="nb-enable-btn">Enable NotebookAir</button>
+          </div>
+
+          <div id="nb-active-body">
+            <div class="two-col" style="margin-bottom:14px;">
+              <div class="panel-card">
+                <h3>Indexed Sources (3)</h3>
+                <p class="panel-desc">Sumber lokal di-chunk otomatis tanpa mengunggah rahasia ke cloud.</p>
+                <div class="row-list">
+                  <div class="code-copy-box"><span>01-ringkasan-jurnal.md</span><span class="badge badge-ok">42 chunks</span></div>
+                  <div class="code-copy-box"><span>spesifikasi-api-v2.pdf</span><span class="badge badge-ok">118 chunks</span></div>
+                  <div class="code-copy-box"><span>catatan-wawancara.txt</span><span class="badge">19 chunks</span></div>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <h3>Ask Notebook (MCP Preview)</h3>
+                <p class="panel-desc">Menjalankan <code>notebook__ask</code> melalui MCP Bridge lokal.</p>
+                <form class="composer" id="nb-ask-form" style="margin-bottom:10px;">
+                  <input type="text" id="nb-ask-input" value="Apa poin utama dari spesifikasi-api-v2.pdf?" />
+                  <button type="submit" class="btn btn-primary btn-sm">Ask</button>
+                </form>
+                <div class="log-box" id="nb-ask-output">
+Hasil ringkas [spesifikasi-api-v2.pdf · chunk 14-19]:
+1. Autentikasi bridge memakai token lokal per-sesi.
+2. Timeout handshake stdio MCP disarankan 30s untuk runtime Python cold-start.
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- RIGHT INSPECTOR DRAWER -->
+      <aside class="inspector-drawer" id="inspector-drawer" aria-label="Inspector details">
+        <div class="drawer-head">
+          <div>
+            <h2 class="drawer-title" id="drawer-title">Plugin Inspector</h2>
+            <div style="font-size:11.5px;color:var(--ink-secondary);margin-top:2px;" id="drawer-subtitle">-</div>
+          </div>
+          <button class="btn btn-sm" id="close-drawer-btn" aria-label="Close inspector">Close</button>
+        </div>
+        <div id="drawer-content"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- MODAL 1: HOW-TO STARTUP DIALOG -->
+  <dialog id="howto-dialog" aria-labelledby="howto-title">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title" id="howto-title">Cara Mulai di AirLock (Quick Start)</h2>
+        <p class="dialog-sub">4 langkah singkat agar plugin, MCP server, dan AI client Anda langsung siap dipakai.</p>
+      </div>
+      <button class="btn btn-sm" id="howto-close-x" aria-label="Tutup panduan">Close</button>
+    </div>
+    <div class="dialog-body">
+      <div class="guide-grid">
+        <div class="guide-card">
+          <div>
+            <div class="guide-step-num">01 · WORKSPACE</div>
+            <h4>Pilih Workspace</h4>
+            <p>Arahkan AirLock ke folder proyek atau catatan aktif Anda dari switcher atas agar tools lokal terikat aman.</p>
+          </div>
+          <button class="btn btn-sm" data-guide-action="workspace">Pilih @penelitian</button>
+        </div>
+
+        <div class="guide-card">
+          <div>
+            <div class="guide-step-num">02 · AUTO-DISCOVERY</div>
+            <h4>Centang Plugin di Device</h4>
+            <p>Plugin di <code>~/.gemini/config/plugins</code> terbaca otomatis di tempat aslinya. Cukup centang untuk aktifkan.</p>
+          </div>
+          <button class="btn btn-sm btn-primary" data-guide-action="checklist">Buka Checklist Plugin</button>
+        </div>
+
+        <div class="guide-card">
+          <div>
+            <div class="guide-step-num">03 · MCP BRIDGE</div>
+            <h4>Sambungkan ke AI Client</h4>
+            <p>Salin konfigurasi JSON 1-klik untuk Antigravity, Claude, Cursor, atau Gemini CLI lewat port <code>:9494</code>.</p>
+          </div>
+          <button class="btn btn-sm" data-guide-action="bridge">Lihat Setup Bridge</button>
+        </div>
+
+        <div class="guide-card">
+          <div>
+            <div class="guide-step-num">04 · AI ASSISTANT</div>
+            <h4>Suruh AI Pasangin Plugin</h4>
+            <p>Minta Local Agent atau Antigravity via WebMCP memasang plugin dari GitHub dengan tombol konfirmasi aman.</p>
+          </div>
+          <button class="btn btn-sm" data-guide-action="agent">Coba AI Installer</button>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-secondary);cursor:pointer;">
+        <input type="checkbox" id="howto-dont-show" />
+        <span>Don't show this again next time <code style="font-size:11px;">(config.json)</code></span>
+      </label>
+      <button class="btn btn-primary" id="howto-start-btn">Mulai Pakai AirLock</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 2: GITHUB RELEASE UPDATE & RESTART DIALOG -->
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title" id="update-title">AirLock Update Available</h2>
+        <p class="dialog-sub" id="update-subtitle">Rilis baru ditemukan di <code>secondbest002/AirLock</code>: v0.7.0 -&gt; v0.8.0</p>
+      </div>
+      <button class="btn btn-sm" id="update-close-x">Close</button>
+    </div>
+    <div class="dialog-body">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <div class="seg-control" role="group" aria-label="Release edition format">
+          <button class="seg-btn" data-edition="nsis" aria-pressed="true">NSIS Installer (-setup.exe)</button>
+          <button class="seg-btn" data-edition="portable" aria-pressed="false">True Portable ZIP</button>
+        </div>
+        <span class="badge badge-ok">SHA256SUMS.txt verified</span>
+      </div>
+
+      <div class="code-copy-box" style="margin-bottom:10px;">
+        <span id="update-asset-name">AirLock_0.8.0_x64-setup.exe (38.4 MB)</span>
+        <span class="mono" style="color:var(--ok);">sha256: 8c4e...a91f</span>
+      </div>
+
+      <div class="log-box" style="margin-top:0;">Release Notes v0.8.0:
+- Auto-discovery checklist untuk ~/.gemini/config/plugins (linked in-place)
+- Startup How-To Guide dengan penyimpanan preferensi di config.json
+- WebMCP &amp; Local Agent HITL Plugin Installer (plugin_manager)
+- Row-card layout tanpa scroll horizontal + timeout 30s untuk Python MCP</div>
+
+      <div id="update-progress-wrap" style="display:none;margin-top:12px;">
+        <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:500;">
+          <span id="update-step-label">Menunggu mulai...</span>
+          <span class="mono tabular" id="update-pct-label">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="update-progress-fill"></div></div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <div style="display:flex;gap:7px;">
+        <button class="btn btn-sm" id="update-remind-btn">Remind Later</button>
+        <button class="btn btn-sm" id="update-skip-btn">Skip v0.8.0</button>
+      </div>
+      <button class="btn btn-primary" id="update-install-btn">Download, Verify &amp; Restart</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 3: MCP PLUGIN SECURITY CONFIRMATION -->
+  <dialog id="mcp-confirm-dialog" aria-labelledby="mcp-confirm-title">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title" id="mcp-confirm-title">Konfirmasi Aktivasi Plugin MCP</h2>
+        <p class="dialog-sub">Plugin ini menjalankan proses lokal di komputer Anda saat diaktifkan.</p>
+      </div>
+      <button class="btn btn-sm" id="mcp-confirm-close-x">Close</button>
+    </div>
+    <div class="dialog-body">
+      <div class="kv-list">
+        <div class="code-copy-box">
+          <span>Plugin</span>
+          <strong id="confirm-plugin-name">Scrapling</strong>
+        </div>
+        <div>
+          <div class="kv-item-label">STDIO Command yang akan didaftarkan</div>
+          <div class="path-code" id="confirm-plugin-cmd" style="display:block;padding:8px 10px;">-</div>
+        </div>
+        <div class="scan-item">
+          Capabilities: <strong id="confirm-plugin-caps">1 MCP Server · 17 Tools · Chromium/HTTP fetch</strong>
+        </div>
+      </div>
+      <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+        <input type="checkbox" id="confirm-sync-runtime" checked />
+        <span>Otomatis sinkronkan environment Python Core Lite saat diaktifkan</span>
+      </label>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn" id="mcp-confirm-cancel-btn">Cancel</button>
+      <button class="btn btn-primary" id="mcp-confirm-approve-btn">Trust &amp; Enable</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 4: COMMAND PALETTE -->
+  <dialog id="palette-dialog" aria-label="Command Palette">
+    <div class="palette-input-wrap">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+      <input type="text" id="palette-search" placeholder="Ketik perintah cepat..." autocomplete="off" />
+      <span class="kbd">Esc</span>
+    </div>
+    <div class="palette-list" id="palette-list"></div>
+  </dialog>
+
+  <!-- TOAST CONTAINER -->
+  <div class="toast-host" id="toast-host" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const HIDE_HOWTO_KEY = "airlock_preview_hide_howto";
+
+      const state = {
+        appVersion: "v0.7.0",
+        updateDone: false,
+        skippedVersion: null,
+        updateEdition: "nsis",
+        theme: "dark",
+        guardrail: "auto",
+        workspace: "@penelitian",
+        view: "hub",
+        subtab: "plugins",
+        pluginFilter: "all",
+        pluginSearch: "",
+        simulateTimeout: false,
+        timeoutRecovered: false,
+        bridgePack: "notebook",
+        bridgeClient: "antigravity",
+        tailscaleOn: false,
+        drawerTarget: null,
+        pendingEnablePluginId: null,
+        plugins: [
+          {
+            id: "airlock-notebook",
+            name: "NotebookAir",
+            version: "v0.2.0",
+            sourceType: "builtin",
+            sourceLabel: "Built-in Pack",
+            path: "C:\\Users\\EmptyX\\.smart-tauri-hub\\plugins\\plg_airlock_notebook_4fbdd0",
+            sha256: "f41b92a8e19d4f7b...72c1",
+            kind: "mcp+app",
+            enabled: true,
+            runtimeStatus: "Runtime Ready",
+            diskSize: "121.7 KB",
+            summary: "Notebook lokal untuk merangkum PDF, Markdown, dan catatan workspace.",
+            counts: "1 MCP · 7 Skills · App",
+            skills: ["notebook-organize", "notebook-cite", "notebook-distill"],
+            mcpCmd: "uv run --no-sync --project C:\\Users\\EmptyX\\.smart-tauri-hub\\plugin-runtimes\\plg_airlock_notebook_4fbdd0\\.venv python C:\\Users\\EmptyX\\.smart-tauri-hub\\plugins\\plg_airlock_notebook_4fbdd0\\server\\notebook_mcp.py",
+            extras: { autoSync: true, mountDocs: true, autoStart: true }
+          },
+          {
+            id: "egm",
+            name: "EGM Review Protocol",
+            version: "v1.4.0",
+            sourceType: "device",
+            sourceLabel: "Linked · ~/.gemini/config/plugins/egm",
+            path: "C:\\Users\\EmptyX\\.gemini\\config\\plugins\\egm",
+            sha256: "skill-only (in-place link)",
+            kind: "skill-only",
+            enabled: true,
+            runtimeStatus: "Linked In-Place",
+            diskSize: "38.2 KB",
+            summary: "Multi-perspektif audit arsitektur & readiness (egm-brainstorm, egm-design, egm-zoom-out).",
+            counts: "5 Skills · 0 MCP",
+            skills: ["egm-brainstorm", "egm-draft", "egm-review-loop"],
+            mcpCmd: null,
+            extras: { autoSync: true, mountDocs: true, autoStart: false }
+          },
+          {
+            id: "modern-web-guidance-plugin",
+            name: "Modern Web Guidance",
+            version: "v1.2.0",
+            sourceType: "device",
+            sourceLabel: "Linked · ~/.gemini/config/plugins",
+            path: "C:\\Users\\EmptyX\\.gemini\\config\\plugins\\modern-web-guidance-plugin",
+            sha256: "skill-only (in-place link)",
+            kind: "skill-only",
+            enabled: true,
+            runtimeStatus: "Linked In-Place",
+            diskSize: "24.8 KB",
+            summary: "Standar HTML/CSS modern: native <dialog>, [popover], @container, tanpa polyfill berlebih.",
+            counts: "2 Skills · 0 MCP",
+            skills: ["modern-web-guidance", "chrome-extensions"],
+            mcpCmd: null,
+            extras: { autoSync: true, mountDocs: false, autoStart: false }
+          },
+          {
+            id: "frontend-craft",
+            name: "Frontend Craft",
+            version: "v2.1.0",
+            sourceType: "device",
+            sourceLabel: "Linked · ~/.gemini/config/plugins/frontend-craft",
+            path: "C:\\Users\\EmptyX\\.gemini\\config\\plugins\\frontend-craft",
+            sha256: "skill-only (in-place link)",
+            kind: "skill-only",
+            enabled: false,
+            runtimeStatus: "Linked In-Place",
+            diskSize: "51.4 KB",
+            summary: "Panduan visual UI anti-slop, typographic craft, stress-test komponen, dan polish.",
+            counts: "5 Skills · 0 MCP",
+            skills: ["frontend-design", "interface-polish", "unslop"],
+            mcpCmd: null,
+            extras: { autoSync: true, mountDocs: false, autoStart: false }
+          },
+          {
+            id: "greenci",
+            name: "GreenCI",
+            version: "v0.9.1",
+            sourceType: "builtin",
+            sourceLabel: "Built-in Pack",
+            path: "D:\\tauri-mcp-hub\\plugins\\greenci",
+            sha256: "a82d14c3e08190b2...19ef",
+            kind: "mcp",
+            enabled: true,
+            runtimeStatus: "Runtime Ready",
+            diskSize: "64.0 KB",
+            summary: "Menjalankan pipeline check, test log viewer, dan rerun target secara ringkas untuk AI.",
+            counts: "1 MCP · 6 Tools",
+            skills: ["greenci-triage"],
+            mcpCmd: "node D:\\tauri-mcp-hub\\plugins\\greenci\\dist\\server.js --stdio",
+            extras: { autoSync: true, mountDocs: true, autoStart: true }
+          },
+          {
+            id: "scrapling",
+            name: "Scrapling",
+            version: "v0.4.2",
+            sourceType: "builtin",
+            sourceLabel: "Built-in Pack",
+            path: "C:\\Users\\EmptyX\\.smart-tauri-hub\\plugins\\plg_scrapling_81aa02",
+            sha256: "c904ab22719f83d0...640a",
+            kind: "mcp",
+            enabled: false,
+            runtimeStatus: "Needs Runtime Sync",
+            diskSize: "212.5 KB",
+            summary: "Ekstraksi halaman web dinamis dan network inspection lokal lewat MCP stdio.",
+            counts: "1 MCP · 17 Tools",
+            skills: ["scrapling-extract"],
+            mcpCmd: "uv run --no-sync --project C:\\Users\\EmptyX\\.smart-tauri-hub\\plugin-runtimes\\plg_scrapling_81aa02\\.venv python server.py",
+            extras: { autoSync: true, mountDocs: false, autoStart: false }
+          }
+        ],
+        servers: [
+          {
+            id: "greenci",
+            name: "greenci",
+            namespace: "greenci__",
+            transport: "STDIO",
+            tools: 6,
+            status: "LAZY",
+            desc: "Build, test runner & CI log compressor untuk workspace aktif.",
+            cmd: "node D:\\tauri-mcp-hub\\plugins\\greenci\\dist\\server.js --stdio",
+            stderr: "[08:14:02] stdio server ready in 190ms (6 tools registered)"
+          },
+          {
+            id: "scrapling",
+            name: "scrapling",
+            namespace: "scrapling__",
+            transport: "STDIO",
+            tools: 17,
+            status: "STOPPED",
+            desc: "Browser & HTTP content extractor (plugin belum dicentang aktif).",
+            cmd: "uv run --no-sync --project C:\\Users\\EmptyX\\.smart-tauri-hub\\plugin-runtimes\\plg_scrapling_81aa02\\.venv python server.py",
+            stderr: "[08:10:00] idle: menunggu plugin diaktifkan oleh user"
+          },
+          {
+            id: "airlock-notebook",
+            name: "airlock-notebook",
+            namespace: "notebook__",
+            transport: "STDIO",
+            tools: 8,
+            status: "LAZY",
+            desc: "Local RAG notebook tools (notebook_ask, notebook_add_source, notebook_list).",
+            cmd: "uv run --no-sync --project C:\\Users\\EmptyX\\.smart-tauri-hub\\plugin-runtimes\\plg_airlock_notebook_4fbdd0\\.venv python C:\\Users\\EmptyX\\.smart-tauri-hub\\plugins\\plg_airlock_notebook_4fbdd0\\server\\notebook_mcp.py",
+            stderr: "[08:15:11] CPython 3.12.16 venv ready · 8 notebook_* tools indexed"
+          }
+        ],
+        skills: [
+          { id: "modern-web-guidance", name: "modern-web-guidance", scope: "Linked", source: "modern-web-guidance-plugin", tokens: 340, active: true },
+          { id: "egm-brainstorm", name: "egm-brainstorm", scope: "Linked", source: "egm", tokens: 410, active: true },
+          { id: "notebook-organize", name: "notebook-organize", scope: "Plugin", source: "airlock-notebook", tokens: 290, active: true },
+          { id: "frontend-design", name: "frontend-design", scope: "Linked", source: "frontend-craft", tokens: 380, active: false },
+          { id: "systematic-debugging", name: "systematic-debugging", scope: "Workspace", source: "superpowers", tokens: 430, active: true },
+          { id: "greenci-triage", name: "greenci-triage", scope: "Plugin", source: "greenci", tokens: 290, active: true }
+        ],
+        events: [
+          {
+            id: "ev-1",
+            time: "08:21:04",
+            method: "MCP",
+            target: "POST /mcp?pack=notebook -> notebook__list_sources",
+            status: "200 OK",
+            latency: "18 ms",
+            payload: { client: "antigravity", pack: "notebook", tool: "notebook__list_sources", sources: 3 }
+          },
+          {
+            id: "ev-2",
+            time: "08:20:41",
+            method: "WEBMCP",
+            target: "plugin_manager.list_device_plugins",
+            status: "200 OK",
+            latency: "12 ms",
+            payload: { scannedRoots: ["~/.gemini/config/plugins", "plugins/*"], linkedInPlace: 3, builtinPacks: 3 }
+          },
+          {
+            id: "ev-3",
+            time: "08:19:15",
+            method: "UPDATER",
+            target: "GET github.com/repos/secondbest002/AirLock/releases/latest",
+            status: "v0.8.0",
+            latency: "142 ms",
+            payload: { current: "0.7.0", latest: "0.8.0", assets: ["AirLock_0.8.0_x64-setup.exe", "AirLock_0.8.0_windows-x64-portable.zip", "SHA256SUMS.txt"] }
+          }
+        ],
+        chatMessages: []
+      };
+
+      const $ = (sel) => document.querySelector(sel);
+      const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+      function escHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function toast(message) {
+        const host = $("#toast-host");
+        const el = document.createElement("div");
+        el.className = "toast";
+        el.textContent = message;
+        host.appendChild(el);
+        setTimeout(() => el.remove(), 3200);
+      }
+
+      function setView(viewName) {
+        state.view = viewName;
+        $$(".view-section").forEach((sec) => sec.classList.toggle("active", sec.id === "view-" + viewName));
+        $$(".sidebar .nav-item").forEach((btn) => {
+          if (btn.dataset.view === viewName) btn.setAttribute("aria-current", "page");
+          else btn.removeAttribute("aria-current");
+        });
+      }
+
+      function setSubtab(tabName) {
+        state.subtab = tabName;
+        $$(".subtab-btn").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.subtab === tabName)));
+        $$(".subtab-panel").forEach((p) => p.classList.toggle("active", p.id === "subtab-" + tabName));
+      }
+
+      function positionPopoverBelow(btn, pop) {
+        const rect = btn.getBoundingClientRect();
+        pop.style.top = (rect.bottom + 5) + "px";
+        pop.style.left = Math.max(8, Math.min(window.innerWidth - 210, rect.right - 196)) + "px";
+      }
+
+      function renderSidebarCounts() {
+        const activeCount = state.plugins.filter((p) => p.enabled).length;
+        $("#sidebar-plugin-count").textContent = activeCount + "/" + state.plugins.length;
+        $("#tab-plugin-count").textContent = String(state.plugins.length);
+        $("#tab-skill-count").textContent = String(state.skills.length);
+        $("#monitor-count-badge").textContent = String(state.events.length);
+
+        const nbPlugin = state.plugins.find((p) => p.id === "airlock-notebook");
+        const nbOn = Boolean(nbPlugin && nbPlugin.enabled);
+        const pill = $("#notebook-app-pill");
+        pill.textContent = nbOn ? "ON" : "OFF";
+        pill.className = "nav-badge " + (nbOn ? "badge-ok" : "badge-warn");
+        $("#sidebar-apps-count").textContent = nbOn ? "1" : "0";
+
+        $("#nb-disabled-notice").style.display = nbOn ? "none" : "block";
+        $("#nb-active-body").style.display = nbOn ? "block" : "none";
+        $("#nb-status-badge").textContent = nbOn ? "Connected · 8 MCP tools" : "Disabled";
+        $("#nb-status-badge").className = "badge " + (nbOn ? "badge-ok" : "badge-warn");
+      }
+
+      function renderPlugins() {
+        const list = $("#plugin-row-list");
+        const q = state.pluginSearch.trim().toLowerCase();
+        const filtered = state.plugins.filter((p) => {
+          if (state.pluginFilter === "active" && !p.enabled) return false;
+          if (state.pluginFilter === "device" && p.sourceType !== "device") return false;
+          if (state.pluginFilter === "builtin" && p.sourceType !== "builtin") return false;
+          if (q) {
+            const hay = (p.name + " " + p.id + " " + p.path + " " + p.summary + " " + p.skills.join(" ")).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (!filtered.length) {
+          list.innerHTML = `<div class="panel-card">Tidak ada plugin yang cocok dengan filter saat ini.</div>`;
+          return;
+        }
+
+        list.innerHTML = filtered.map((p) => {
+          const isDevice = p.sourceType === "device";
+          const sourceBadge = isDevice
+            ? `<span class="badge badge-info">${escHtml(p.sourceLabel)}</span>`
+            : `<span class="badge">${escHtml(p.sourceLabel)}</span>`;
+          const statusBadge = p.enabled
+            ? `<span class="badge badge-ok">${escHtml(p.runtimeStatus)}</span>`
+            : `<span class="badge">${p.kind === "skill-only" ? "Ready (1-click)" : "Disabled"}</span>`;
+          const primaryBtn = p.id === "airlock-notebook" && p.enabled
+            ? `<button class="btn btn-primary btn-sm" data-paction="open-app" data-pid="${escHtml(p.id)}">Open App</button>`
+            : `<button class="btn btn-sm" data-paction="inspect" data-pid="${escHtml(p.id)}">Details</button>`;
+          const popId = "pop-plg-" + p.id;
+          const isSelected = state.drawerTarget && state.drawerTarget.type === "plugin" && state.drawerTarget.id === p.id;
+
+          return `
+            <article class="row-card ${isSelected ? "selected" : ""}" data-plugin-id="${escHtml(p.id)}">
+              <div class="row-card-main">
+                <div class="row-identity">
+                  <input type="checkbox" role="switch" aria-label="Toggle ${escHtml(p.name)}" data-ptoggle="${escHtml(p.id)}" ${p.enabled ? "checked" : ""} />
+                  <div class="row-body">
+                    <div class="row-title-line">
+                      <span class="row-title" data-paction="inspect" data-pid="${escHtml(p.id)}">${escHtml(p.name)}</span>
+                      <span class="version-chip">${escHtml(p.version)}</span>
+                      ${sourceBadge}
+                      ${statusBadge}
+                    </div>
+                    <p class="row-desc">${escHtml(p.summary)}</p>
+                    <div class="row-meta">
+                      <span>${escHtml(p.counts)}</span>
+                      <span class="tabular">${escHtml(p.diskSize)}</span>
+                      <span class="path-code">${escHtml(p.path)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="row-controls">
+                  ${primaryBtn}
+                  <button class="btn btn-sm" popovertarget="${popId}" data-pop-btn="${popId}" aria-label="More actions for ${escHtml(p.name)}">...</button>
+                  <div id="${popId}" class="menu-popover" popover="auto">
+                    <button class="menu-item" data-paction="inspect" data-pid="${escHtml(p.id)}"><span>Inspect Manifest &amp; Path</span></button>
+                    ${p.kind !== "skill-only" ? `<button class="menu-item" data-paction="sync" data-pid="${escHtml(p.id)}"><span>Sync Core Lite Runtime</span></button>` : ""}
+                    <button class="menu-item" data-paction="copy-path" data-pid="${escHtml(p.id)}"><span>Copy Folder Path</span></button>
+                    <button class="menu-item danger" data-paction="unlink" data-pid="${escHtml(p.id)}"><span>Unregister from Hub</span></button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("");
+
+        $$("#plugin-row-list [data-ptoggle]").forEach((cb) => {
+          cb.addEventListener("change", () => handlePluginToggle(cb.dataset.ptoggle, cb.checked, cb));
+        });
+
+        $$("#plugin-row-list [data-pop-btn]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pop = document.getElementById(btn.dataset.popBtn);
+            if (pop) positionPopoverBelow(btn, pop);
+          });
+        });
+
+        $$("#plugin-row-list [data-paction]").forEach((el) => {
+          el.addEventListener("click", () => {
+            const pop = el.closest("[popover]");
+            if (pop && pop.hidePopover) try { pop.hidePopover(); } catch (_) {}
+            handlePluginAction(el.dataset.paction, el.dataset.pid);
+          });
+        });
+      }
+
+      function handlePluginToggle(pid, nextChecked, checkboxEl) {
+        const plugin = state.plugins.find((p) => p.id === pid);
+        if (!plugin) return;
+
+        if (nextChecked && plugin.kind !== "skill-only") {
+          checkboxEl.checked = false;
+          state.pendingEnablePluginId = pid;
+          $("#confirm-plugin-name").textContent = plugin.name + " (" + plugin.version + ")";
+          $("#confirm-plugin-cmd").textContent = plugin.mcpCmd || "N/A";
+          $("#confirm-plugin-caps").textContent = plugin.counts + " · Eksekusi proses STDIO lokal";
+          $("#mcp-confirm-dialog").showModal();
+          return;
+        }
+
+        plugin.enabled = nextChecked;
+        syncServerStatusWithPlugin(plugin);
+        renderSidebarCounts();
+        renderPlugins();
+        renderServers();
+        syncSkillsFromPlugin(plugin);
+        toast(plugin.name + (nextChecked ? " diaktifkan (1-klik)." : " dinonaktifkan."));
+      }
+
+      function syncServerStatusWithPlugin(plugin) {
+        const srv = state.servers.find((s) => s.id === plugin.id);
+        if (!srv) return;
+        srv.status = plugin.enabled ? "LAZY" : "STOPPED";
+      }
+
+      function syncSkillsFromPlugin(plugin) {
+        state.skills.forEach((sk) => {
+          if (sk.source === plugin.id) sk.active = plugin.enabled;
+        });
+        renderSkills();
+      }
+
+      function handlePluginAction(action, pid) {
+        const plugin = state.plugins.find((p) => p.id === pid);
+        if (!plugin) return;
+
+        if (action === "open-app") {
+          setView("notebook");
+          return;
+        }
+        if (action === "inspect") {
+          openPluginDrawer(plugin);
+          return;
+        }
+        if (action === "sync") {
+          plugin.runtimeStatus = "Runtime Ready";
+          renderPlugins();
+          toast("Core Lite venv untuk " + plugin.name + " tersinkron (31 packages OK).");
+          return;
+        }
+        if (action === "copy-path") {
+          copyText(plugin.path, "Folder path disalin.");
+          return;
+        }
+        if (action === "unlink") {
+          plugin.enabled = false;
+          syncServerStatusWithPlugin(plugin);
+          renderSidebarCounts();
+          renderPlugins();
+          renderServers();
+          toast(plugin.name + " dilepas dari daftar aktif (folder asli tetap utuh).");
+        }
+      }
+
+      function renderServers() {
+        const list = $("#mcp-server-list");
+        list.innerHTML = state.servers.map((srv) => {
+          const isTimeout = srv.id === "airlock-notebook" && state.simulateTimeout && !state.timeoutRecovered;
+          const badgeClass = isTimeout
+            ? "badge-danger"
+            : srv.status === "LAZY"
+            ? "badge-ok"
+            : "badge-warn";
+          const badgeLabel = isTimeout ? "TIMEOUT 15s" : srv.status;
+          const popId = "pop-srv-" + srv.id;
+
+          return `
+            <article class="row-card">
+              <div class="row-card-main">
+                <div class="row-identity">
+                  <div class="row-body">
+                    <div class="row-title-line">
+                      <span class="row-title">${escHtml(srv.name)}</span>
+                      <span class="badge">${escHtml(srv.transport)}</span>
+                      <span class="path-code">${escHtml(srv.namespace)}</span>
+                      <span class="badge tabular">${srv.tools} tools</span>
+                      <span class="badge ${badgeClass}">${escHtml(badgeLabel)}</span>
+                    </div>
+                    <p class="row-desc">${escHtml(srv.desc)}</p>
+                  </div>
+                </div>
+
+                <div class="row-controls">
+                  ${isTimeout
+                    ? `<button class="btn btn-primary btn-sm" data-saction="retry30" data-sid="${escHtml(srv.id)}">Retry (30s)</button>`
+                    : `<button class="btn btn-sm" data-saction="refresh" data-sid="${escHtml(srv.id)}">Refresh</button>`
+                  }
+                  <button class="btn btn-sm" popovertarget="${popId}" data-spop="${popId}">...</button>
+                  <div id="${popId}" class="menu-popover" popover="auto">
+                    <button class="menu-item" data-saction="copy-cmd" data-sid="${escHtml(srv.id)}"><span>Copy STDIO Command</span></button>
+                    <button class="menu-item" data-saction="retry30" data-sid="${escHtml(srv.id)}"><span>Restart with 30s Handshake</span></button>
+                    <button class="menu-item" data-saction="open-plugin" data-sid="${escHtml(srv.id)}"><span>Inspect Linked Plugin</span></button>
+                  </div>
+                </div>
+              </div>
+
+              ${isTimeout ? `
+                <div class="timeout-callout">
+                  <div class="timeout-callout-text">
+                    <div class="timeout-callout-title">Timeout (15s) menunggu respons stdio MCP handshake</div>
+                    <div class="timeout-callout-desc">
+                      Cold-start Python/uv pada <code>notebook_mcp.py</code> melebihi batas 15 detik. Gunakan tombol Retry (30s) untuk menyalakan ulang dengan batas 30s.
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-primary btn-sm" data-saction="retry30" data-sid="${escHtml(srv.id)}">Retry (30s)</button>
+                    <button class="btn btn-sm" data-saction="diagnostics" data-sid="${escHtml(srv.id)}">Diagnostics</button>
+                  </div>
+                </div>
+              ` : ""}
+
+              <details class="cmd-details" ${isTimeout ? "open" : ""}>
+                <summary>Inspect STDIO command &amp; stderr log (dibungkus rapi, tanpa scroll samping)</summary>
+                <div class="log-box">CMD: ${escHtml(srv.cmd)}\nLOG: ${isTimeout ? "[ERR 15.002s] DeadlineExceeded waiting for JSON-RPC initialize response" : escHtml(srv.stderr)}</div>
+              </details>
+            </article>
+          `;
+        }).join("");
+
+        $$("#mcp-server-list [data-spop]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pop = document.getElementById(btn.dataset.spop);
+            if (pop) positionPopoverBelow(btn, pop);
+          });
+        });
+
+        $$("#mcp-server-list [data-saction]").forEach((el) => {
+          el.addEventListener("click", () => {
+            const pop = el.closest("[popover]");
+            if (pop && pop.hidePopover) try { pop.hidePopover(); } catch (_) {}
+            const action = el.dataset.saction;
+            const sid = el.dataset.sid;
+            const srv = state.servers.find((s) => s.id === sid);
+            if (!srv) return;
+            if (action === "retry30") {
+              state.timeoutRecovered = true;
+              state.simulateTimeout = false;
+              $("#simulate-timeout-toggle").checked = false;
+              srv.status = "LAZY";
+              srv.stderr = "[recovered] Handshake 30s berhasil dalam 4.2s · 8 notebook_* tools aktif";
+              renderServers();
+              toast(srv.name + " berhasil dipulihkan dengan batas handshake 30s.");
+            } else if (action === "refresh") {
+              toast("Handshake " + srv.name + " terverifikasi (" + srv.tools + " tools siap).");
+            } else if (action === "copy-cmd") {
+              copyText(srv.cmd, "STDIO command disalin.");
+            } else if (action === "open-plugin") {
+              const p = state.plugins.find((pl) => pl.id === sid);
+              if (p) openPluginDrawer(p);
+            } else if (action === "diagnostics") {
+              const p = state.plugins.find((pl) => pl.id === sid);
+              if (p) openPluginDrawer(p);
+              toast("Membuka diagnostik runtime " + srv.name + ".");
+            }
+          });
+        });
+      }
+
+      function renderSkills() {
+        const list = $("#skills-row-list");
+        const activeTokens = state.skills.filter((s) => s.active).reduce((sum, s) => sum + s.tokens, 0);
+        $("#total-skill-tokens").textContent = "~" + activeTokens.toLocaleString() + " tok active";
+
+        list.innerHTML = state.skills.map((sk) => `
+          <article class="row-card">
+            <div class="row-card-main">
+              <div class="row-identity">
+                <input type="checkbox" role="switch" aria-label="Toggle skill ${escHtml(sk.name)}" data-sktoggle="${escHtml(sk.id)}" ${sk.active ? "checked" : ""} />
+                <div class="row-body">
+                  <div class="row-title-line">
+                    <span class="row-title mono">${escHtml(sk.name)}</span>
+                    <span class="badge badge-info">${escHtml(sk.scope)}</span>
+                    <span class="badge tabular">~${sk.tokens} tok</span>
+                  </div>
+                  <div class="row-meta">
+                    <span>Sumber: <code>${escHtml(sk.source)}</code></span>
+                  </div>
+                </div>
+              </div>
+              <span class="badge ${sk.active ? "badge-ok" : ""}">${sk.active ? "Exposed" : "Muted"}</span>
+            </div>
+          </article>
+        `).join("");
+
+        $$("#skills-row-list [data-sktoggle]").forEach((cb) => {
+          cb.addEventListener("change", () => {
+            const sk = state.skills.find((s) => s.id === cb.dataset.sktoggle);
+            if (!sk) return;
+            sk.active = cb.checked;
+            renderSkills();
+            toast("Skill " + sk.name + (sk.active ? " diekspos ke agent." : " disembunyikan."));
+          });
+        });
+      }
+
+      function openPluginDrawer(plugin) {
+        state.drawerTarget = { type: "plugin", id: plugin.id };
+        $("#workspace-frame").classList.add("drawer-open");
+        $("#drawer-title").textContent = plugin.name;
+        $("#drawer-subtitle").textContent = plugin.id + " · " + plugin.version;
+        renderPlugins();
+
+        $("#drawer-content").innerHTML = `
+          <div class="kv-list">
+            <div>
+              <div class="kv-item-label">Sumber Folder (Original Path)</div>
+              <div class="path-code" style="display:block;padding:7px 9px;">${escHtml(plugin.path)}</div>
+            </div>
+            <div class="code-copy-box">
+              <span>Checksum SHA-256</span>
+              <span class="mono">${escHtml(plugin.sha256)}</span>
+            </div>
+            <div class="code-copy-box">
+              <span>Disk Usage</span>
+              <span class="tabular">${escHtml(plugin.diskSize)}</span>
+            </div>
+            <div>
+              <div class="kv-item-label">Skills Termasuk</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${plugin.skills.map((s) => `<span class="badge badge-info mono">${escHtml(s)}</span>`).join("")}
+              </div>
+            </div>
+            <div>
+              <div class="kv-item-label">Extras &amp; Preferensi Integrasi</div>
+              <div style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:6px;background:var(--bg-code);border:1px solid var(--border-subtle);">
+                <label style="display:flex;align-items:center;gap:7px;font-size:12px;">
+                  <input type="checkbox" ${plugin.extras.autoSync ? "checked" : ""} />
+                  <span>Auto-sync skills ke client bridge</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:7px;font-size:12px;">
+                  <input type="checkbox" ${plugin.extras.mountDocs ? "checked" : ""} />
+                  <span>Indeks README &amp; docs ke smart search</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:7px;font-size:12px;">
+                  <input type="checkbox" ${plugin.extras.autoStart ? "checked" : ""} />
+                  <span>Warm-up server MCP saat startup</span>
+                </label>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            ${plugin.id === "airlock-notebook" ? `<button class="btn btn-primary btn-sm" id="drawer-open-app-btn">Open NotebookAir</button>` : ""}
+            <button class="btn btn-sm" id="drawer-copy-path-btn">Copy Folder Path</button>
+          </div>
+        `;
+
+        const openAppBtn = $("#drawer-open-app-btn");
+        if (openAppBtn) openAppBtn.addEventListener("click", () => setView("notebook"));
+        $("#drawer-copy-path-btn").addEventListener("click", () => copyText(plugin.path, "Path disalin."));
+      }
+
+      function openEventDrawer(ev) {
+        state.drawerTarget = { type: "event", id: ev.id };
+        $("#workspace-frame").classList.add("drawer-open");
+        $("#drawer-title").textContent = ev.method + " Event";
+        $("#drawer-subtitle").textContent = ev.time + " · " + ev.status + " · " + ev.latency;
+        $("#drawer-content").innerHTML = `
+          <div class="kv-item-label">Target Endpoint / Tool</div>
+          <div class="path-code" style="display:block;padding:7px 9px;margin-bottom:10px;">${escHtml(ev.target)}</div>
+          <div class="kv-item-label">JSON Payload</div>
+          <pre class="pre-json" style="margin-top:0;">${escHtml(JSON.stringify(ev.payload, null, 2))}</pre>
+        `;
+      }
+
+      function closeDrawer() {
+        state.drawerTarget = null;
+        $("#workspace-frame").classList.remove("drawer-open");
+        renderPlugins();
+      }
+
+      /* AGENT CHAT & HITL INSTALL */
+      function addAgentTurn({ userText, sourceLabel, pluginTitle, sourceRepo, cmdPreview, targetPluginId }) {
+        const msgId = "turn-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
+        state.chatMessages.push({
+          id: msgId,
+          userText,
+          sourceLabel,
+          pluginTitle,
+          sourceRepo,
+          cmdPreview,
+          targetPluginId,
+          state: "awaiting"
+        });
+        renderAgentChat();
+      }
+
+      function renderAgentChat() {
+        const stream = $("#agent-chat-stream");
+        stream.innerHTML = state.chatMessages.map((m) => `
+          <div class="chat-msg user">
+            <div class="chat-author">
+              <span>${escHtml(m.sourceLabel || "User Prompt")}</span>
+              <span class="badge">${m.sourceLabel === "Antigravity via WebMCP" ? "WebMCP Tool" : "Local Chat"}</span>
+            </div>
+            <div>${escHtml(m.userText)}</div>
+          </div>
+
+          <div class="chat-msg">
+            <div class="chat-author">
+              <span>AirLock Assistant</span>
+              <span class="badge badge-info">plugin_manager</span>
+            </div>
+            <div>
+              Saya sudah memeriksa sumber plugin dan menyiapkan manifestnya di area staging terisolasi. Tinjau izin di bawah lalu klik <strong>Approve &amp; Install</strong>.
+            </div>
+            <div class="tool-call-card">
+              tool: plugin_manager(op="stage_install", name="${escHtml(m.pluginTitle)}", source="${escHtml(m.sourceRepo)}")
+            </div>
+
+            <div class="hitl-card" data-hitl-id="${escHtml(m.id)}">
+              <div class="hitl-header">
+                <div class="hitl-title">Persetujuan Pemasangan: ${escHtml(m.pluginTitle)}</div>
+                <span class="badge ${m.state === "installed" ? "badge-ok" : m.state === "rejected" ? "badge-danger" : "badge-warn"}">
+                  ${m.state === "installed" ? "Installed & Active" : m.state === "rejected" ? "Rejected" : "Menunggu Approve"}
+                </span>
+              </div>
+              <div class="scan-grid">
+                <div class="scan-item"><strong>Security Scan:</strong><br/>Manifest valid · Zero secret leak</div>
+                <div class="scan-item"><strong>Source Origin:</strong><br/><code>${escHtml(m.sourceRepo)}</code></div>
+              </div>
+              <div style="font-size:11.5px;color:var(--ink-secondary);margin-bottom:5px;">Preview STDIO Command:</div>
+              <div class="path-code" style="display:block;padding:7px 9px;margin-bottom:9px;">${escHtml(m.cmdPreview)}</div>
+
+              <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px;margin-bottom:9px;cursor:pointer;">
+                <input type="checkbox" checked />
+                <span>Auto-setup Python Core Lite venv saat instalasi</span>
+              </label>
+
+              ${m.state === "installing" ? `
+                <div style="font-size:11.5px;font-weight:500;">${escHtml(m.progressText || "Menyiapkan...")}</div>
+                <div class="progress-track"><div class="progress-fill" style="width:${m.progressPct || 25}%;"></div></div>
+              ` : ""}
+
+              ${m.state === "awaiting" ? `
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                  <button class="btn btn-primary btn-sm" data-hitl-approve="${escHtml(m.id)}">Approve &amp; Install</button>
+                  <button class="btn btn-danger-ghost btn-sm" data-hitl-reject="${escHtml(m.id)}">Reject</button>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        `).join("");
+
+        $$("[data-hitl-approve]").forEach((btn) => {
+          btn.addEventListener("click", () => runHitlInstall(btn.dataset.hitlApprove));
+        });
+        $$("[data-hitl-reject]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const msg = state.chatMessages.find((m) => m.id === btn.dataset.hitlReject);
+            if (!msg) return;
+            msg.state = "rejected";
+            renderAgentChat();
+            toast("Instalasi " + msg.pluginTitle + " dibatalkan.");
+          });
+        });
+      }
+
+      function runHitlInstall(msgId) {
+        const msg = state.chatMessages.find((m) => m.id === msgId);
+        if (!msg) return;
+
+        const steps = [
+          { pct: 25, text: "Cloning & memverifikasi checksum..." },
+          { pct: 55, text: "Audit manifest & permission guard..." },
+          { pct: 85, text: "Sync Core Lite venv & registrasi MCP tools..." },
+          { pct: 100, text: "Selesai!" }
+        ];
+
+        msg.state = "installing";
+        let idx = 0;
+        const tick = () => {
+          const step = steps[idx];
+          msg.progressPct = step.pct;
+          msg.progressText = step.text;
+          renderAgentChat();
+          idx++;
+          if (idx < steps.length) {
+            setTimeout(tick, 320);
+          } else {
+            msg.state = "installed";
+            const existing = state.plugins.find((p) => p.id === msg.targetPluginId);
+            if (existing) {
+              existing.enabled = true;
+              existing.runtimeStatus = "Runtime Ready";
+              syncServerStatusWithPlugin(existing);
+              syncSkillsFromPlugin(existing);
+            } else {
+              state.plugins.unshift({
+                id: msg.targetPluginId,
+                name: msg.pluginTitle,
+                version: "v0.1.0",
+                sourceType: "builtin",
+                sourceLabel: "AI Installed Pack",
+                path: "C:\\Users\\EmptyX\\.smart-tauri-hub\\plugins\\" + msg.targetPluginId,
+                sha256: "9b7c4201f3a8...e11d",
+                kind: "mcp",
+                enabled: true,
+                runtimeStatus: "Runtime Ready",
+                diskSize: "84.2 KB",
+                summary: "Dipasang oleh AI Installer dan siap dipakai di MCP Bridge.",
+                counts: "1 MCP · 4 Tools",
+                skills: [msg.targetPluginId + "-guide"],
+                mcpCmd: msg.cmdPreview,
+                extras: { autoSync: true, mountDocs: true, autoStart: true }
+              });
+            }
+            renderSidebarCounts();
+            renderPlugins();
+            renderServers();
+            renderAgentChat();
+            toast(msg.pluginTitle + " selesai dipasang & langsung aktif di Hub.");
+          }
+        };
+        tick();
+      }
+
+      /* BRIDGE & MONITOR */
+      function renderBridge() {
+        const url = "http://127.0.0.1:9494/mcp" + (state.bridgePack === "default" ? "" : "?pack=" + state.bridgePack);
+        $("#bridge-url-text").textContent = url;
+
+        const packSummaryMap = {
+          default: "all active (31 tools + active skills)",
+          notebook: "notebook (8 tools + 7 skills)",
+          research: "research (17 scrapling + 8 notebook tools)"
+        };
+        $("#bridge-pack-summary").textContent = packSummaryMap[state.bridgePack] || url;
+
+        const snippets = {
+          antigravity: {
+            mcpServers: {
+              airlock: {
+                url,
+                transport: "streamable-http",
+                exposePluginManager: true
+              }
+            }
+          },
+          claude: {
+            mcpServers: {
+              airlock: {
+                command: "npx",
+                args: ["-y", "mcp-remote", url]
+              }
+            }
+          },
+          cursor: {
+            mcpServers: {
+              "airlock-hub": { url }
+            }
+          },
+          gemini: {
+            mcpServers: {
+              airlock: {
+                httpUrl: url,
+                trust: true
+              }
+            }
+          }
+        };
+        $("#bridge-json-preview").textContent = JSON.stringify(snippets[state.bridgeClient], null, 2);
+      }
+
+      function renderMonitor() {
+        const list = $("#monitor-events-list");
+        list.innerHTML = state.events.map((ev) => `
+          <article class="row-card" data-ev-id="${escHtml(ev.id)}" style="cursor:pointer;">
+            <div class="row-card-main">
+              <div class="row-identity">
+                <div class="row-body">
+                  <div class="row-title-line">
+                    <span class="badge badge-info mono">${escHtml(ev.method)}</span>
+                    <span class="mono" style="font-weight:500;">${escHtml(ev.target)}</span>
+                  </div>
+                  <div class="row-meta">
+                    <span class="mono tabular">${escHtml(ev.time)}</span>
+                    <span>Klik untuk inspeksi JSON payload</span>
+                  </div>
+                </div>
+              </div>
+              <div class="row-controls">
+                <span class="badge badge-ok tabular">${escHtml(ev.status)}</span>
+                <span class="badge tabular">${escHtml(ev.latency)}</span>
+              </div>
+            </div>
+          </article>
+        `).join("");
+
+        $$("#monitor-events-list [data-ev-id]").forEach((card) => {
+          card.addEventListener("click", () => {
+            const ev = state.events.find((e) => e.id === card.dataset.evId);
+            if (ev) openEventDrawer(ev);
+          });
+        });
+      }
+
+      function copyText(text, successMsg) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => toast(successMsg)).catch(() => toast(successMsg));
+        } else {
+          toast(successMsg);
+        }
+      }
+
+      /* UPDATE DIALOG SIMULATION */
+      function renderUpdateDialog() {
+        const isNsis = state.updateEdition === "nsis";
+        $("#update-asset-name").textContent = isNsis
+          ? "AirLock_0.8.0_x64-setup.exe (38.4 MB)"
+          : "AirLock_0.8.0_windows-x64-portable.zip (41.9 MB)";
+      }
+
+      function runUpdateFlow() {
+        if (state.updateDone) {
+          $("#update-dialog").close();
+          return;
+        }
+        const wrap = $("#update-progress-wrap");
+        const fill = $("#update-progress-fill");
+        const stepEl = $("#update-step-label");
+        const pctEl = $("#update-pct-label");
+        const installBtn = $("#update-install-btn");
+
+        wrap.style.display = "block";
+        installBtn.disabled = true;
+
+        const phases = [
+          { pct: 25, label: "Downloading asset dari GitHub Releases..." },
+          { pct: 55, label: "Verifying SHA-256 against SHA256SUMS.txt..." },
+          { pct: 80, label: "Stopping stdio MCP servers cleanly..." },
+          { pct: 100, label: "Restarting AirLock v0.8.0..." }
+        ];
+        let i = 0;
+        const next = () => {
+          const ph = phases[i];
+          fill.style.width = ph.pct + "%";
+          pctEl.textContent = ph.pct + "%";
+          stepEl.textContent = ph.label;
+          i++;
+          if (i < phases.length) {
+            setTimeout(next, 420);
+          } else {
+            state.updateDone = true;
+            state.appVersion = "v0.8.0";
+            $("#app-version-chip").textContent = "v0.8.0";
+            const pill = $("#topbar-update-pill");
+            pill.classList.add("updated");
+            $("#topbar-update-label").textContent = "Up to date (v0.8.0)";
+            $("#bridge-edition-label").textContent = "Current: v0.8.0 (Verified)";
+            $("#job-update-badge").textContent = "Up to date";
+            $("#job-update-badge").className = "badge badge-ok";
+            installBtn.disabled = false;
+            installBtn.textContent = "Done (v0.8.0 Active)";
+            toast("Simulasi Install & Restart selesai: AirLock berjalan di v0.8.0.");
+          }
+        };
+        next();
+      }
+
+      /* COMMAND PALETTE */
+      const paletteCommands = [
+        { label: "Check for Updates (GitHub Releases)", hint: "v0.8.0", run: () => $("#update-dialog").showModal() },
+        { label: "Open How-To Startup Guide", hint: "4 cards", run: () => $("#howto-dialog").showModal() },
+        { label: "Jump to Plugin Checklist", hint: "Hub", run: () => { setView("hub"); setSubtab("plugins"); } },
+        { label: "Simulate WebMCP AI Plugin Install", hint: "Antigravity", run: () => { setView("agent"); $("#webmcp-remote-banner").classList.add("visible"); } },
+        { label: "Toggle Dark / Light Theme", hint: "UI", run: () => $("#theme-toggle-btn").click() },
+        { label: "Simulate MCP Timeout Error (15s)", hint: "Demo", run: () => { setView("hub"); setSubtab("servers"); $("#simulate-timeout-toggle").checked = true; state.simulateTimeout = true; state.timeoutRecovered = false; renderServers(); } }
+      ];
+
+      function renderPalette(query) {
+        const q = (query || "").toLowerCase();
+        const items = paletteCommands.filter((c) => c.label.toLowerCase().includes(q));
+        const list = $("#palette-list");
+        list.innerHTML = items.map((c, idx) => `
+          <button class="palette-item" data-pal-idx="${idx}" aria-selected="${idx === 0 ? "true" : "false"}">
+            <span>${escHtml(c.label)}</span>
+            <span class="kbd">${escHtml(c.hint)}</span>
+          </button>
+        `).join("");
+        $$("#palette-list [data-pal-idx]").forEach((btn, i) => {
+          btn.addEventListener("click", () => {
+            $("#palette-dialog").close();
+            items[i].run();
+          });
+        });
+      }
+
+      /* EVENT WIRING */
+      $$(".sidebar .nav-item[data-view]").forEach((btn) => {
+        btn.addEventListener("click", () => setView(btn.dataset.view));
+      });
+
+      $$(".subtab-btn[data-subtab]").forEach((btn) => {
+        btn.addEventListener("click", () => setSubtab(btn.dataset.subtab));
+      });
+
+      $$("[data-pfilter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.pluginFilter = btn.dataset.pfilter;
+          $$("[data-pfilter]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          renderPlugins();
+        });
+      });
+
+      $("#plugin-search").addEventListener("input", (e) => {
+        state.pluginSearch = e.target.value;
+        renderPlugins();
+      });
+
+      $("#rescan-device-btn").addEventListener("click", () => {
+        const deviceCount = state.plugins.filter((p) => p.sourceType === "device").length;
+        toast("Scan ~/.gemini/config/plugins selesai: " + deviceCount + " plugin linked di folder aslinya.");
+      });
+
+      $("#install-from-ai-btn").addEventListener("click", () => {
+        setView("agent");
+        $("#agent-composer-input").focus();
+      });
+
+      $("#simulate-timeout-toggle").addEventListener("change", (e) => {
+        state.simulateTimeout = e.target.checked;
+        state.timeoutRecovered = !e.target.checked;
+        renderServers();
+      });
+
+      $("#close-drawer-btn").addEventListener("click", closeDrawer);
+
+      /* Topbar controls */
+      $("#ws-switcher-btn").addEventListener("click", () => {
+        positionPopoverBelow($("#ws-switcher-btn"), $("#ws-popover"));
+      });
+      $$("#ws-popover [data-ws]").forEach((item) => {
+        item.addEventListener("click", () => {
+          state.workspace = item.dataset.ws;
+          $("#active-ws-name").textContent = state.workspace;
+          $("#nb-ws-code").textContent = state.workspace;
+          try { $("#ws-popover").hidePopover(); } catch (_) {}
+          toast("Workspace aktif diganti ke " + state.workspace + ".");
+        });
+      });
+
+      $$(".seg-btn[data-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.guardrail = btn.dataset.mode;
+          $$(".seg-btn[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          toast("Mode eksekusi: " + state.guardrail.toUpperCase());
+        });
+      });
+
+      $("#theme-toggle-btn").addEventListener("click", () => {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", state.theme);
+        $("#theme-label").textContent = state.theme === "dark" ? "Dark" : "Light";
+      });
+
+      $("#topbar-update-pill").addEventListener("click", () => $("#update-dialog").showModal());
+      $("#sidebar-check-update-btn").addEventListener("click", () => $("#update-dialog").showModal());
+      $("#bridge-check-update-btn").addEventListener("click", () => $("#update-dialog").showModal());
+      $("#open-guide-btn").addEventListener("click", () => $("#howto-dialog").showModal());
+
+      /* Update dialog events */
+      $("#update-close-x").addEventListener("click", () => $("#update-dialog").close());
+      $("#update-remind-btn").addEventListener("click", () => {
+        $("#update-dialog").close();
+        toast("Update diingatkan kembali pada pengecekan 6 jam berikutnya.");
+      });
+      $("#update-skip-btn").addEventListener("click", () => {
+        state.skippedVersion = "v0.8.0";
+        $("#topbar-update-label").textContent = "Skipped v0.8.0";
+        $("#update-dialog").close();
+        toast("Versi v0.8.0 dilewati di config.json.");
+      });
+      $("#update-install-btn").addEventListener("click", runUpdateFlow);
+      $$("[data-edition]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.updateEdition = btn.dataset.edition;
+          $$("[data-edition]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          renderUpdateDialog();
+        });
+      });
+
+      /* MCP Trust Confirm Dialog */
+      $("#mcp-confirm-close-x").addEventListener("click", () => $("#mcp-confirm-dialog").close());
+      $("#mcp-confirm-cancel-btn").addEventListener("click", () => $("#mcp-confirm-dialog").close());
+      $("#mcp-confirm-approve-btn").addEventListener("click", () => {
+        const pid = state.pendingEnablePluginId;
+        const plugin = state.plugins.find((p) => p.id === pid);
+        $("#mcp-confirm-dialog").close();
+        if (!plugin) return;
+        plugin.enabled = true;
+        plugin.runtimeStatus = $("#confirm-sync-runtime").checked ? "Runtime Ready" : "Enabled";
+        syncServerStatusWithPlugin(plugin);
+        syncSkillsFromPlugin(plugin);
+        renderSidebarCounts();
+        renderPlugins();
+        renderServers();
+        toast(plugin.name + " disetujui & runtime Core Lite aktif.");
+      });
+
+      /* How-To Guide Dialog */
+      function closeHowto() {
+        const dontShow = $("#howto-dont-show").checked;
+        try { localStorage.setItem(HIDE_HOWTO_KEY, dontShow ? "1" : "0"); } catch (_) {}
+        $("#howto-dialog").close();
+      }
+      $("#howto-close-x").addEventListener("click", closeHowto);
+      $("#howto-start-btn").addEventListener("click", closeHowto);
+      $$("[data-guide-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          closeHowto();
+          const act = btn.dataset.guideAction;
+          if (act === "workspace") {
+            toast("Workspace aktif: " + state.workspace);
+          } else if (act === "checklist") {
+            setView("hub");
+            setSubtab("plugins");
+          } else if (act === "bridge") {
+            setView("bridge");
+          } else if (act === "agent") {
+            setView("agent");
+          }
+        });
+      });
+
+      /* Agent Demos */
+      $("#demo-notebook-install").addEventListener("click", () => {
+        addAgentTurn({
+          userText: "Tolong pasangin dan sinkronkan runtime plugin NotebookAir.",
+          sourceLabel: "User Prompt",
+          pluginTitle: "NotebookAir",
+          sourceRepo: "builtin:airlock-notebook",
+          cmdPreview: "uv run --no-sync --project ...\\.venv python ...\\notebook_mcp.py",
+          targetPluginId: "airlock-notebook"
+        });
+      });
+
+      $("#demo-webmcp-sim").addEventListener("click", () => {
+        $("#webmcp-remote-banner").classList.add("visible");
+        toast("Request WebMCP masuk dari Antigravity (agy).");
+      });
+
+      $("#banner-dismiss-btn").addEventListener("click", () => {
+        $("#webmcp-remote-banner").classList.remove("visible");
+      });
+
+      $("#banner-review-btn").addEventListener("click", () => {
+        $("#webmcp-remote-banner").classList.remove("visible");
+        addAgentTurn({
+          userText: "Install mcp-fetch-clean plugin via WebMCP tool call",
+          sourceLabel: "Antigravity via WebMCP",
+          pluginTitle: "MCP Fetch Clean",
+          sourceRepo: "github:airlock-labs/mcp-fetch-clean",
+          cmdPreview: "uv run --no-sync python mcp_fetch_clean.py --stdio",
+          targetPluginId: "mcp-fetch-clean"
+        });
+      });
+
+      $("#demo-github-install").addEventListener("click", () => {
+        addAgentTurn({
+          userText: "Pasang plugin sqlite-explorer dari GitHub github:airlock-labs/sqlite-explorer",
+          sourceLabel: "User Prompt",
+          pluginTitle: "SQLite Explorer",
+          sourceRepo: "github:airlock-labs/sqlite-explorer",
+          cmdPreview: "uv run --no-sync python sqlite_mcp.py --read-only",
+          targetPluginId: "sqlite-explorer"
+        });
+      });
+
+      $("#agent-composer-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = $("#agent-composer-input");
+        const txt = input.value.trim();
+        if (!txt) return;
+        input.value = "";
+        addAgentTurn({
+          userText: txt,
+          sourceLabel: "User Prompt",
+          pluginTitle: txt.length > 26 ? "Custom Plugin Pack" : txt.replace(/^pasang(in)?\s+/i, ""),
+          sourceRepo: txt.includes("github") ? txt : "github:community/airlock-plugin",
+          cmdPreview: "uv run --no-sync python server.py --stdio",
+          targetPluginId: "custom-ai-plugin-" + Math.floor(Math.random() * 90 + 10)
+        });
+      });
+
+      /* Bridge events */
+      $$("[data-pack]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.bridgePack = btn.dataset.pack;
+          $$("[data-pack]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          renderBridge();
+        });
+      });
+      $$("[data-client]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.bridgeClient = btn.dataset.client;
+          $$("[data-client]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          renderBridge();
+        });
+      });
+      $("#copy-bridge-url-btn").addEventListener("click", () => {
+        copyText($("#bridge-url-text").textContent, "MCP Bridge URL disalin.");
+      });
+      $("#copy-bridge-json-btn").addEventListener("click", () => {
+        copyText($("#bridge-json-preview").textContent, "Konfigurasi JSON disalin ke clipboard.");
+      });
+      $("#tailscale-toggle").addEventListener("change", (e) => {
+        state.tailscaleOn = e.target.checked;
+        $("#tailscale-state").textContent = state.tailscaleOn ? "Public HTTPS Active" : "Local only";
+        $("#tailscale-url-box").style.display = state.tailscaleOn ? "block" : "none";
+      });
+
+      /* Live Monitor + NotebookApp events */
+      $("#sim-event-btn").addEventListener("click", () => {
+        const now = new Date().toTimeString().slice(0, 8);
+        state.events.unshift({
+          id: "ev-" + Date.now(),
+          time: now,
+          method: "WEBMCP",
+          target: "plugin_manager.stage_install -> Antigravity",
+          status: "200 OK",
+          latency: "24 ms",
+          payload: { caller: "agy", action: "stage_install", requiresApproval: true }
+        });
+        renderSidebarCounts();
+        renderMonitor();
+        toast("Event WebMCP baru tercatat di Live Monitor.");
+      });
+
+      $("#nb-enable-btn").addEventListener("click", () => {
+        const nb = state.plugins.find((p) => p.id === "airlock-notebook");
+        if (nb) {
+          nb.enabled = true;
+          syncServerStatusWithPlugin(nb);
+          renderSidebarCounts();
+          renderPlugins();
+          renderServers();
+          toast("NotebookAir diaktifkan.");
+        }
+      });
+
+      $("#nb-ask-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const q = $("#nb-ask-input").value.trim() || "Ringkas sumber aktif";
+        $("#nb-ask-output").textContent =
+          `Query [${state.workspace}]: ${q}\n\n` +
+          `Jawaban sintetis (3 sumber lokal):\n` +
+          `- Plugin yang dicentang otomatis masuk ke MCP Pack sesuai profil aktif.\n` +
+          `- Startup timeout disarankan 30s agar cold-start venv Python tidak terputus.`;
+      });
+
+      /* Command Palette shortcuts */
+      $("#open-palette-btn").addEventListener("click", () => {
+        renderPalette("");
+        $("#palette-dialog").showModal();
+        $("#palette-search").value = "";
+        $("#palette-search").focus();
+      });
+      $("#palette-search").addEventListener("input", (e) => renderPalette(e.target.value));
+
+      window.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          renderPalette("");
+          $("#palette-dialog").showModal();
+          $("#palette-search").value = "";
+          $("#palette-search").focus();
+        }
+      });
+
+      /* Initial Render */
+      addAgentTurn({
+        userText: "Cek plugin di device dan siapkan NotebookAir untuk workspace @penelitian.",
+        sourceLabel: "User Prompt",
+        pluginTitle: "NotebookAir",
+        sourceRepo: "builtin:airlock-notebook",
+        cmdPreview: "uv run --no-sync --project ...\\.venv python ...\\notebook_mcp.py",
+        targetPluginId: "airlock-notebook"
+      });
+      // Mark the initial intro turn already installed so checklist reflects it, while keeping demo ready
+      state.chatMessages[0].state = "installed";
+
+      renderSidebarCounts();
+      renderPlugins();
+      renderServers();
+      renderSkills();
+      renderAgentChat();
+      renderBridge();
+      renderMonitor();
+      renderUpdateDialog();
+
+      try {
+        const hidden = localStorage.getItem(HIDE_HOWTO_KEY) === "1";
+        $("#howto-dont-show").checked = hidden;
+        if (!hidden) {
+          $("#howto-dialog").showModal();
+        }
+      } catch (_) {
+        $("#howto-dialog").showModal();
+      }
+    })();
+  </script>
+</body>
+</html>

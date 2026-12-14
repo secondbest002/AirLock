@@ -381,26 +381,33 @@
         <main class="main-canvas">
           <!-- VIEW 2: MCP BRIDGE & SECURITY -->
           <section id="panel-bridge" role="tabpanel" aria-labelledby="tab-btn-bridge" class="view-panel active">
-            <div class="view-header bridge-view-header">
-              <div>
-                <div class="title-pill-row">
-                  <h1 id="heading-bridge" class="view-title" tabindex="-1">MCP Bridge</h1>
-                  <span id="bridge-server-pill" class="bridge-status-inline">
-                    <span class="bridge-status-dot" aria-hidden="true"></span>
-                    <span id="bridge-server-status-text">Offline</span>
-                  </span>
-                  <span class="bridge-meta-sep" aria-hidden="true">·</span>
-                  <span id="bridge-webmcp-profile-badge" class="bridge-meta-text">Compact (9 tools)</span>
+            <div class="view-header bridge-view-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
                 </div>
-                <p class="view-subtitle">Embedded HTTP JSON-RPC 2.0 server, remote tunnel exposure, and OAuth 2.1 access control.</p>
+                <div class="core-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-bridge" class="view-title" tabindex="-1">MCP Bridge</h1>
+                    <span class="bridge-status-pill-group">
+                      <span id="bridge-server-pill" class="bridge-status-inline">
+                        <span class="bridge-status-dot" aria-hidden="true"></span>
+                        <span id="bridge-server-status-text">Offline</span>
+                      </span>
+                      <span class="bridge-meta-sep" aria-hidden="true">·</span>
+                      <span id="bridge-webmcp-profile-badge" class="bridge-meta-text">Compact (9 tools)</span>
+                    </span>
+                  </div>
+                  <p class="view-subtitle">Embedded HTTP JSON-RPC 2.0 server, remote tunnel exposure, and OAuth 2.1 access control.</p>
+                </div>
               </div>
-              <div class="btn-row">
-                <button id="btn-self-diag" type="button" class="btn btn-secondary">Self-Test</button>
-                <button id="btn-toggle-server" type="button" class="btn btn-mono-primary">Start Server</button>
+              <div class="btn-row pack-unified-actions">
+                <button id="btn-self-diag" type="button" class="btn btn-secondary btn-xs">Self-Test</button>
+                <button id="btn-toggle-server" type="button" class="btn btn-mono-primary btn-xs">Start Server</button>
               </div>
             </div>
 
-            <!-- Full-Width Horizontal Underline Sub-Tabs + Inline Telemetry -->
+            <!-- Full-Width Horizontal Underline Sub-Tabs -->
             <div class="subtab-bar bridge-subtab-bar">
               <div class="bridge-subtab-list" role="tablist" aria-label="MCP Bridge sections">
                 <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="bridge" data-subtab-key="connection">
@@ -416,13 +423,6 @@
                   OAuth Clients
                   <span id="bridge-oauth-count" class="subtab-count">0</span>
                 </button>
-              </div>
-              <div class="bridge-inline-telemetry" aria-label="Bridge live metrics">
-                <span id="pipe-client-val">0 reqs</span>
-                <span class="bridge-meta-sep" aria-hidden="true">·</span>
-                <span id="pipe-client-sub">0 OAuth</span>
-                <span class="bridge-meta-sep" aria-hidden="true">·</span>
-                <span id="pipe-ws-val">@workspace</span>
               </div>
             </div>
 
@@ -861,14 +861,21 @@
 
           <!-- VIEW 3: HUB & TOOLS -->
           <section id="panel-hub" role="tabpanel" aria-labelledby="tab-btn-hub" class="view-panel">
-            <div class="view-header">
-              <div>
-                <h1 id="heading-hub" class="view-title" tabindex="-1">Hub &amp; Smart Tools</h1>
-                <p id="hub-tools-subtitle" class="view-subtitle">Aggregate downstream MCP servers (<code class="md-inline-code">namespace__tool</code>), manage plugins &amp; skills, and test token-efficient tools.</p>
+            <div class="view-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+                </div>
+                <div class="core-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-hub" class="view-title" tabindex="-1">Hub &amp; Smart Tools</h1>
+                  </div>
+                  <p id="hub-tools-subtitle" class="view-subtitle">Aggregate downstream MCP servers (<code class="md-inline-code">namespace__tool</code>), manage plugins &amp; skills, and test token-efficient tools.</p>
+                </div>
               </div>
-              <div class="btn-row">
-                <button id="btn-install-plugin" type="button" class="btn btn-secondary">+ Install Plugin</button>
-                <button id="btn-add-mcp" type="button" class="btn btn-primary">+ Add MCP Server</button>
+              <div class="btn-row pack-unified-actions">
+                <button id="btn-install-plugin" type="button" class="btn btn-secondary btn-xs">+ Install Plugin</button>
+                <button id="btn-add-mcp" type="button" class="btn btn-primary btn-xs">+ Add MCP Server</button>
               </div>
             </div>
 
@@ -882,15 +889,15 @@
                 <span id="hub-builtin-count" class="subtab-count">0</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="skills">
-                Skills Catalog
+                Skills
                 <span id="hub-skills-count" class="subtab-count">0</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="plugins">
-                Installed Plugins
+                Plugins
                 <span id="hub-plugins-count" class="subtab-count">0</span>
               </button>
               <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="hub" data-subtab-key="memory">
-                Memory Ledger
+                Memory
                 <span id="hub-memory-count" class="subtab-count">0</span>
               </button>
             </div>
@@ -899,6 +906,12 @@
               <!-- SUBTAB 1: DOWNSTREAM AGGREGATOR + SPLIT SIMULATOR -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="aggregator">
                 <div class="hub-aggregator-wrap">
+                  <div class="section-hdr-row hub-card-hdr">
+                    <div>
+                      <h2 class="card-heading">Downstream MCP Servers</h2>
+                      <p class="card-desc">Lazy-loaded stdio &amp; HTTP MCP servers aggregated under <code class="md-inline-code">namespace__tool</code>.</p>
+                    </div>
+                  </div>
                   <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Downstream MCP servers">
                     <table class="traffic-table hub-table hub-table-downstream">
                       <colgroup>
@@ -1198,15 +1211,20 @@
 
           <!-- VIEW 4: LIVE MONITOR -->
           <section id="panel-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" class="view-panel">
-            <div class="view-header">
-              <div>
-                <div class="title-pill-row">
-                  <h1 id="heading-monitor" class="view-title" tabindex="-1">Live Monitor</h1>
-                  <span id="traffic-count-label" class="badge badge-muted">0 requests</span>
+            <div class="view-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
                 </div>
-                <p class="view-subtitle">Monitor real-time HTTP JSON-RPC requests (click a row for Payload Inspector) &amp; async background jobs.</p>
+                <div class="core-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-monitor" class="view-title" tabindex="-1">Live Monitor</h1>
+                    <span id="traffic-count-label" class="badge badge-muted">0 requests</span>
+                  </div>
+                  <p class="view-subtitle">Monitor real-time HTTP JSON-RPC requests (click a row for Payload Inspector) &amp; async background jobs.</p>
+                </div>
               </div>
-              <div class="filter-bar">
+              <div class="filter-bar pack-unified-actions">
                 <label for="traffic-filter-input" class="sr-only">Filter traffic HTTP</label>
                 <input id="traffic-filter-input" type="search" class="mono-input filter-input" placeholder="Filter RPC, method, or note..." />
                 <label for="traffic-status-filter" class="sr-only">Filter status HTTP</label>
@@ -1219,68 +1237,83 @@
               </div>
             </div>
 
-            <div class="monitor-stack">
-              <!-- Compact KPI + 24-Bucket Histogram Sparkline Band -->
-              <div id="monitor-telemetry-hero" class="monitor-telemetry-band">
-                <div id="monitor-signal-strip" class="monitor-signal-strip">
-                  <div class="monitor-strip-metrics">
-                    <div class="monitor-kv">
-                      <span class="kv-label">REQUESTS</span>
-                      <code id="mon-kpi-requests" class="monitor-kv-val">0</code>
-                    </div>
-                    <div class="monitor-kv">
-                      <span class="kv-label">AVG LATENCY</span>
-                      <code id="mon-kpi-latency" class="monitor-kv-val">0 ms</code>
-                    </div>
-                    <div class="monitor-kv">
-                      <span class="kv-label">ERROR RATE</span>
-                      <code id="mon-kpi-err-rate" class="monitor-kv-val">0.0%</code>
-                    </div>
-                    <div class="monitor-kv">
-                      <span class="kv-label">ACTIVE JOBS</span>
-                      <code id="mon-kpi-active-jobs" class="monitor-kv-val">0</code>
+            <div class="subtab-bar monitor-subtab-bar" role="tablist" aria-label="Live Monitor sections">
+              <button type="button" role="tab" class="subtab-btn active" aria-selected="true" tabindex="0" data-subtab-group="monitor" data-subtab-key="traffic">
+                Traffic Stream
+              </button>
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="monitor" data-subtab-key="jobs">
+                Background Jobs
+              </button>
+              <button type="button" role="tab" class="subtab-btn" aria-selected="false" tabindex="-1" data-subtab-group="monitor" data-subtab-key="lsp">
+                Active LSP
+              </button>
+            </div>
+
+            <div class="subpanel-scroll monitor-subpanel-scroll">
+              <!-- SUBTAB 1: TRAFFIC STREAM -->
+              <section class="subpanel monitor-stack" role="tabpanel" data-subpanel-group="monitor" data-subpanel-key="traffic">
+                <!-- Compact KPI + 24-Bucket Histogram Sparkline Band -->
+                <div id="monitor-telemetry-hero" class="monitor-telemetry-band">
+                  <div id="monitor-signal-strip" class="monitor-signal-strip">
+                    <div class="monitor-strip-metrics">
+                      <div class="monitor-kv">
+                        <span class="kv-label">REQUESTS</span>
+                        <code id="mon-kpi-requests" class="monitor-kv-val">0</code>
+                      </div>
+                      <div class="monitor-kv">
+                        <span class="kv-label">AVG LATENCY</span>
+                        <code id="mon-kpi-latency" class="monitor-kv-val">0 ms</code>
+                      </div>
+                      <div class="monitor-kv">
+                        <span class="kv-label">ERROR RATE</span>
+                        <code id="mon-kpi-err-rate" class="monitor-kv-val">0.0%</code>
+                      </div>
+                      <div class="monitor-kv">
+                        <span class="kv-label">ACTIVE JOBS</span>
+                        <code id="mon-kpi-active-jobs" class="monitor-kv-val">0</code>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div class="sparkline-panel">
-                  <div class="sparkline-head">
-                    <span class="kv-label">TRAFFIC ACTIVITY · 24 BUCKETS</span>
-                    <div class="sparkline-kpis">
-                      <span id="spark-peak-label" class="spark-kpi">Peak 0</span>
-                      <span id="spark-avg-ms-label" class="spark-kpi">Avg 0ms</span>
-                      <span id="spark-err-rate-label" class="spark-kpi">0 err</span>
+                  <div class="sparkline-panel">
+                    <div class="sparkline-head">
+                      <span class="kv-label">TRAFFIC ACTIVITY · 24 BUCKETS</span>
+                      <div class="sparkline-kpis">
+                        <span id="spark-peak-label" class="spark-kpi">Peak 0</span>
+                        <span id="spark-avg-ms-label" class="spark-kpi">Avg 0ms</span>
+                        <span id="spark-err-rate-label" class="spark-kpi">0 err</span>
+                      </div>
                     </div>
+                    <svg id="traffic-sparkline" class="traffic-sparkline-svg" viewBox="0 0 240 36" role="img" aria-label="Live HTTP traffic sparkline"></svg>
                   </div>
-                  <svg id="traffic-sparkline" class="traffic-sparkline-svg" viewBox="0 0 240 36" role="img" aria-label="Live HTTP traffic sparkline"></svg>
                 </div>
-              </div>
 
-              <!-- Primary HTTP Traffic Stream -->
-              <div class="monitor-table-section">
-                <div class="traffic-table-wrap monitor-traffic-wrap">
-                  <table class="traffic-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Time</th>
-                        <th scope="col">Method</th>
-                        <th scope="col">Path / RPC</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Duration</th>
-                        <th scope="col">Note</th>
-                      </tr>
-                    </thead>
-                    <tbody id="http-traffic-body">
-                      <tr>
-                        <td colspan="6" class="traffic-empty">No HTTP traffic recorded in this session.</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <!-- Primary HTTP Traffic Stream -->
+                <div class="monitor-table-section">
+                  <div class="traffic-table-wrap monitor-traffic-wrap">
+                    <table class="traffic-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Time</th>
+                          <th scope="col">Method</th>
+                          <th scope="col">Path / RPC</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Duration</th>
+                          <th scope="col">Note</th>
+                        </tr>
+                      </thead>
+                      <tbody id="http-traffic-body">
+                        <tr>
+                          <td colspan="6" class="traffic-empty">No HTTP traffic recorded in this session.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              </section>
 
-              <!-- Bottom 2-Column Split: Background Command Jobs & Active LSP Servers -->
-              <div class="monitor-bottom-split">
-                <section id="jobs-monitor-card" class="monitor-subpanel">
+              <!-- SUBTAB 2: BACKGROUND COMMAND JOBS -->
+              <section class="subpanel" role="tabpanel" data-subpanel-group="monitor" data-subpanel-key="jobs" hidden>
+                <div id="jobs-monitor-card" class="monitor-subpanel monitor-tab-card">
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Background Command Jobs</h2>
@@ -1294,9 +1327,12 @@
                   <div id="jobs-body" class="jobs-card-list" role="region" aria-label="Background command jobs">
                     <div class="traffic-empty">No background command jobs running yet.</div>
                   </div>
-                </section>
+                </div>
+              </section>
 
-                <section class="monitor-subpanel monitor-subpanel-bordered">
+              <!-- SUBTAB 3: ACTIVE LSP SERVERS -->
+              <section class="subpanel" role="tabpanel" data-subpanel-group="monitor" data-subpanel-key="lsp" hidden>
+                <div class="monitor-subpanel monitor-subpanel-bordered monitor-tab-card">
                   <div class="section-hdr-row">
                     <div>
                       <h2 class="card-heading">Active LSP Servers (On-Demand)</h2>
@@ -1307,29 +1343,42 @@
                   <div id="lsp-servers-list" class="lsp-strip-list">
                     <div class="traffic-empty">No active LSP servers (lazy spawned when <code class="md-inline-code">lsp_*</code> tools are called).</div>
                   </div>
-                </section>
-              </div>
+                </div>
+              </section>
             </div>
           </section>
 
           <!-- VIEW 5: DIFF & AUDIT (Full-Height 2-Pane Workbench) -->
           <section id="panel-audit" role="tabpanel" aria-labelledby="tab-btn-audit" class="view-panel">
+            <div class="view-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+                </div>
+                <div class="core-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-audit" class="view-title" tabindex="-1">Diff &amp; Audit</h1>
+                  </div>
+                  <p class="view-subtitle">Revertable SHA-256 file snapshots, restore points, and visual unified/split diff inspector.</p>
+                </div>
+              </div>
+              <div class="btn-row pack-unified-actions">
+                <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs audit-hdr-btn" popovertarget="rp-popover" title="Manage named restore points">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                  <span>Restore Point</span>
+                </button>
+                <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs audit-hdr-btn">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65"/><path d="M13.5 3v2.8h-2.8"/></svg>
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
             <div class="audit-layout">
               <div class="audit-list-pane">
                 <div class="pane-header audit-pane-header">
                   <div class="audit-pane-title-group">
-                    <h1 id="heading-audit" class="card-heading" tabindex="-1">Audit Trail</h1>
+                    <h2 class="card-heading">Audit Trail</h2>
                     <p class="card-desc">SHA-256 snapshot rollback</p>
-                  </div>
-                  <div class="btn-row audit-pane-actions">
-                    <button id="btn-toggle-rp-popover" type="button" class="btn btn-secondary btn-xs audit-hdr-btn" popovertarget="rp-popover" title="Manage named restore points">
-                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-                      <span>Point</span>
-                    </button>
-                    <button id="btn-refresh-audit" type="button" class="btn btn-secondary btn-xs audit-hdr-btn">
-                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65"/><path d="M13.5 3v2.8h-2.8"/></svg>
-                      <span>Refresh</span>
-                    </button>
                   </div>
                 </div>
                 <div class="audit-filter-stack">
@@ -1409,17 +1458,22 @@
 
           <!-- VIEW 6: TASK AUTOMATIONS -->
           <section id="panel-automations" role="tabpanel" aria-labelledby="tab-btn-automations" class="view-panel">
-            <div class="view-header">
-              <div>
-                <div class="title-pill-row">
-                  <h1 id="heading-automations" class="view-title" tabindex="-1">Task Automations</h1>
-                  <span id="auto-summary-badge" class="badge badge-muted">0 active</span>
+            <div class="view-header pack-unified-header">
+              <div class="pack-unified-left">
+                <div class="pack-icon-tile" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
                 </div>
-                <p class="view-subtitle">Cron schedules, intervals, and incoming webhooks with 2-tier execution (0-token shell/MCP or Antigravity <code>agy -p</code>).</p>
+                <div class="core-title-block">
+                  <div class="title-pill-row">
+                    <h1 id="heading-automations" class="view-title" tabindex="-1">Task Automations</h1>
+                    <span id="auto-summary-badge" class="badge badge-muted">0 active</span>
+                  </div>
+                  <p class="view-subtitle">Cron schedules, intervals, and incoming webhooks with 2-tier execution (0-token shell/MCP or Antigravity <code>agy -p</code>).</p>
+                </div>
               </div>
-              <div class="btn-row">
-                <button id="btn-refresh-automations" type="button" class="btn btn-secondary">Refresh</button>
-                <button id="btn-new-automation" type="button" class="btn btn-primary">+ New Automation</button>
+              <div class="btn-row pack-unified-actions">
+                <button id="btn-refresh-automations" type="button" class="btn btn-secondary btn-xs">Refresh</button>
+                <button id="btn-new-automation" type="button" class="btn btn-primary btn-xs">+ New Automation</button>
               </div>
             </div>
 
@@ -1516,6 +1570,10 @@
                 </div>
               </div>
               <div class="btn-row codeair-actions pack-unified-actions">
+                <button id="btn-codeair-tools" type="button" class="btn btn-secondary btn-xs pack-tools-btn" aria-expanded="false" aria-controls="codeair-tools-drawer">
+                  <span>Tools</span>
+                  <span id="codeair-tools-count" class="subtab-count">0</span>
+                </button>
                 <button id="btn-codeair-copy-url" type="button" class="btn btn-secondary btn-xs pack-icon-btn" aria-label="Copy WebMCP URL" data-tooltip="Copy WebMCP URL">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                 </button>
@@ -1526,6 +1584,8 @@
               </div>
             </div>
 
+            <div id="codeair-tools-drawer" class="pack-tools-drawer" hidden></div>
+
             <div class="subtab-bar codeair-subtab-bar">
               <div id="codeair-subtabs" class="codeair-subtab-list" role="tablist" focusgroup="tablist nomemory" aria-label="CodeAir sections">
                 <button type="button" role="tab" class="subtab-btn active" data-codeair-subtab="overview" aria-selected="true" focusgroupstart>Overview</button>
@@ -1533,9 +1593,7 @@
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="lsp" aria-selected="false">LSP &amp; Symbols</button>
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="jobs" aria-selected="false">Jobs</button>
                 <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="checkpoints" aria-selected="false">Checkpoints</button>
-                <button type="button" role="tab" class="subtab-btn" data-codeair-subtab="tools" aria-selected="false">Tools <span id="codeair-tools-count" class="subtab-count">0</span></button>
               </div>
-              <span id="codeair-status-pill" class="codeair-status-pill">LSP: Idle · 0 Workspaces</span>
             </div>
 
             <div id="codeair-body" class="codeair-body"></div>
