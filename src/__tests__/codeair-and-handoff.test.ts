@@ -450,4 +450,49 @@ describe("BP-27 CodeAir Native Studio, Cross-Pack Handoff Modal & Audit Pack Fil
       .click();
     expect(listEl.querySelectorAll(".audit-item").length).toBe(2);
   });
+
+  it("updates CodeAir workspace guardrail via update_workspace and passes inherit on reset", async () => {
+    const snap = makeSnapshot();
+    const updatedSnap = {
+      ...snap,
+      workspaces: [{ ...snap.workspaces[0], guardrail_override: "safe_edit", effective_guardrail: "safe_edit" }],
+    } as DashboardSnapshot;
+    const onSnapshot = vi.fn();
+    invokeMock.mockResolvedValue(updatedSnap);
+
+    initCodeAirView(() => snap, onSnapshot, vi.fn().mockResolvedValue(undefined));
+    renderCodeAirView(snap);
+
+    document.querySelector<HTMLButtonElement>('[data-codeair-subtab="workspaces"]')!.click();
+    const guardSel = document.querySelector<HTMLSelectElement>("select.codeair-guard-select")!;
+    expect(guardSel).toBeTruthy();
+
+    guardSel.value = "safe_edit";
+    guardSel.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("update_workspace", {
+        id: "ws_1",
+        alias: null,
+        enabled: null,
+        guardrailOverride: "safe_edit",
+        allowSensitiveOverride: null,
+        pinned: null,
+      });
+    });
+    expect(onSnapshot).toHaveBeenCalledWith(updatedSnap);
+
+    invokeMock.mockClear();
+    guardSel.value = "";
+    guardSel.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("update_workspace", {
+        id: "ws_1",
+        alias: null,
+        enabled: null,
+        guardrailOverride: "inherit",
+        allowSensitiveOverride: null,
+        pinned: null,
+      });
+    });
+  });
 });

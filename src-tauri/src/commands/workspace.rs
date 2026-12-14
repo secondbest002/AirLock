@@ -1,22 +1,12 @@
-#![allow(unused_imports)]
-use crate::config::{AppConfig, DownstreamMcpConfig};
-use crate::mcp_server::DiagnosticReport;
-use crate::state::{AppState, DashboardSnapshot, OAuthDecision, ToolApprovalDecision};
+use crate::state::{AppState, DashboardSnapshot};
 use crate::workspace::{
     default_alias_for_path, ensure_unique_alias, normalize_clean_path, paths_equal,
     resolve_workspace, valid_guardrail_value, WorkspaceProfile,
 };
-use crate::{
-    artifacts, checkpoints, handoff, hooks, jobs, mcp_hub, mcp_server, oauth, plugins, secrets,
-    security, skills, tools, tunnel, updater,
-};
-use serde_json::Value;
-use std::collections::HashMap;
+use crate::{checkpoints, handoff, hooks, security};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::{Emitter, Manager, State};
+use tauri::State;
 
 #[tauri::command]
 pub async fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> Result<DashboardSnapshot, String> {

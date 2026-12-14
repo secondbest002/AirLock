@@ -1057,7 +1057,7 @@ export function resetPackHostForTests(): void {
   emptyPlaceholderEl = null;
   initialized = false;
   getSnapRef = () => null;
-  if (getActiveTab() !== "agent") {
-    switchTab("agent");
+  if (getActiveTab() !== "bridge") {
+    switchTab("bridge");
   }
 }

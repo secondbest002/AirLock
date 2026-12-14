@@ -34,15 +34,15 @@ function setupPackHostDom(): void {
     <div id="toast-stack"></div>
     <nav class="rail-nav">
       <div id="rail-indicator" class="rail-indicator"></div>
-      <button id="tab-btn-agent" class="rail-btn active" data-tab="agent" aria-selected="true"></button>
+      <button id="tab-btn-bridge" class="rail-btn active" data-tab="bridge" aria-selected="true"></button>
       <button id="tab-btn-hub" class="rail-btn" data-tab="hub" aria-selected="false"></button>
     </nav>
     <div id="rail-apps-section" class="rail-apps" hidden>
       <span id="rail-apps-count" class="rail-pill">0</span>
       <div id="rail-apps-list" class="rail-apps-list" role="tablist"></div>
     </div>
-    <section id="panel-agent" class="view-panel active">
-      <h1 id="heading-agent" tabindex="-1">Local Agent</h1>
+    <section id="panel-bridge" class="view-panel active">
+      <h1 id="heading-bridge" tabindex="-1">MCP Bridge</h1>
     </section>
     <section id="panel-hub" class="view-panel">
       <h1 id="heading-hub" tabindex="-1">Hub</h1>
@@ -163,7 +163,7 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
     );
   });
 
-  it("updates sidebar Apps dynamically and unmounts + returns to agent tab on disable/uninstall", () => {
+  it("updates sidebar Apps dynamically and unmounts + returns to bridge tab on disable/uninstall", () => {
     // 0 UI plugins -> Apps hidden
     latestSnap = makeSnapshot([]);
     renderPackHostView(latestSnap);
@@ -190,7 +190,7 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
     expect(iframe!.getAttribute("sandbox")).not.toContain("allow-same-origin");
     expect(iframe!.getAttribute("referrerpolicy")).toBe("no-referrer");
 
-    // Disable active plugin -> iframe unmounts, Apps hides, tab reverts to agent
+    // Disable active plugin -> iframe unmounts, Apps hides, tab reverts to bridge
     latestSnap = makeSnapshot([makeUiPlugin({ enabled: false })]);
     renderPackHostView(latestSnap);
     expect(section.hidden).toBe(true);

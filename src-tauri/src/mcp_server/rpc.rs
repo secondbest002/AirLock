@@ -130,7 +130,6 @@ async fn build_mcp_initialize_instructions(
     profile: McpToolProfile,
     execution_mode: WebMcpExecutionMode,
     pinned_ws: Option<&str>,
-    enable_delegation: bool,
     expose_skills: bool,
     pack_policy: &crate::plugins::PackPolicy,
 ) -> String {
@@ -188,11 +187,6 @@ async fn build_mcp_initialize_instructions(
 
     const MAX_INIT_INSTRUCTIONS_CHARS: usize = 820;
 
-    let delegate_line = if enable_delegation {
-        "\n4. DELEGATE: Offload deep sweeps to `delegate_local_agent(mode='read_only')`."
-    } else {
-        ""
-    };
     let skills_first_line = if expose_skills {
         "1. SKILLS FIRST: Call `list_skills(compact=true)` -> `load_skill(name)` before UI/arch/debug/CI tasks."
     } else {
@@ -236,23 +230,17 @@ async fn build_mcp_initialize_instructions(
             } else {
                 "1. GROUNDED WORKFLOW: Follow domain playbooks and cite provenance."
             };
-            let domain_delegate_line =
-                if enable_delegation && pack_policy.allows_builtin("delegate_local_agent") {
-                    "\n4. DELEGATE: Offload heavy verification via `delegate_local_agent(mode='read_only')`."
-                } else {
-                    ""
-                };
             let body_lines = if !*has_active_provider {
                 format!(
                     "WARNING: No enabled plugin/MCP server is registered for pack '{pack_id}'. Enable it in AirLock -> Plugins, then reconnect.\n\
                     {domain_skills_line}\n\
-                    2. WORKSPACE & STATE: `list_workspaces`, `session_checkpoint`, `memory_ops`.{domain_delegate_line}"
+                    2. WORKSPACE & STATE: `list_workspaces`, `session_checkpoint`, `memory_ops`."
                 )
             } else {
                 format!(
                     "{domain_skills_line}\n\
                     2. DOMAIN TOOLS: Use `{pack_id}` MCP tools + `list_workspaces`.\n\
-                    3. STATE & HANDOFF: Save `session_checkpoint(op='save', stage=...)` & `memory_ops`.{domain_delegate_line}"
+                    3. STATE & HANDOFF: Save `session_checkpoint(op='save', stage=...)` & `memory_ops`."
                 )
             };
             format!(
@@ -272,14 +260,14 @@ async fn build_mcp_initialize_instructions(
                     Active workspace(s): {ws_summary}.\n\
                     {skills_first_line}\n\
                     2. INSPECT & EDIT: `batch_inspect` (parallel reads); `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`).\n\
-                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}{delegate_line}"
+                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}"
                 ),
                 McpToolProfile::Full => format!(
                     "AIRLOCK MCP PROTOCOL (Profile: full{mode_tag}{pack_tag}):\n\
                     Active workspace(s): {ws_summary}.\n\
                     {skills_first_line}\n\
                     2. INSPECT & EDIT: `batch_inspect` (parallel reads); `multi_surgical_edit` (`post_check_lsp: true`, `verify_command`).\n\
-                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}{delegate_line}"
+                    3. JOBS & HANDOFF: `run_command` (auto-promotes {auto_promote_secs}s; poll {poll_wait_secs}s; never `sleep`); `session_checkpoint`. {handoff_clause}"
                 ),
             }
         }
@@ -511,7 +499,6 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 ctx.tool_profile,
                 ctx.execution_mode,
                 pinned_ws,
-                false,
                 expose_skills,
                 &pack_policy,
             )
@@ -1105,7 +1092,6 @@ mod init_instructions_tests {
             WebMcpExecutionMode::Chat,
             None,
             true,
-            true,
             &unscoped,
         )
         .await;
@@ -1135,7 +1121,6 @@ mod init_instructions_tests {
             WebMcpExecutionMode::Chat,
             None,
             true,
-            true,
             &unscoped,
         )
         .await;
@@ -1144,7 +1129,6 @@ mod init_instructions_tests {
             McpToolProfile::Compact,
             WebMcpExecutionMode::Task,
             None,
-            true,
             true,
             &unscoped,
         )
@@ -1575,7 +1559,6 @@ mod init_instructions_tests {
                   "list_skills",
                   "load_skill",
                   "read_skill_resource",
-                  "delegate_local_agent",
                   "session_checkpoint",
                   "memory_ops"
                 ]
@@ -1619,7 +1602,6 @@ mod init_instructions_tests {
                     "list_skills".to_string(),
                     "load_skill".to_string(),
                     "read_skill_resource".to_string(),
-                    "delegate_local_agent".to_string(),
                     "session_checkpoint".to_string(),
                     "memory_ops".to_string(),
                 ],

@@ -1016,7 +1016,7 @@ Follow this 4-stage discipline strictly in WebMCP sessions so context stays shar
 
 ## Stage 1 — `inspect` (Multi-Turn Exploration)
 1. Call `list_skills` first and `load_skill(name)` for every domain/architecture/debugging skill matching the task.
-2. Explore using parallel `batch_inspect` calls (or `delegate_local_agent(mode="read_only")` for broad sweeps).
+2. Explore using parallel `batch_inspect` and `smart_search` calls.
 3. If the target surface is large, split inspection cleanly across turns by subsystem. Do NOT modify product code or write blueprints yet.
 4. Each turn: report verified files/symbols, list remaining areas (if any), and close with 2-4 choices (e.g. inspect next area / proceed to blueprint list / save checkpoint & handoff prompts).
 
@@ -1054,7 +1054,7 @@ Operate in autonomous milestone mode: complete one full deliverable or verificat
 
 ## Playbook 1 — Deep Research & Blueprint (`stage="blueprint"`)
 1. Call `list_skills` and `load_skill` for relevant planning/architecture/domain skills.
-2. Map the codebase concurrently with `batch_inspect` and `lsp_query` (or `delegate_local_agent(mode="read_only")` for broad sweeps) to verify exact file paths, symbols, and invariants.
+2. Map the codebase concurrently with `batch_inspect` and `lsp_query` to verify exact file paths, symbols, and invariants.
 3. Write the complete blueprint document(s) under `.gemini/blueprints/` with concrete signatures, failure modes, and verification commands.
 4. Save `session_checkpoint(op="save", stage="blueprint", goal=..., blueprint_path=..., blueprint_paths=[...], recommended_skills=[...], decisions=[...], completed=[...], next_steps=[...])` so `.airlock/HANDOFF.md` is ready for Antigravity takeover.
 

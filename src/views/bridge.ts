@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   $,
-  activateSubTab,
   copyToClipboard,
   initSubTabs,
   maskToken,
@@ -55,48 +54,8 @@ export { updateJobIncremental };
 let secretsVisible = false;
 let trafficSearchQuery = "";
 let trafficStatusFilter = "all";
-let lastPulseAt = 0;
-let pulseClearTimer: number | null = null;
-const MIN_PULSE_GAP_MS = 180;
 
-function renderSignalPipeline(snap: DashboardSnapshot): void {
-  const pill = document.getElementById("pipeline-live-pill");
-  if (pill) {
-    pill.textContent = snap.server_running ? `ONLINE · :${snap.server_port}` : "OFFLINE";
-    pill.className = `badge ${snap.server_running ? "badge-ok" : "badge-muted"}`;
-  }
-
-  const tunnelLabel = snap.tunnel_running
-    ? snap.tunnel_url
-      ? "Tunnel ONLINE"
-      : "Tunnel STARTING"
-    : "Local Only";
-
-  const mounted = snap.workspaces ?? [];
-  const enabledWs = mounted.filter((w) => w.enabled);
-  const defWs = mounted.find((w) => w.is_default) ?? enabledWs[0] ?? null;
-  const defAlias = defWs ? defWs.alias : "workspace";
-  const lspCount = (snap.active_lsp_servers ?? []).length;
-
-  const transVal = document.getElementById("pipe-transport-val");
-  const transSub = document.getElementById("pipe-transport-sub");
-  if (transVal) transVal.textContent = `127.0.0.1:${snap.server_port}`;
-  if (transSub) transSub.textContent = tunnelLabel;
-
-  const sealVal = document.getElementById("pipe-seal-val");
-  const sealSub = document.getElementById("pipe-seal-sub");
-  if (sealVal) sealVal.textContent = snap.guardrail_mode.toUpperCase();
-  if (sealSub) {
-    sealSub.textContent = snap.allow_sensitive_reads
-      ? "Bearer + OAuth 2.1"
-      : "Bearer + OAuth · Guard ON";
-  }
-
-  const wsVal = document.getElementById("pipe-ws-val");
-  const wsSub = document.getElementById("pipe-ws-sub");
-  if (wsVal) wsVal.textContent = `@${defAlias}`;
-  if (wsSub) wsSub.textContent = `${enabledWs.length || 1} mounted · ${lspCount} LSP`;
-
+function renderMonitorActiveJobsKpi(snap: DashboardSnapshot): void {
   const monActiveJobs = document.getElementById("mon-kpi-active-jobs");
   if (monActiveJobs) {
     const runningCount = (snap.background_jobs ?? []).filter((j) => j.status === "running").length;
@@ -184,57 +143,6 @@ function renderTrafficSparkline(traffic: HttpTrafficEntry[]): void {
     nodes.push(rect);
   });
   svg.replaceChildren(...nodes);
-}
-
-function triggerPipelinePulse(entry: HttpTrafficEntry): void {
-  const now = performance.now();
-  if (now - lastPulseAt < MIN_PULSE_GAP_MS) return;
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  lastPulseAt = now;
-
-  const preview = entry.response_preview ?? "";
-  const pulseColor =
-    entry.status >= 400
-      ? "var(--status-danger)"
-      : preview.includes("AUTO_PROMOTED_TO_BACKGROUND_JOB") || preview.includes("[HARNESS_HINT:")
-        ? "var(--status-warn)"
-        : "var(--accent-fg)";
-
-  const pipelineEl = document.getElementById("airlock-signal-pipeline");
-  if (pipelineEl && pipelineEl.getBoundingClientRect().width > 0) {
-    const packetIds = ["conduit-packet-1", "conduit-packet-2", "conduit-packet-3"];
-    packetIds.forEach((id, idx) => {
-      const circle = document.getElementById(id);
-      if (!circle || typeof circle.animate !== "function") return;
-      circle.setAttribute("fill", pulseColor);
-      circle.animate(
-        [
-          { transform: "translateX(0px)", opacity: 0 },
-          { opacity: 1, offset: 0.16 },
-          { transform: "translateX(225px)", opacity: 0.95, offset: 0.84 },
-          { transform: "translateX(225px)", opacity: 0 },
-        ],
-        {
-          duration: 420,
-          delay: idx * 105,
-          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
-          fill: "none",
-        }
-      );
-    });
-  }
-
-  const pipeNodes = document.querySelectorAll<HTMLElement>(".pipeline-node, .conduit-node");
-  pipeNodes.forEach((n) => n.classList.add("is-pulsing"));
-  const monDot = document.getElementById("monitor-pulse-dot");
-  monDot?.classList.add("is-pulsing");
-  if (pulseClearTimer !== null) {
-    window.clearTimeout(pulseClearTimer);
-  }
-  pulseClearTimer = window.setTimeout(() => {
-    pipeNodes.forEach((n) => n.classList.remove("is-pulsing"));
-    monDot?.classList.remove("is-pulsing");
-  }, 520);
 }
 
 function renderSecrets(snap: DashboardSnapshot): void {
@@ -592,7 +500,6 @@ export function appendTrafficIncremental(
   }
 
   renderTrafficSparkline(snap ? snap.http_traffic : [entry]);
-  triggerPipelinePulse(entry);
 
   if (!matchesTrafficFilter(entry)) {
     return;
@@ -712,9 +619,6 @@ export function renderBridgeView(
     maxCharsInput.value = String(snap.webmcp_max_output_chars ?? 6000);
   }
   ($("toggle-webmcp-sse") as HTMLInputElement).checked = Boolean(snap.webmcp_sse_keepalive);
-  ($("toggle-webmcp-write-delegation") as HTMLInputElement).checked = Boolean(
-    snap.webmcp_allow_write_delegation
-  );
   ($("toggle-webmcp-expose-skills") as HTMLInputElement).checked = Boolean(
     snap.webmcp_expose_skills
   );
@@ -790,7 +694,7 @@ export function renderBridgeView(
   renderDownstreamMcps(snap.downstream_mcps ?? [], onSnapshot, snap.plugins ?? []);
   syncPlaygroundWorkspaces(snap);
   renderHttpTraffic(snap.http_traffic ?? []);
-  renderSignalPipeline(snap);
+  renderMonitorActiveJobsKpi(snap);
 }
 
 function renderGeminiDirectConnect(snap: DashboardSnapshot): void {
@@ -883,40 +787,6 @@ export function initBridgeView(
     if (!snap) return;
     const generated = generateClientPreset("antigravity", snap, false);
     await copyToClipboard(generated.content, "Antigravity mcp_config.json");
-  });
-
-  document.querySelectorAll<HTMLButtonElement>(".pipeline-node[data-pipeline-target], .conduit-node[data-pipeline-target]").forEach((node) => {
-    node.addEventListener("click", () => {
-      const target = node.dataset.pipelineTarget;
-      if (target === "client") {
-        if (isFullMode()) {
-          activateSubTab("bridge", "oauth");
-          document.getElementById("oauth-clients-body")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        } else {
-          activateSubTab("bridge", "connection");
-          document.getElementById("gemini-direct-connect")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }
-        return;
-      }
-      if (target === "transport") {
-        activateSubTab("bridge", "connection");
-        const portEl = document.getElementById("server-port-input");
-        portEl?.scrollIntoView({ behavior: "smooth", block: "center" });
-        portEl?.focus({ preventScroll: true });
-        return;
-      }
-      if (target === "seal") {
-        activateSubTab("bridge", "security");
-        const policyEl = document.getElementById("command-policy-select");
-        policyEl?.scrollIntoView({ behavior: "smooth", block: "center" });
-        policyEl?.focus({ preventScroll: true });
-        return;
-      }
-      if (target === "workspace") {
-        const wsBtn = document.getElementById("btn-recent-workspaces");
-        wsBtn?.click();
-      }
-    });
   });
 
   $("btn-toggle-server").addEventListener("click", async () => {
@@ -1161,16 +1031,6 @@ export function initBridgeView(
     );
   });
 
-  $("toggle-webmcp-write-delegation").addEventListener("change", async (e) => {
-    const enabled = (e.target as HTMLInputElement).checked;
-    await saveWebmcpSettings(
-      { webmcpAllowWriteDelegation: enabled },
-      enabled
-        ? "Local Agent write delegation (mode=execute) enabled."
-        : "Local Agent write delegation disabled (read_only mode only)."
-    );
-  });
-
   $("toggle-webmcp-expose-skills").addEventListener("change", async (e) => {
     const enabled = (e.target as HTMLInputElement).checked;
     await saveWebmcpSettings(
@@ -1238,7 +1098,6 @@ export function initBridgeView(
         webmcpRpcTimeoutSecs: rpcTimeoutSecs,
         webmcpMaxOutputChars: maxOutputChars,
         webmcpSseKeepalive: ($("toggle-webmcp-sse") as HTMLInputElement).checked,
-        webmcpAllowWriteDelegation: ($("toggle-webmcp-write-delegation") as HTMLInputElement).checked,
         webmcpExposeSkills: ($("toggle-webmcp-expose-skills") as HTMLInputElement).checked,
         webmcpSessionHarness: ($("toggle-webmcp-session-harness") as HTMLInputElement).checked,
         webmcpAutoVerifyOnEdit: ($("toggle-webmcp-auto-verify-edit") as HTMLInputElement).checked,

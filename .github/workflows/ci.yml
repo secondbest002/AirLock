@@ -65,9 +65,8 @@ jobs:
       - name: Cargo test (Tier 3 frontier features)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast,tier3-all -- code_mode dap_bridge pty_session test_discover_tools
 
-      - name: Cargo clippy (advisory)
-        continue-on-error: true
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Cargo clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   plugin-agent-reach:
     name: Agent Reach Plugin (Python Unit Tests)

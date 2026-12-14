@@ -43,3 +43,7 @@ __pycache__/
 
 # Airlock local state
 .airlock/
+
+# Local design mockups & legacy prototypes
+main designs/
+preview.html

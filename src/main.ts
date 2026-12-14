@@ -85,7 +85,7 @@ function getSnap(): DashboardSnapshot | null {
 
 function renderStatusbarMeta(snap: DashboardSnapshot): void {
   const guard = snap.allow_sensitive_reads ? "OFF" : "ON";
-  const builtinCount = snap.builtin_tools_count ?? 28;
+  const builtinCount = snap.builtin_tools_count ?? snap.builtin_tools?.length ?? 0;
   const toolsTotal = builtinCount + (snap.aggregated_tools_count ?? 0);
   $("statusbar-meta").textContent =
     `Port ${snap.server_port} · Guard ${guard} · ${toolsTotal} tools`;
@@ -210,15 +210,9 @@ function buildPaletteActions(): CommandPaletteAction[] {
     ...(full
       ? [
           {
-            id: "tab-agent",
-            label: "Open View: Local Agent",
-            hint: "Ctrl+1",
-            run: () => switchTab("agent"),
-          },
-          {
             id: "tab-automations",
             label: "Open View: Task Automations",
-            hint: "Ctrl+6",
+            hint: "Ctrl+5",
             run: () => switchTab("automations"),
           },
           {
@@ -233,7 +227,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
           {
             id: "tab-monitor",
             label: "Open View: Live Monitor",
-            hint: "Ctrl+4",
+            hint: "Ctrl+3",
             run: () => switchTab("monitor"),
           },
         ]
@@ -241,13 +235,13 @@ function buildPaletteActions(): CommandPaletteAction[] {
     {
       id: "tab-bridge",
       label: "Open View: MCP Bridge & Security",
-      hint: full ? "Ctrl+2" : "Ctrl+1",
+      hint: "Ctrl+1",
       run: () => switchTab("bridge"),
     },
     {
       id: "tab-hub",
       label: "Open View: Hub & Smart Tools",
-      hint: full ? "Ctrl+3" : "Ctrl+2",
+      hint: "Ctrl+2",
       run: () => switchTab("hub"),
     },
     {
@@ -262,7 +256,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     {
       id: "tab-audit",
       label: "Open View: Diff & Audit Log",
-      hint: full ? "Ctrl+5" : "Ctrl+3",
+      hint: full ? "Ctrl+4" : "Ctrl+3",
       run: () => switchTab("audit"),
     },
     {
@@ -543,12 +537,9 @@ function buildPaletteActions(): CommandPaletteAction[] {
 function buildWindowMaxIcon(maximized: boolean): SVGSVGElement {
   const svgNs = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNs, "svg");
-  svg.setAttribute("width", "11");
-  svg.setAttribute("height", "11");
   svg.setAttribute("viewBox", "0 0 12 12");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.2");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("width", "8");
   svg.setAttribute("height", "8");

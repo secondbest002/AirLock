@@ -181,7 +181,7 @@ fn main() {
             let state_for_tray = state_setup.clone();
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("Airlock — MCP Bridge & Local Agent");
+                .tooltip("Airlock — MCP Bridge & Studio");
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);

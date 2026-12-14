@@ -1153,7 +1153,7 @@ fn output_schema_for_tool(name: &str) -> Option<Value> {
 /// Returns built-in tool schemas filtered/shaped for the active connection profile.
 pub fn mcp_tools_list_for_profile(
     profile: McpToolProfile,
-    enable_delegation: bool,
+    _enable_delegation: bool,
     expose_skills: bool,
     is_webmcp: bool,
 ) -> Value {
@@ -1167,13 +1167,7 @@ pub fn mcp_tools_list_for_profile(
             .into_iter()
             .filter(|t| {
                 let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if is_webmcp && name == "spawn_subagent" {
-                    return false;
-                }
-                if name == "delegate_local_agent" && !(is_webmcp && enable_delegation) {
-                    return false;
-                }
-                true
+                !(is_webmcp && name == "spawn_subagent")
             })
             .collect(),
         McpToolProfile::Compact => {
@@ -1182,9 +1176,6 @@ pub fn mcp_tools_list_for_profile(
                     let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     if is_webmcp && name == "spawn_subagent" {
                         return false;
-                    }
-                    if name == "delegate_local_agent" {
-                        return is_webmcp && enable_delegation;
                     }
                     COMPACT_TOOLS.contains(&name) || (expose_skills && SKILL_TOOLS.contains(&name))
                 })
@@ -1358,7 +1349,6 @@ fn builtin_tool_meta(name: &str) -> Option<(&'static str, &'static str, &'static
         "load_skill" => Some(("Progressive load", "core", "skills", None)),
         "read_skill_resource" => Some(("Skill references", "core", "skills", None)),
         "spawn_subagent" => Some(("Local subagent", "core", "agent", None)),
-        "delegate_local_agent" => Some(("WebMCP delegation", "core", "agent", None)),
 
         // CodeAir Pack tools (software engineering)
         "batch_inspect" => Some(("Parallel inspect", "code", "inspect", None)),

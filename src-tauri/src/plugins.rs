@@ -663,7 +663,6 @@ pub const DEFAULT_NON_CODE_PACK_BUILTINS: &[&str] = &[
     "list_skills",
     "load_skill",
     "read_skill_resource",
-    "delegate_local_agent",
     "session_checkpoint",
     "memory_ops",
 ];

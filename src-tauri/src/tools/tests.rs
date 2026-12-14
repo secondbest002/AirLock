@@ -1806,7 +1806,7 @@ async fn test_to_mcp_content_json_and_webmcp_image_guard() {
     assert_eq!(stdio_out.extra_content.len(), 2);
 
     // 3. WebMCP with webmcp_allow_image_content=false strips Image, caches to .airlock/cache/,
-    // keeps ResourceLink, appends delegate_local_agent hint, and credits saved tokens
+    // keeps ResourceLink, appends WebMCP Image Guard hint, and credits saved tokens
     let fresh_out = ToolOutput::multimodal(
         "Screenshot captured",
         vec![
@@ -1838,7 +1838,8 @@ async fn test_to_mcp_content_json_and_webmcp_image_guard() {
         guarded.extra_content[0],
         ToolContentBlock::ResourceLink { .. }
     ));
-    assert!(guarded.text.contains("delegate_local_agent"));
+    assert!(guarded.text.contains("WebMCP Image Guard"));
+    assert!(!guarded.text.contains("delegate_local_agent"));
     assert!(guarded.text.contains(".airlock/cache/img_"));
     assert!(state.metrics.read().await.tokens_saved_total > 0);
 

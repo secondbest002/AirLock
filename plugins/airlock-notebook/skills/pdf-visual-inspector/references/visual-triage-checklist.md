@@ -21,5 +21,5 @@ Before accepting any visually extracted value:
 
 ## 3. Standalone Workspace Images (`.jpg` / `.png`)
 
-- Pass workspace-relative image paths directly to `delegate_local_agent(mode="read_only", image_paths=[...])`.
+- Open or inspect workspace-relative image paths directly with a vision-capable client or subagent (keep `include_base64=False` for agent tool calls when inspecting from disk).
 - Always state the exact filename in the citation: `[output_smartpls_bootstrapping.png (visual)]`.

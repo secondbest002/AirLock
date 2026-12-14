@@ -60,8 +60,17 @@ jobs:
       - name: Cargo test (core library & headless, without GUI ComCtl32 manifest)
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast
 
+      - name: Cargo test (Tier 3 frontier features)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast,tier3-all -- code_mode dap_bridge pty_session test_discover_tools
+
+      - name: Run Agent Reach plugin tests
+        run: python plugins/agent-reach/server/test_agent_reach_mcp.py -v
+
       - name: Run Airlock Notebook plugin tests
         run: uv run --frozen --directory plugins/airlock-notebook pytest -v
+
+      - name: Run Airlock Image plugin tests
+        run: uv run --frozen --directory plugins/airlock-image pytest -v
 
       - name: Build & Upload NSIS Installer to GitHub Release
         uses: tauri-apps/tauri-action@v1
@@ -71,11 +80,11 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Airlock v__VERSION__'
           releaseBody: |
-            Rilis Windows untuk **Airlock v__VERSION__** (dengan plugin `airlock-notebook` & multimodal vision guard).
+            Rilis Windows untuk **Airlock v__VERSION__** (Precision Studio, Domain Packs `CodeAir`, `NotebookAir`, & `ImageAir`).
 
             - **Installer (NSIS):** Unduh `*-setup.exe` untuk instalasi standar (data di `%USERPROFILE%\.smart-tauri-hub\`).
             - **True Portable (ZIP):** Unduh `*-windows-x64-portable.zip`, ekstrak, lalu jalankan `tauri-mcp-hub.exe` (seluruh data & cache WebView2 tersimpan di folder `airlock-data\`).
-            - **Plugin `airlock-notebook`:** Instal via tab Plugins dengan subfolder `plugins/airlock-notebook` (membutuhkan `uv`).
+            - **Bundled Packs:** `airlock-notebook`, `airlock-image`, `agent-reach`, `codebase-memory`, `greenci`, dan `scrapling` tersedia langsung di tab **Hub & Tools -> Plugins**.
           releaseDraft: ${{ github.event_name != 'workflow_dispatch' || inputs.release_draft }}
           prerelease: false
           args: '--bundles nsis'

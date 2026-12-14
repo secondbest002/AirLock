@@ -428,6 +428,33 @@ summary:focus-visible,
   background: var(--bg-elevated);
 }
 
+.cmdbar-hooks-btn {
+  -webkit-app-region: no-drag;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in oklab, var(--status-warn) 42%, var(--border-subtle));
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cmdbar-hooks-btn:hover {
+  border-color: var(--status-warn);
+  background: color-mix(in oklab, var(--status-warn) 18%, transparent);
+}
+
+.cmdbar-hooks-btn[hidden] {
+  display: none;
+}
+
+.cmdbar-hooks-btn:focus-visible {
+  outline: 1.5px solid var(--status-warn);
+  outline-offset: 2px;
+}
+
 .guardrail-track {
   position: relative;
   display: grid;

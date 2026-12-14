@@ -19,7 +19,7 @@
         document.documentElement.dataset.uiMode = uiMode === "full" ? "full" : "gemini";
       } catch {}
     </script>
-    <title>Airlock — MCP Bridge, Aggregator &amp; Local Agent</title>
+    <title>Airlock — MCP Bridge, Aggregator &amp; Studio</title>
     <link rel="icon" type="image/svg+xml" href="/airlock.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
@@ -73,6 +73,16 @@
         <div class="cmdbar-spacer" data-tauri-drag-region aria-hidden="true"></div>
 
         <div class="cmdbar-right">
+          <button
+            id="btn-hooks-trust"
+            type="button"
+            class="btn btn-xs cmdbar-hooks-btn"
+            aria-label="Inspect untrusted workspace hooks"
+            title="Workspace .airlock/hooks.json requires trust review"
+            hidden
+          >
+            Hooks: Untrusted
+          </button>
           <button
             id="btn-toggle-accent"
             type="button"
@@ -723,13 +733,6 @@
                         <span class="toggle-hint">Send SSE :keepalive comments every 6s for streaming clients.</span>
                       </div>
                       <input id="toggle-webmcp-sse" type="checkbox" class="tactile-switch" />
-                    </label>
-                    <label for="toggle-webmcp-write-delegation" class="bridge-matrix-cell">
-                      <div class="bridge-settings-meta">
-                        <span class="toggle-title">Local Agent Write Delegation</span>
-                        <span class="toggle-hint">Allow WebMCP to delegate code edits asynchronously (default OFF).</span>
-                      </div>
-                      <input id="toggle-webmcp-write-delegation" type="checkbox" class="tactile-switch" />
                     </label>
                     <label for="toggle-webmcp-expose-skills" class="bridge-matrix-cell">
                       <div class="bridge-settings-meta">
@@ -2170,7 +2173,7 @@
       <div class="modal-body">
         <div class="kv-grid">
           <div class="kv-item"><span class="kv-label">Command Palette</span><kbd class="palette-hint">Ctrl+K</kbd></div>
-          <div class="kv-item"><span class="kv-label">Switch Tabs (1–6)</span><kbd class="palette-hint">Ctrl+1..6</kbd></div>
+          <div class="kv-item"><span class="kv-label">Switch Tabs (1–5)</span><kbd class="palette-hint">Ctrl+1..5</kbd></div>
           <div class="kv-item"><span class="kv-label">Toggle Left Rail</span><kbd class="palette-hint">[</kbd></div>
           <div class="kv-item"><span class="kv-label">Cancel / Close</span><kbd class="palette-hint">Esc</kbd></div>
           <div class="kv-item"><span class="kv-label">Keyboard Shortcuts</span><kbd class="palette-hint">?</kbd></div>

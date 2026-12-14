@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Airlock — MCP Bridge, Aggregator & Local Agent",
+        "title": "Airlock — MCP Bridge, Aggregator & Studio",
         "width": 1180,
         "height": 780,
         "minWidth": 960,
@@ -30,7 +30,7 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "SmartMCP",
-    "shortDescription": "Airlock — Token-Efficient Desktop MCP Bridge, Aggregator & Local Coding Agent",
+    "shortDescription": "Airlock — Token-Efficient Desktop MCP Bridge, Aggregator & Domain Pack Studio",
     "longDescription": "Secure local MCP server, WebMCP optimization bridge, downstream MCP aggregator, and jailed coding agent orchestrator.",
     "icon": [
       "icons/32x32.png",

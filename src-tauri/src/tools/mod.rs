@@ -837,18 +837,13 @@ pub(crate) async fn apply_webmcp_output_guard(
             if stripped_count > 0 {
                 let kb = (stripped_bytes + 1023) / 1024;
                 let hint = if !cached_rel_paths.is_empty() {
-                    let quoted: Vec<String> = cached_rel_paths
-                        .iter()
-                        .map(|p| format!("\"{p}\""))
-                        .collect();
                     format!(
-                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Cached at: {}. Inspect via delegate_local_agent(action=\"start\", goal=\"...\", image_paths=[{}]).]",
-                        cached_rel_paths.join(", "),
-                        quoted.join(", ")
+                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Cached at: {}. Inspect the cached image file(s) locally or enable webmcp_allow_image_content.]",
+                        cached_rel_paths.join(", ")
                     )
                 } else {
                     format!(
-                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Mount a workspace to cache images for delegate_local_agent(image_paths=[...]) or enable webmcp_allow_image_content.]"
+                        "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Mount a workspace to cache images under .airlock/cache/ or enable webmcp_allow_image_content.]"
                     )
                 };
                 if out.text.is_empty() {

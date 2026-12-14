@@ -577,13 +577,18 @@ function renderWorkspacesTab(container: HTMLElement, snap: DashboardSnapshot): v
         guardSel.appendChild(optEl);
       }
       guardSel.addEventListener("change", async () => {
+        const chosen = (guardSel.value || "inherit") as "inherit" | GuardrailMode;
         try {
-          const next = await invoke<DashboardSnapshot>("update_workspace_policy", {
-            workspaceId: ws.id,
-            guardrailOverride: (guardSel.value || null) as GuardrailMode | null,
+          const next = await invoke<DashboardSnapshot>("update_workspace", {
+            id: ws.id,
+            alias: null,
+            enabled: null,
+            guardrailOverride: chosen,
+            allowSensitiveOverride: null,
+            pinned: null,
           });
           if (onSnapshotRef) onSnapshotRef(next);
-          setToast(`Updated guardrail for @${ws.alias}`);
+          setToast(`Updated guardrail for @${ws.alias}: ${chosen}`);
         } catch (err) {
           setToast(`Policy update failed: ${String(err)}`, "warn");
         }
