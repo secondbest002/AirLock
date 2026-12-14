@@ -1232,7 +1232,6 @@ fn parse_go_test_report(lines: &[String]) -> Option<StructuredTestReport> {
         } else if let Some(rest) = t.strip_prefix("--- FAIL:") {
             failed += 1;
             let test_name = rest
-                .trim()
                 .split_whitespace()
                 .next()
                 .unwrap_or("unknown")

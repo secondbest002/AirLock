@@ -374,7 +374,7 @@ impl McpTaskManager {
             })
             .collect();
 
-        items.sort_by(|a, b| b.created_order.cmp(&a.created_order));
+        items.sort_by_key(|a| std::cmp::Reverse(a.created_order));
 
         let page_size = 50usize;
         let total = items.len();

@@ -381,11 +381,11 @@ pub async fn read_resource_with_context(
                 };
 
                 let mut rendered = String::new();
-                let mut count = 0usize;
-                for mem in memories
+                for (count, mem) in memories
                     .into_iter()
                     .filter(|m| m.trust_level != "quarantined" && m.tier != "profile")
                     .take(crate::memory_store::DEFAULT_RECALL_MAX_ITEMS)
+                    .enumerate()
                 {
                     let tag = if mem.provenance == "verified_run" || mem.trust_level == "trusted" {
                         "[VERIFIED_MEMORY]"
@@ -422,7 +422,6 @@ pub async fn read_resource_with_context(
                         rendered.push('\n');
                     }
                     rendered.push_str(&line);
-                    count += 1;
                 }
 
                 if rendered.is_empty() {

@@ -144,8 +144,7 @@ fn builtin_workflows() -> Vec<WorkflowSummary> {
             source: "builtin".to_string(),
             execution_mode: Some("plan_first".to_string()),
             prompt_template: "Investigasi codebase secara read-only menggunakan batch_inspect / smart_search / read_file_range. Susun Implementation Plan lewat upsert_artifact(kind=\"implementation_plan\") dan task checklist via upsert_artifact(kind=\"task_list\"), lalu panggil request_plan_approval sebelum mengedit kode.".to_string(),
-        }
-        .into(),
+        },
         WorkflowSummary {
             name: "review".to_string(),
             slash: "/review".to_string(),
@@ -260,8 +259,7 @@ fn parse_workflow_file(file_stem: &str, raw: &str) -> WorkflowSummary {
     let name = file_stem
         .trim()
         .to_ascii_lowercase()
-        .replace(' ', "-")
-        .replace('_', "-");
+        .replace([' ', '_'], "-");
 
     WorkflowSummary {
         slash: format!("/{name}"),

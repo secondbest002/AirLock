@@ -467,6 +467,7 @@ impl AppState {
         Self::build_state(initial_root, Some(auth_file), Some(config_file))
     }
 
+    #[allow(clippy::default_constructed_unit_structs)]
     fn build_state(
         initial_root: PathBuf,
         persist_auth_path: Option<PathBuf>,
@@ -1819,10 +1820,12 @@ mod tests {
         let auth_file = base.join("auth.json");
         let config_file = base.join("config.json");
 
-        let mut legacy_cfg = AppConfig::default();
-        legacy_cfg.cloudflare_tunnel_token = "eyJ_legacy_cf_secret".to_string();
         let mut legacy_env = HashMap::new();
         legacy_env.insert("PG_PASS".to_string(), "super_pg_secret".to_string());
+        let mut legacy_cfg = AppConfig {
+            cloudflare_tunnel_token: "eyJ_legacy_cf_secret".to_string(),
+            ..Default::default()
+        };
         legacy_cfg.downstream_mcps.push(crate::config::DownstreamMcpConfig {
             id: "mcp-legacy-1".to_string(),
             name: "LegacyPg".to_string(),

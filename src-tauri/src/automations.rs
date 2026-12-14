@@ -555,13 +555,11 @@ impl AutomationManager {
                     return Err("Prompt wajib diisi untuk action agent.".to_string());
                 }
             }
-            "preflight_then_agent" => {
-                if out.shell_command.is_empty() || out.prompt.is_empty() {
-                    return Err(
-                        "Shell preflight command dan prompt wajib diisi untuk 'preflight_then_agent'."
-                            .to_string(),
-                    );
-                }
+            "preflight_then_agent" if out.shell_command.is_empty() || out.prompt.is_empty() => {
+                return Err(
+                    "Shell preflight command dan prompt wajib diisi untuk 'preflight_then_agent'."
+                        .to_string(),
+                );
             }
             _ => {}
         }
@@ -1390,7 +1388,8 @@ async fn execute_automation_run(
         None => auto.prompt.clone(),
     };
 
-    let outcome: Result<(String, String, String, Option<i32>, Option<String>), String> =
+    type AutomationOutcome = Result<(String, String, String, Option<i32>, Option<String>), String>;
+    let outcome: AutomationOutcome =
         match auto.action_kind.as_str() {
             "shell" => {
                 if effective_guardrail == "read_only" {

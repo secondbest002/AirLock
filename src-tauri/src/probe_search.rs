@@ -155,7 +155,7 @@ fn tokenize_query(input: &str) -> Result<Vec<String>, String> {
             chars.next();
             let mut phrase = String::new();
             let mut closed = false;
-            while let Some(c) = chars.next() {
+            for c in chars.by_ref() {
                 if c == '"' {
                     closed = true;
                     break;

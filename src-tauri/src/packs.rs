@@ -163,7 +163,7 @@ pub async fn list_airpacks(state: &AppState) -> Vec<AirPackDescriptor> {
         });
     }
 
-    domain_packs.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+    domain_packs.sort_by_key(|a| a.display_name.to_lowercase());
     packs.extend(domain_packs);
     packs
 }

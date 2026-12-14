@@ -129,14 +129,12 @@ pub(crate) async fn compute_base_url(state: &AppState, headers: &HeaderMap) -> S
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut count = 0usize;
     let mut end_byte = s.len();
-    for (idx, _) in s.char_indices() {
+    for (count, (idx, _)) in s.char_indices().enumerate() {
         if count == max_chars {
             end_byte = idx;
             break;
         }
-        count += 1;
     }
     if end_byte < s.len() {
         format!("{}… [truncated]", &s[..end_byte])
@@ -158,6 +156,7 @@ pub(super) fn sanitize_preview(raw: &str, auth_token: &str, max_chars: usize) ->
 pub(crate) enum AuthPrincipal {
     MasterToken,
     OAuthClient {
+        #[allow(dead_code)]
         client_id: String,
         policy: crate::state::ClientScopePolicy,
     },

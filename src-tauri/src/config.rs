@@ -294,14 +294,9 @@ impl DownstreamMcpConfig {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .collect();
-        if exclude_patterns
+        !exclude_patterns
             .iter()
             .any(|pat| crate::security::wildcard_match(pat, raw_tool_name))
-        {
-            return false;
-        }
-
-        true
     }
 }
 
@@ -647,19 +642,21 @@ mod tests {
         fs::create_dir_all(&temp_dir).unwrap();
         let cfg_path = temp_dir.join("config.json");
 
-        let mut cfg = AppConfig::default();
-        cfg.server_port = 9595;
-        cfg.tunnel_provider = "cloudflare_named".to_string();
-        cfg.idle_timeout_mins = 30;
-        cfg.close_to_tray = false;
-        cfg.gemini_model = "gemini-2.5-pro".to_string();
-        cfg.allow_sensitive_reads = true;
-        cfg.guardrail_mode = "safe_edit".to_string();
-        cfg.command_execution_policy = "allowlist".to_string();
-        cfg.command_allowlist = vec!["cargo".to_string(), "git status".to_string()];
-        cfg.agent_provider = "openai_compat".to_string();
-        cfg.cloudflare_tunnel_token = "eyJ_secret_cf_token".to_string();
-        cfg.cloudflare_public_url = "https://mcp.example.dev".to_string();
+        let mut cfg = AppConfig {
+            server_port: 9595,
+            tunnel_provider: "cloudflare_named".to_string(),
+            idle_timeout_mins: 30,
+            close_to_tray: false,
+            gemini_model: "gemini-2.5-pro".to_string(),
+            allow_sensitive_reads: true,
+            guardrail_mode: "safe_edit".to_string(),
+            command_execution_policy: "allowlist".to_string(),
+            command_allowlist: vec!["cargo".to_string(), "git status".to_string()],
+            agent_provider: "openai_compat".to_string(),
+            cloudflare_tunnel_token: "eyJ_secret_cf_token".to_string(),
+            cloudflare_public_url: "https://mcp.example.dev".to_string(),
+            ..Default::default()
+        };
         cfg.record_recent_workspace(r"D:\Projects\Alpha");
         cfg.record_recent_workspace(r"D:\Projects\Beta");
         cfg.record_recent_workspace(r"d:\projects\alpha");

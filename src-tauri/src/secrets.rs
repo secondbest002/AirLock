@@ -78,7 +78,7 @@ mod win_dpapi {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretsLoadOutcome {
-    Loaded(ProviderSecrets),
+    Loaded(Box<ProviderSecrets>),
     NotFound,
     Corrupted { error: String },
 }
@@ -296,7 +296,7 @@ impl SecretsStore {
             Ok(secrets) => {
                 self.load_corrupted
                     .store(false, std::sync::atomic::Ordering::SeqCst);
-                SecretsLoadOutcome::Loaded(secrets)
+                SecretsLoadOutcome::Loaded(Box::new(secrets))
             }
             Err(e) => {
                 self.load_corrupted
@@ -310,7 +310,7 @@ impl SecretsStore {
 
     pub fn load(&self) -> ProviderSecrets {
         match self.load_checked() {
-            SecretsLoadOutcome::Loaded(secrets) => secrets,
+            SecretsLoadOutcome::Loaded(secrets) => *secrets,
             SecretsLoadOutcome::NotFound | SecretsLoadOutcome::Corrupted { .. } => {
                 ProviderSecrets::default()
             }
@@ -487,9 +487,11 @@ mod tests {
 
     #[test]
     fn test_encrypted_vault_roundtrip_and_wrong_passphrase() {
-        let mut secrets = ProviderSecrets::default();
-        secrets.gemini_api_key = "AIzaPortableKey123".to_string();
-        secrets.auth_token = "portable-auth-token".to_string();
+        let secrets = ProviderSecrets {
+            gemini_api_key: "AIzaPortableKey123".to_string(),
+            auth_token: "portable-auth-token".to_string(),
+            ..Default::default()
+        };
 
         let exported = export_encrypted_vault(&secrets, "super-secret-passphrase").unwrap();
         assert!(!exported.contains("AIzaPortableKey123"));
@@ -521,8 +523,10 @@ mod tests {
             other => panic!("expected Corrupted outcome, got {other:?}"),
         }
 
-        let mut fresh = ProviderSecrets::default();
-        fresh.gemini_api_key = "AIzaFreshAfterRecovery".to_string();
+        let fresh = ProviderSecrets {
+            gemini_api_key: "AIzaFreshAfterRecovery".to_string(),
+            ..Default::default()
+        };
         store.save(&fresh).unwrap();
 
         let backups: Vec<_> = fs::read_dir(&temp_dir)
@@ -541,7 +545,7 @@ mod tests {
         );
 
         match store.load_checked() {
-            SecretsLoadOutcome::Loaded(loaded) => assert_eq!(loaded, fresh),
+            SecretsLoadOutcome::Loaded(loaded) => assert_eq!(*loaded, fresh),
             other => panic!("expected Loaded after save, got {other:?}"),
         }
 

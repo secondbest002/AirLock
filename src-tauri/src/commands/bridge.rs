@@ -283,6 +283,7 @@ pub async fn update_app_settings(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_webmcp_settings(
     state: State<'_, Arc<AppState>>,
     webmcp_default_profile: Option<String>,

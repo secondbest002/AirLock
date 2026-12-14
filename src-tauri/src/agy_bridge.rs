@@ -181,14 +181,14 @@ async fn run_agy_oneshot(
         Ok(Ok(st)) => st,
         Ok(Err(e)) => {
             terminate_and_reap_child(&mut child).await;
-            let _ = out_task.abort();
-            let _ = err_task.abort();
+            out_task.abort();
+            err_task.abort();
             return Err(format!("Gagal menunggu proses agy: {e}"));
         }
         Err(_) => {
             terminate_and_reap_child(&mut child).await;
-            let _ = out_task.abort();
-            let _ = err_task.abort();
+            out_task.abort();
+            err_task.abort();
             return Err(format!(
                 "Perintah agy {:?} melebihi batas waktu ({timeout_secs}s). Pastikan Anda sudah login via terminal (`agy`).",
                 args
@@ -532,45 +532,31 @@ pub async fn run_agy_print_headless(
     });
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs + 10);
-    let mut cancelled = false;
-    let mut timed_out = false;
-    let exit_code: Option<i32>;
-
-    loop {
-        if *cancel_rx.borrow() {
-            cancelled = true;
-            tree_guard.kill_tree_now();
-            exit_code = None;
-            break;
-        }
-        let child_opt = tree_guard.child_mut();
-        let Some(c) = child_opt else {
-            exit_code = None;
-            break;
-        };
+    let (cancelled, timed_out, exit_code) = if *cancel_rx.borrow() {
+        tree_guard.kill_tree_now();
+        (true, false, None)
+    } else if let Some(c) = tree_guard.child_mut() {
         tokio::select! {
             _ = async { let _ = cancel_rx.wait_for(|&v| v).await; } => {
-                cancelled = true;
                 tree_guard.kill_tree_now();
-                exit_code = None;
-                break;
+                (true, false, None)
             }
             _ = tokio::time::sleep_until(deadline) => {
-                timed_out = true;
                 tree_guard.kill_tree_now();
-                exit_code = None;
-                break;
+                (false, true, None)
             }
             res = c.wait() => {
                 tree_guard.disarm();
-                exit_code = match res {
+                let code = match res {
                     Ok(st) => st.code(),
                     Err(_) => Some(-1),
                 };
-                break;
+                (false, false, code)
             }
         }
-    }
+    } else {
+        (false, false, None)
+    };
 
     let (reply, conv_id, tool_steps, json_errs) =
         tokio::time::timeout(Duration::from_secs(2), out_task)

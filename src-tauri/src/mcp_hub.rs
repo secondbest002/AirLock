@@ -435,11 +435,9 @@ fn save_tool_cache_map(cache_path: &Path, cache: &HashMap<String, Vec<Value>>) {
     }
     if let Ok(json_str) = serde_json::to_string_pretty(cache) {
         let tmp = cache_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, &json_str).is_ok() {
-            if std::fs::rename(&tmp, cache_path).is_err() {
-                let _ = std::fs::write(cache_path, &json_str);
-                let _ = std::fs::remove_file(&tmp);
-            }
+        if std::fs::write(&tmp, &json_str).is_ok() && std::fs::rename(&tmp, cache_path).is_err() {
+            let _ = std::fs::write(cache_path, &json_str);
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -1134,13 +1132,14 @@ impl McpHubManager {
                     .map(|rt| (rt.http_session_id.clone(), rt.status == "lazy"))
                     .unwrap_or((None, false))
             };
-            if is_lazy && current_sid.is_none() {
-                if self.refresh_server(&state.http_client, &cfg).await.is_ok() {
-                    let rt_map = self.runtimes.read().await;
-                    current_sid = rt_map
-                        .get(&cfg.id)
-                        .and_then(|rt| rt.http_session_id.clone());
-                }
+            if is_lazy
+                && current_sid.is_none()
+                && self.refresh_server(&state.http_client, &cfg).await.is_ok()
+            {
+                let rt_map = self.runtimes.read().await;
+                current_sid = rt_map
+                    .get(&cfg.id)
+                    .and_then(|rt| rt.http_session_id.clone());
             }
 
             match http_rpc_post(
@@ -1746,7 +1745,7 @@ rl.on("line", (line) => {
         };
         *stdio_arc.lock().await = Some(proc);
 
-        let recycled = hub.recycle_idle_servers(&[cfg.clone()]).await;
+        let recycled = hub.recycle_idle_servers(std::slice::from_ref(&cfg)).await;
         assert_eq!(recycled, 1);
         assert!(stdio_arc.lock().await.is_none());
 
@@ -1796,10 +1795,10 @@ rl.on("line", (line) => {
         };
 
         let client = reqwest::Client::new();
-        hub.refresh_all_with_cache(&client, &[cfg.clone()], Some(&cache_path))
+        hub.refresh_all_with_cache(&client, std::slice::from_ref(&cfg), Some(&cache_path))
             .await;
 
-        let tools = hub.list_aggregated_tools(&[cfg.clone()]).await;
+        let tools = hub.list_aggregated_tools(std::slice::from_ref(&cfg)).await;
         assert_eq!(tools.len(), 1);
         assert_eq!(
             tools[0].get("name").and_then(|v| v.as_str()),
@@ -2082,7 +2081,7 @@ rl.on("line", (line) => {
                 json!({"name": "close_session", "description": "Close session"}),
             ];
         }
-        let tools = hub.list_aggregated_tools(&[cfg.clone()]).await;
+        let tools = hub.list_aggregated_tools(std::slice::from_ref(&cfg)).await;
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(|v| v.as_str()))

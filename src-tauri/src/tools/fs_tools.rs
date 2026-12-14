@@ -279,7 +279,7 @@ fn scan_project_overview_blocking(root_owned: PathBuf, max_depth: usize) -> Vec<
             stopped_reason = Some("2500 entry scan cap");
             break;
         }
-        if walked % 128 == 0 && start.elapsed() > Duration::from_secs(5) {
+        if walked.is_multiple_of(128) && start.elapsed() > Duration::from_secs(5) {
             stopped_reason = Some("5s scan time budget");
             break;
         }
@@ -546,7 +546,7 @@ fn run_smart_search_blocking(
             was_capped = true;
             break;
         }
-        if files_scanned % 64 == 0 && start.elapsed() > Duration::from_secs(8) {
+        if files_scanned.is_multiple_of(64) && start.elapsed() > Duration::from_secs(8) {
             was_capped = true;
             break;
         }
@@ -598,9 +598,9 @@ fn run_smart_search_blocking(
                 let start_l = idx.saturating_sub(2);
                 let end_l = (idx + 3).min(lines.len());
                 let mut snippet = vec![format!("--- {} (line {}) ---", rel, idx + 1)];
-                for l_idx in start_l..end_l {
+                for (l_idx, snippet_line) in lines.iter().enumerate().take(end_l).skip(start_l) {
                     let marker = if l_idx == idx { ">" } else { " " };
-                    snippet.push(format!("{marker} {:>4} | {}", l_idx + 1, lines[l_idx]));
+                    snippet.push(format!("{marker} {:>4} | {}", l_idx + 1, snippet_line));
                 }
                 matches_out.push(snippet.join("\n"));
                 if matches_out.len() >= max_results {
@@ -831,8 +831,8 @@ pub(crate) async fn exec_read_file_range(
             label, start, end, total_lines
         ));
         if start <= total_lines {
-            for idx in (start - 1)..end {
-                slice_lines.push(format!("{:>4} | {}", idx + 1, lines[idx]));
+            for (idx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
+                slice_lines.push(format!("{:>4} | {}", idx + 1, line));
             }
         }
         sections.push(slice_lines.join("\n"));
@@ -1798,16 +1798,16 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                         label, start, end, total_lines, hl_tag
                     ));
                     if start <= total_lines {
-                        for lidx in (start - 1)..end {
+                        for (lidx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
                             if item.hashline {
                                 out.push(format!(
                                     "{:>4}#{} | {}",
                                     lidx + 1,
-                                    hashline_tag(lines[lidx]),
-                                    lines[lidx]
+                                    hashline_tag(line),
+                                    line
                                 ));
                             } else {
-                                out.push(format!("{:>4} | {}", lidx + 1, lines[lidx]));
+                                out.push(format!("{:>4} | {}", lidx + 1, line));
                             }
                         }
                     }

@@ -302,10 +302,8 @@ pub fn parse_skill_markdown(
                         license = Some(block_val);
                     }
                 }
-                "compatibility" => {
-                    if !block_val.is_empty() {
-                        compatibility = Some(block_val);
-                    }
+                "compatibility" if !block_val.is_empty() => {
+                    compatibility = Some(block_val);
                 }
                 _ => {}
             }
@@ -727,6 +725,7 @@ fn load_single_skill_dir(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_skills_container(
     container_dir: &Path,
     jail_root: Option<&Path>,

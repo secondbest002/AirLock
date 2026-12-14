@@ -1332,7 +1332,17 @@ pub async fn inspect_plugin_source(
         other => return Err(format!("source_type plugin tidak dikenal: '{other}' (gunakan 'local' atau 'git').")),
     };
 
-    let inspected_res = (|| -> Result<(PathBuf, PluginManifest, String, Vec<PluginMcpPreviewItem>, Vec<SkillSummary>, Vec<String>, Vec<String>, Option<SecurityScanReport>), String> {
+    type StagedPluginInspection = (
+        PathBuf,
+        PluginManifest,
+        String,
+        Vec<PluginMcpPreviewItem>,
+        Vec<SkillSummary>,
+        Vec<String>,
+        Vec<String>,
+        Option<SecurityScanReport>,
+    );
+    let inspected_res = (|| -> Result<StagedPluginInspection, String> {
         let source_dir = resolve_optional_subdir(&base_dir, subdir)?;
         let has_manifest = find_first_existing_rel(&source_dir, PLUGIN_MANIFEST_CANDIDATES).is_some();
         let mcp_opt = load_plugin_mcp_file(&source_dir)?;
@@ -5132,7 +5142,7 @@ fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));
             format!("airlock-pack://{}/%2e%2e/secret.txt", rec.id),
             format!("airlock-pack://{}/..\\plugin.json", rec.id),
             format!("http://airlock-pack.localhost/{}/../../etc/passwd", rec.id),
-            format!("airlock-pack://%2e%2e/secret.txt"),
+            "airlock-pack://%2e%2e/secret.txt".to_string(),
             format!("https://evil.example/{}/index.html", rec.id),
         ] {
             let err = resolve_pack_ui_asset(&state, &bad_uri)
@@ -5164,7 +5174,11 @@ fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));
         }
 
         // Verify summary includes ui_entry and ui_nav_group
-        let summaries = build_plugin_summaries(&[rec.clone()], &ProviderSecrets::default(), &[]);
+        let summaries = build_plugin_summaries(
+            std::slice::from_ref(&rec),
+            &ProviderSecrets::default(),
+            &[],
+        );
         assert_eq!(summaries[0].ui_entry.as_deref(), Some("ui/index.html"));
         assert_eq!(summaries[0].ui_nav_group.as_deref(), Some("apps"));
 

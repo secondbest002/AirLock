@@ -33,7 +33,6 @@ pub(crate) enum HandoffTrigger {
     ToolMutation(String),
     CommandFinished(String),
     JobFinished(String),
-    DelegatedFinished(String),
     CheckpointSaved,
     CheckpointCleared,
     ArtifactUpdated(String),
@@ -47,7 +46,6 @@ impl HandoffTrigger {
             Self::ToolMutation(tool) => format!("WebMCP tool ({tool})"),
             Self::CommandFinished(tool) => format!("WebMCP command ({tool})"),
             Self::JobFinished(jid) => format!("Job finished ({jid})"),
-            Self::DelegatedFinished(rid) => format!("Delegated run ({rid})"),
             Self::CheckpointSaved => "Checkpoint saved".to_string(),
             Self::CheckpointCleared => "Checkpoint cleared".to_string(),
             Self::ArtifactUpdated(sid) => format!("Artifact updated ({sid})"),
@@ -999,6 +997,7 @@ fn render_handoff_md(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_progress_md(
     ws: &ResolvedWorkspace,
     updated_at: &str,
@@ -1326,20 +1325,6 @@ async fn gather_audit_records_for_ws(
     }
 
     (raw_entries, records)
-}
-
-pub(crate) async fn record_delegated_result(
-    state: &AppState,
-    ws_id: &str,
-    res: DelegatedRunResult,
-) {
-    state
-        .handoff_manager
-        .inner
-        .latest_delegated
-        .write()
-        .await
-        .insert(ws_id.to_string(), res);
 }
 
 pub(crate) async fn prime_job_handoff_context(state: &AppState, ws: &ResolvedWorkspace) {

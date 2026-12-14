@@ -375,7 +375,7 @@ impl ArtifactStore {
         } else {
             docs.iter()
                 .position(|d| d.kind == ArtifactKind::ImplementationPlan)
-                .or_else(|| if docs.is_empty() { None } else { Some(0) })
+                .or(if docs.is_empty() { None } else { Some(0) })
         }
         .ok_or_else(|| {
             "Belum ada Implementation Plan di sesi ini. Panggil upsert_artifact(kind='implementation_plan', ...) terlebih dahulu."

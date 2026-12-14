@@ -604,7 +604,7 @@ pub(crate) fn compress_for_webmcp_budget(tool_name: &str, text: &str, max_chars:
     for (idx, line) in lines.iter().enumerate() {
         if is_webmcp_control_line(line.trim()) {
             let line_chars = line.chars().count();
-            if control_lines.len() < 16 && control_chars + line_chars + 1 <= control_budget {
+            if control_lines.len() < 16 && control_chars + line_chars < control_budget {
                 claimed[idx] = true;
                 control_chars += line_chars + 1;
                 control_lines.push((*line).to_string());
@@ -657,7 +657,7 @@ pub(crate) fn compress_for_webmcp_budget(tool_name: &str, text: &str, max_chars:
             continue;
         }
         let line_chars = line.chars().count();
-        if head_chars + line_chars + 1 <= head_budget {
+        if head_chars + line_chars < head_budget {
             head_lines.push((*line).to_string());
             head_chars += line_chars + 1;
             claimed[idx] = true;
@@ -683,7 +683,7 @@ pub(crate) fn compress_for_webmcp_budget(tool_name: &str, text: &str, max_chars:
             continue;
         }
         let line_chars = line.chars().count();
-        if tail_chars + line_chars + 1 <= tail_budget {
+        if tail_chars + line_chars < tail_budget {
             tail_lines.push((*line).to_string());
             tail_chars += line_chars + 1;
             claimed[idx] = true;
@@ -835,7 +835,7 @@ pub(crate) async fn apply_webmcp_output_guard(
             out.extra_content = kept_blocks;
 
             if stripped_count > 0 {
-                let kb = (stripped_bytes + 1023) / 1024;
+                let kb = stripped_bytes.div_ceil(1024);
                 let hint = if !cached_rel_paths.is_empty() {
                     format!(
                         "[WebMCP Image Guard: stripped {stripped_count} image(s) (~{kb} KB) to protect browser context. Cached at: {}. Inspect the cached image file(s) locally or enable webmcp_allow_image_content.]",
@@ -1734,8 +1734,7 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
                             .to_string()
                     })?;
                 let value: String = value_raw
-                    .replace('\r', " ")
-                    .replace('\n', " ")
+                    .replace(['\r', '\n'], " ")
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")

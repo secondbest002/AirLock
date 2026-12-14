@@ -866,7 +866,7 @@ impl WebMcpHarnessManager {
 
             // Assemble prioritized hints bounded to <= 2 lines and <= 340 chars total
             let mut candidates: Vec<String> = Vec::with_capacity(9);
-            for opt in [
+            for h in [
                 escalate_nudge,
                 edit_loop_nudge,
                 error_nudge,
@@ -876,10 +876,11 @@ impl WebMcpHarnessManager {
                 blueprint_nudge,
                 rot_nudge,
                 anchor_nudge,
-            ] {
-                if let Some(h) = opt {
-                    candidates.push(h);
-                }
+            ]
+            .into_iter()
+            .flatten()
+            {
+                candidates.push(h);
             }
             let mut selected: Vec<String> = Vec::new();
             let mut total_chars = 0usize;

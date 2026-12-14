@@ -139,7 +139,7 @@ pub(crate) fn run_find_files_blocking(
             was_capped = true;
             break;
         }
-        if total_walked % 128 == 0 && start.elapsed() > Duration::from_secs(5) {
+        if total_walked.is_multiple_of(128) && start.elapsed() > Duration::from_secs(5) {
             was_capped = true;
             break;
         }

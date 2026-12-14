@@ -169,6 +169,7 @@ pub async fn cancel_plugin_staging(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn confirm_install_plugin(
     state: State<'_, Arc<AppState>>,
     staging_id: String,

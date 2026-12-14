@@ -1966,7 +1966,7 @@ mod tests {
         assert_eq!(pending[0].id, ep.id);
 
         let marked = store
-            .mark_episodes_consolidated(&[ep.id.clone()])
+            .mark_episodes_consolidated(std::slice::from_ref(&ep.id))
             .expect("mark_episodes_consolidated should succeed");
         assert_eq!(marked, 1);
         assert!(store

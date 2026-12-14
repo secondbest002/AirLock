@@ -59,8 +59,7 @@ fn build_promoted_skill_slug(trigger_pattern: &str, fallback_id: &str) -> String
 
 fn sanitize_yaml_scalar(raw: &str, max_chars: usize) -> String {
     let single_line = raw
-        .replace('\r', " ")
-        .replace('\n', " ")
+        .replace(['\r', '\n'], " ")
         .replace('"', "'");
     let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();

@@ -398,11 +398,7 @@ fn check_word_boundaries(
         Some(PatternPart::SingleVar(_)) => true,
         _ => false,
     };
-    if ends_ident && end < bytes.len() && is_ident_byte(bytes[end]) {
-        return false;
-    }
-
-    true
+    !(ends_ident && end < bytes.len() && is_ident_byte(bytes[end]))
 }
 
 fn try_match_at(
@@ -582,10 +578,11 @@ fn scan_single_expr_until(source: &str, start: usize, delim: &str) -> Option<usi
             b'"' | b'`' => in_string = Some(b),
             b'\'' => {
                 // Distinguish Rust lifetimes (`'a`) from char/JS string literals.
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' {
-                    if bytes[i + 2] == b'\'' || (bytes[i + 1] == b'\\' && i + 3 < bytes.len()) {
-                        in_string = Some(b'\'');
-                    }
+                if i + 2 < bytes.len()
+                    && bytes[i + 1] != b'\''
+                    && (bytes[i + 2] == b'\'' || (bytes[i + 1] == b'\\' && i + 3 < bytes.len()))
+                {
+                    in_string = Some(b'\'');
                 }
             }
             b'(' => depth_paren += 1,
@@ -909,10 +906,10 @@ impl SourceAstContext {
                 };
             }
             let excluded = scan_lexical_excluded_spans(ext, source);
-            return Self {
+            Self {
                 excluded,
                 tree: None,
-            };
+            }
         }
 
         #[cfg(not(feature = "semantic-ast"))]

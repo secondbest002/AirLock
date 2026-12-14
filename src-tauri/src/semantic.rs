@@ -165,8 +165,13 @@ pub fn read_symbol_from_content(
     }
 
     out.push_str("---\n");
-    for idx in display_start_idx..=slice_end_idx {
-        out.push_str(&format!("{:>4} | {}\n", idx + 1, file_lines[idx]));
+    for (idx, line) in file_lines
+        .iter()
+        .enumerate()
+        .take(slice_end_idx + 1)
+        .skip(display_start_idx)
+    {
+        out.push_str(&format!("{:>4} | {}\n", idx + 1, line));
     }
     if slice_end_idx < sym_end_idx {
         out.push_str(&format!(
@@ -529,7 +534,7 @@ fn handle_ts_js_statement(
 fn collect_ts_js_class_body(
     body: tree_sitter::Node<'_>,
     bytes: &[u8],
-    scope: &mut Vec<String>,
+    scope: &[String],
     symbols: &mut Vec<CodeSymbol>,
 ) {
     let mut cursor = body.walk();

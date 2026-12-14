@@ -1137,8 +1137,8 @@ fn preview_lines_around(path: &Path, center_line: usize, radius: usize) -> Optio
     let start = idx.saturating_sub(radius);
     let end = (idx + radius).min(lines.len().saturating_sub(1));
     let mut formatted = Vec::new();
-    for i in start..=end {
-        formatted.push(format!("{:>4} | {}", i + 1, lines[i]));
+    for (i, line) in lines.iter().enumerate().take(end + 1).skip(start) {
+        formatted.push(format!("{:>4} | {}", i + 1, line));
     }
     Some(formatted.join("\n"))
 }
@@ -2560,7 +2560,7 @@ pub async fn exec_lsp_code_action(
         .into_iter()
         .filter(|d| {
             let dl = d["range"]["start"]["line"].as_u64().unwrap_or(u64::MAX);
-            dl >= line_1 - 1 && dl <= end_line_1 - 1
+            dl >= line_1 - 1 && dl < end_line_1
         })
         .collect();
 

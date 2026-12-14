@@ -404,9 +404,7 @@ async fn scenario_session_harness_steering(root: &Path) -> (BenchmarkScenarioRes
         fs::write(root.join("notes.txt"), "alpha\nbeta\n").map_err(|e| e.to_string())?;
         let srv = start_bench_server(root, "?profile=compact").await?;
 
-        let ws = crate::workspace::resolve_workspace(&srv.state, None, None)
-            .await
-            .map_err(|e| e)?;
+        let ws = crate::workspace::resolve_workspace(&srv.state, None, None).await?;
         crate::checkpoints::exec_session_checkpoint(
             &srv.state,
             "WebMCP",

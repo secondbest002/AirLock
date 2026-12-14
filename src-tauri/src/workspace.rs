@@ -275,7 +275,7 @@ pub fn ensure_unique_alias(
         let suffix = format!("-{n}");
         let max_prefix = 32usize.saturating_sub(suffix.len());
         let prefix: String = base.chars().take(max_prefix).collect();
-        let prefix_clean = prefix.trim_end_matches(|c| c == '-' || c == '_');
+        let prefix_clean = prefix.trim_end_matches(['-', '_']);
         let cand = format!(
             "{}{}",
             if prefix_clean.is_empty() {

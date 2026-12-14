@@ -50,6 +50,7 @@ fn is_rpc_message_read_only(msg: &Value) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_rpc_batch_hybrid(
     state: Arc<AppState>,
     messages: Vec<Value>,
@@ -89,9 +90,9 @@ async fn execute_rpc_batch_hybrid(
                     handle_single_rpc_with_request_context(&state, &messages[idx], ctx).await;
             } else {
                 let mut set: JoinSet<(usize, Option<Value>)> = JoinSet::new();
-                for pos in idx..end {
+                for (pos, msg) in messages.iter().enumerate().take(end).skip(idx) {
                     let st = Arc::clone(&state);
-                    let msg_owned = messages[pos].clone();
+                    let msg_owned = msg.clone();
                     let pin_owned = pinned_ws.clone();
                     let pack_owned = tool_pack.clone();
                     let sid_owned = session_id.clone();

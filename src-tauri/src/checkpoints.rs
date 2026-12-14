@@ -126,6 +126,7 @@ fn format_skills_hint(cp: &SessionCheckpoint) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_webmcp_next_session_prompt(cp: &SessionCheckpoint) -> String {
     build_webmcp_next_session_prompt_for_mode(cp, WebMcpExecutionMode::Chat)
 }
@@ -706,8 +707,7 @@ fn maybe_draft_skill_from_verified_checkpoint(
             "Auto-drafted verified procedural skill"
         };
         let description: String = desc_src
-            .replace('\r', " ")
-            .replace('\n', " ")
+            .replace(['\r', '\n'], " ")
             .replace('"', "'")
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -716,8 +716,7 @@ fn maybe_draft_skill_from_verified_checkpoint(
             .take(160)
             .collect();
         let title: String = redacted_trigger
-            .replace('\r', " ")
-            .replace('\n', " ")
+            .replace(['\r', '\n'], " ")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
