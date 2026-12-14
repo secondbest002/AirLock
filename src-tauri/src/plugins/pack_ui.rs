@@ -562,7 +562,7 @@ fn refresh_pack_ws_state(pack_id: &str, mut st: PackWorkspaceState) -> PackWorks
     st
 }
 
-pub(super) fn list_all_pack_workspaces_map(state: &AppState) -> HashMap<String, PackWorkspaceState> {
+pub(crate) fn list_all_pack_workspaces_map(state: &AppState) -> HashMap<String, PackWorkspaceState> {
     let path = pack_workspaces_file_path(state);
     load_pack_workspaces_file(&path).packs
 }
