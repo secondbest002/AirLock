@@ -507,35 +507,30 @@ mod inner {
 
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
                 let mut matched_text: Option<String> = None;
-                let mut final_output = String::new();
-                let mut next_offset = from_offset;
 
-                loop {
+                let (final_output, next_offset) = loop {
                     // Register notified before inspecting scrollback so we never miss a wake-up.
                     let notified = shared.notify.notified();
                     let (raw, offset) = {
                         let sb = shared.scrollback.lock().unwrap_or_else(|e| e.into_inner());
                         sb.read_since(from_offset)
                     };
-                    next_offset = offset;
                     let text = clean_output_text(&raw, strip_ansi);
                     if let Some(m) = regex.find(&text) {
                         matched_text = Some(m.as_str().to_string());
-                        final_output = text;
-                        break;
+                        break (text, offset);
                     }
-                    final_output = text;
                     if !shared.alive.load(Ordering::SeqCst) {
-                        break;
+                        break (text, offset);
                     }
                     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if remaining.is_zero() {
-                        break;
+                        break (text, offset);
                     }
                     if tokio::time::timeout(remaining, notified).await.is_err() {
-                        break;
+                        break (text, offset);
                     }
-                }
+                };
 
                 // Cap returned output tail to 8 KB so wait_for never floods context.
                 let tail_output: String = if final_output.len() > 8192 {

@@ -52,7 +52,6 @@ mod inner {
 
     pub struct DapSession {
         pub adapter_id: String,
-        pub workspace_id: String,
         pub seq: AtomicI64,
         pub child: Child,
         pub stdin: ChildStdin,
@@ -69,13 +68,6 @@ mod inner {
 
         pub fn touch(&mut self) {
             self.last_activity = Instant::now();
-        }
-
-        pub fn push_event(&mut self, ev: Value) {
-            if self.events.len() >= MAX_BUFFERED_EVENTS {
-                self.events.pop_front();
-            }
-            self.events.push_back(ev);
         }
 
         pub fn drain_recent_events(&mut self) -> Vec<Value> {
@@ -343,7 +335,6 @@ mod inner {
 
         let mut session = DapSession {
             adapter_id: spec.id.clone(),
-            workspace_id: ws.id.clone(),
             seq: AtomicI64::new(1),
             child,
             stdin,
