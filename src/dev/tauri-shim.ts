@@ -493,8 +493,8 @@ function handleCommand(cmd: string, args: Record<string, unknown>): unknown {
 
     case "check_for_updates":
       return {
-        current_version: "0.15.5",
-        latest_version: "0.15.5",
+        current_version: "0.15.6",
+        latest_version: "0.15.6",
         update_available: false,
         release_url: "",
         asset_name: null,

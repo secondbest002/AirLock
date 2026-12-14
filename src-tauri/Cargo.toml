@@ -1,6 +1,6 @@
 [package]
 name = "tauri-mcp-hub"
-version = "0.15.5"
+version = "0.15.6"
 default-run = "tauri-mcp-hub"
 description = "Airlock — Token-Efficient Desktop MCP Bridge, Aggregator & Domain Pack Studio"
 authors = ["SmartMCP"]
@@ -57,7 +57,7 @@ rhai = { version = "1", optional = true, features = ["sync", "serde"] }
 portable-pty = { version = "0.8", optional = true }
 
 [features]
-default = ["desktop", "semantic-ast"]
+default = ["desktop", "semantic-ast", "tier3-all"]
 desktop = [
     "dep:tauri",
     "dep:tauri-build",

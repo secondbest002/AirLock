@@ -1080,7 +1080,16 @@ impl McpHubManager {
             return ToolOutput::error(err);
         }
 
-        let timeout_secs = if source == "WebMCP" { 20 } else { 45 };
+        let timeout_secs = if source == "WebMCP" {
+            state
+                .config
+                .read()
+                .await
+                .effective_webmcp_rpc_timeout_secs()
+                .clamp(25, 90)
+        } else {
+            45
+        };
         let rpc_res = if cfg.transport.eq_ignore_ascii_case("stdio") {
             let stdio_arc = {
                 let mut rt_map = self.runtimes.write().await;

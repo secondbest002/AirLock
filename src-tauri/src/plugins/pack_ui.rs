@@ -1015,6 +1015,25 @@ pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
             .as_ref()
             .map(|pk| pk.builtin_allowlist.clone())
             .unwrap_or_default();
+        let next_required_secrets = match load_plugin_mcp_file(&dst_dir) {
+            Ok(Some(mcp)) => extract_secret_placeholders(&mcp),
+            _ => Vec::new(),
+        };
+        let next_runtime_status = if manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|rt| rt.kind.trim().eq_ignore_ascii_case("uv"))
+        {
+            if is_plugin_runtime_provisioned(&state.plugin_runtimes_root(), &rec.id) {
+                "ready".to_string()
+            } else if rec.runtime_status.is_empty() {
+                "not_provisioned".to_string()
+            } else {
+                rec.runtime_status.clone()
+            }
+        } else {
+            String::new()
+        };
         let meta_differs = rec.description != manifest.description
             || rec.version != manifest.version
             || rec.ui != manifest.ui
@@ -1022,6 +1041,8 @@ pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
             || rec.pack_display_name != next_pack_display_name
             || rec.pack_builtin_allowlist != next_pack_allowlist
             || rec.runtime != manifest.runtime
+            || rec.required_secrets != next_required_secrets
+            || rec.runtime_status != next_runtime_status
             || rec.manifest_sha256 != new_hash;
 
         if changed || meta_differs {
@@ -1033,6 +1054,8 @@ pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
             updated.pack_display_name = next_pack_display_name;
             updated.pack_builtin_allowlist = next_pack_allowlist;
             updated.runtime = manifest.runtime;
+            updated.required_secrets = next_required_secrets;
+            updated.runtime_status = next_runtime_status;
             updated.manifest_sha256 = new_hash;
             if let Ok(owned) = compute_owned_file_hashes(&dst_dir) {
                 updated.owned_files = owned;

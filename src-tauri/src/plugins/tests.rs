@@ -1548,7 +1548,7 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
     .unwrap();
     fs::write(
         bundled_pkg.join("mcp.json"),
-        r#"{"mcpServers":{"notebook":{"transport":"stdio","command":"uv","args":["run","python","server/app.py"]}}}"#,
+        r#"{"mcpServers":{"notebook":{"transport":"stdio","command":"uv","args":["run","python","server/app.py"],"env":{"TOKEN":"${SECRET:LEGACY_TOKEN}"}}}}"#,
     )
     .unwrap();
     fs::write(bundled_ui.join("index.html"), "<html>STALE_UI</html>").unwrap();
@@ -1638,17 +1638,21 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
         "keep-venv"
     );
 
-    let cfg_desc = {
+    let (cfg_desc, cfg_secrets) = {
         let cfg = state.config.read().await;
         cfg.installed_plugins
             .iter()
             .find(|p| p.id == rec.id)
-            .map(|p| p.description.clone())
+            .map(|p| (p.description.clone(), p.required_secrets.clone()))
             .unwrap()
     };
     assert_eq!(
         cfg_desc,
         "Academic corpus, grounded retrieval, and claim evidence ledger."
+    );
+    assert!(
+        cfg_secrets.is_empty(),
+        "stale required_secrets should be cleared when removed from synced mcp.json"
     );
 
     // Second pass must be idempotent
