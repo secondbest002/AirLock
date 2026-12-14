@@ -72,6 +72,9 @@ jobs:
       - name: Run Airlock Image plugin tests
         run: uv run --frozen --directory plugins/airlock-image pytest -v
 
+      - name: Run Declarative Plugins tests
+        run: python plugins/test_declarative_plugins.py -v
+
       - name: Build & Upload NSIS Installer to GitHub Release
         uses: tauri-apps/tauri-action@v1
         env:

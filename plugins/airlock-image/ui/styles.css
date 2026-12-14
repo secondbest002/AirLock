@@ -16,50 +16,59 @@
 
 :root {
   color-scheme: dark;
-  --bg-app: #0b0c0d;
+  --bg-app: #0f1011;
   --bg-surface: #151618;
   --bg-elevated: #1c1d20;
-  --bg-hover: #24262b;
+  --bg-hover: #24262a;
   --text-primary: #eceef0;
   --text-secondary: #989ca3;
-  --text-muted: #6f737a;
+  --text-muted: #787c84;
   --border-subtle: #222326;
-  --border-strong: #2a2c30;
+  --border-strong: #34363c;
   --accent: #f4f4f5;
-  --accent-hover: #ffffff;
+  --accent-hover: #e4e4e7;
   --on-accent: #0b0b0d;
   --accent-soft: rgba(244, 244, 245, 0.08);
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.12);
-  --warn: #d4d4d8;
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
   --checker-a: #1a1b1e;
   --checker-b: #23252a;
   --font-ui: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --radius-sm: 6px;
   --radius-md: 8px;
-  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-contact: rgba(0, 0, 0, 0.42);
 }
 
 :root[data-color-scheme="light"] {
   color-scheme: light;
-  --bg-app: #fafafa;
+  --bg-app: #f6f7f9;
   --bg-surface: #ffffff;
-  --bg-elevated: #f4f4f5;
-  --bg-hover: #e4e4e7;
-  --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
-  --border-subtle: #e4e4e7;
-  --border-strong: #d4d4d8;
+  --bg-elevated: #f0f2f5;
+  --bg-hover: #e7ebf0;
+  --text-primary: #14161a;
+  --text-secondary: #525a68;
+  --text-muted: #5b6472;
+  --border-subtle: #e8ebf0;
+  --border-strong: #d5dae3;
   --accent: #18181b;
   --accent-hover: #27272a;
   --on-accent: #ffffff;
   --accent-soft: rgba(24, 24, 27, 0.06);
+  --ok: #057a55;
+  --ok-soft: rgba(5, 122, 85, 0.10);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, 0.10);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.10);
   --checker-a: #f4f4f5;
   --checker-b: #e4e4e7;
-  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --rim-specular: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   --shadow-contact: rgba(15, 23, 42, 0.06);
 }
 

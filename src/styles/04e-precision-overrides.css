@@ -1,0 +1,534 @@
+/* ============================================================================
+   GLOBAL BADGE-FREE CHROME & HUB SMART TOOLS PRECISION STUDIO V4 UPGRADE
+   ============================================================================ */
+
+/* Remove numeric count pills from sidebar navigation and all tab headers globally */
+.rail .rail-pill,
+.rail-apps .rail-pill,
+.rail-section-hdr-row .rail-pill,
+.subtab-bar .subtab-count,
+.subtab-btn .subtab-count,
+.pack-tools-btn .subtab-count,
+#traffic-count-label {
+  display: none !important;
+}
+
+/* Hub & Smart Tools unified Precision Studio v4 surfaces */
+#panel-hub .subpanel-scroll {
+  padding: 16px 20px 28px 20px;
+}
+
+#panel-hub .subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#panel-hub .subpanel[hidden] {
+  display: none;
+}
+
+#panel-hub .hub-aggregator-wrap,
+#panel-hub .hub-simulator-workbench,
+#panel-hub .subpanel-section {
+  margin: 0 !important;
+  padding: 16px 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+#panel-hub .hub-aggregator-wrap {
+  padding: 0;
+  overflow: hidden;
+}
+
+#panel-hub .hub-card-hdr {
+  padding: 14px 18px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+#panel-hub .hub-table thead th {
+  background: var(--bg-rail);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+#panel-hub .hub-table tbody tr {
+  transition: background-color 120ms ease;
+}
+
+#panel-hub .hub-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+/* Core Tools 2-column Precision Studio card grid */
+#panel-hub .builtin-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+#panel-hub .builtin-tools-grid > li,
+#panel-hub .builtin-tool-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+#panel-hub .builtin-tools-grid > li:hover,
+#panel-hub .builtin-tool-card:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+#panel-hub .hub-tools-toolbar .filter-bar {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  gap: 2px;
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn.active,
+#panel-hub .skill-filter-btn.active {
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  border-color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Skills & Memory Precision Studio refinements */
+#panel-hub .skills-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#panel-hub .hub-memory-ledger-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 12px;
+}
+
+@media (max-width: 960px) {
+  #panel-hub .builtin-tools-grid,
+  #panel-hub .skills-card-grid,
+  #panel-hub .hub-memory-ledger-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
+   LIVE MONITOR 3-TAB PRECISION STUDIO V4 LAYOUT
+   ============================================================================ */
+
+.monitor-subtab-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: stretch;
+  width: 100%;
+  margin: 0;
+  padding: 0 20px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: var(--bg-rail);
+}
+
+.monitor-subtab-bar .subtab-btn {
+  position: relative;
+  padding: 9px 10px 10px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.monitor-subtab-bar .subtab-btn:hover {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.monitor-subtab-bar .subtab-btn[aria-selected="true"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.monitor-subtab-bar .subtab-btn[aria-selected="true"]::after {
+  content: "";
+  display: block;
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-primary);
+}
+
+.monitor-subpanel-scroll {
+  padding: 16px 20px 28px 20px;
+}
+
+#panel-monitor .subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#panel-monitor .subpanel[hidden] {
+  display: none;
+}
+
+#panel-monitor .monitor-stack {
+  padding: 0;
+  margin: 0;
+}
+
+#panel-monitor .monitor-tab-card {
+  margin: 0;
+  padding: 16px 18px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+/* ============================================================================
+   DIFF & AUDIT (PRESERVING TIMELINE TRAIL & DOTS) + AUTOMATIONS POLISH
+   ============================================================================ */
+
+/* Diff & Audit: keep vertical timeline trail & dots untouched, refine surrounding surfaces */
+#panel-audit .audit-pane-header {
+  padding: 12px 14px 8px 14px;
+}
+
+#panel-audit .audit-filter-stack {
+  padding: 0 14px 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Automations: Precision Studio v4 hairline 2-pane split */
+#panel-automations .automations-split {
+  padding: 16px 20px 24px 20px;
+  gap: 16px;
+}
+
+#panel-automations .auto-list-pane,
+#panel-automations .auto-runs-pane {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  box-shadow: none;
+}
+
+#panel-automations .auto-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  border-left: 2px solid transparent;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+#panel-automations .auto-card:hover {
+  border-color: var(--border-strong);
+  border-left-color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+#panel-automations .auto-run-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid transparent;
+  background: var(--bg-canvas);
+}
+
+#panel-automations .auto-run-item:hover,
+#panel-automations .auto-run-item.active {
+  border-color: var(--border-strong);
+  border-left-color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+#panel-automations .auto-run-detail {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+#panel-automations #auto-detail-output {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  color: var(--text-secondary);
+}
+
+/* ============================================================================
+   WAVE 2 REWIRED FEATURES (Precision Studio Hairline Aesthetics)
+   ============================================================================ */
+
+.oauth-actions-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.oauth-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.agy-cli-strip {
+  margin: 0 20px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.agy-cli-strip-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.plugin-diagnostics-drawer[hidden],
+.skill-drafts-section[hidden] {
+  display: none;
+}
+
+.plugin-diagnostics-drawer {
+  margin-bottom: 12px;
+}
+
+.plugin-diag-card,
+.plugin-sec-panel,
+.plugin-selective-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.plugin-diag-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-diag-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.plugin-diag-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-diag-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.plugin-diag-check-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.plugin-diag-issues,
+.plugin-sec-list,
+.skill-drafts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-diag-issue-item,
+.plugin-sec-finding,
+.skill-draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+
+.plugin-diag-empty {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.plugin-sec-loc {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.plugin-sec-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.plugin-sec-snippet {
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plugin-sec-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+}
+
+.plugin-sec-gate.is-critical {
+  border-color: var(--status-danger-border);
+}
+
+.plugin-sec-gate.is-warn {
+  border-color: var(--status-warn-border);
+}
+
+.plugin-sec-gate-msg {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-danger);
+}
+
+.plugin-selective-fieldset {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-selective-fieldset > legend {
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.plugin-selective-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-selective-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.plugin-status-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skill-draft-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skill-draft-meta {
+  font-size: 11px;
+}
+
+.skill-draft-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

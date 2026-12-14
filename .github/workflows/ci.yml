@@ -122,6 +122,22 @@ jobs:
       - name: Run Airlock Image unit tests
         run: uv run --frozen --directory plugins/airlock-image pytest -v
 
+  plugin-declarative-packs:
+    name: Declarative Plugins (Codebase Memory, GreenCI, Scrapling)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run declarative plugin & token consistency tests
+        run: python plugins/test_declarative_plugins.py -v
+
   headless-linux:
     name: Airlock Headless (Linux x86_64 Build & Artifact)
     runs-on: ubuntu-latest

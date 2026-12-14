@@ -1,0 +1,1683 @@
+use super::install::copy_plugin_tree_recursive;
+use super::runtime::{build_uv_sync_spec, sync_plugin_runtime_with_program};
+use super::*;
+use crate::config::DownstreamMcpConfig;
+use crate::plugin_scanner::{evaluate_install_policy, InstallPolicyDecision, ScanSeverity};
+use crate::secrets::{ProviderSecrets, SecretsStore};
+use crate::state::AppState;
+use crate::workspace::clean_path_string;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[test]
+fn test_git_url_validation_blocks_option_injection() {
+    assert!(validate_git_url("--upload-pack=calc.exe").is_err());
+    assert!(validate_git_url("-c core.sshCommand=evil https://github.com/a/b").is_err());
+    assert!(validate_git_url("file:///C:/Windows/System32").is_err());
+    assert!(validate_git_url("ext::sh -c evil").is_err());
+    assert!(validate_git_url("http://example.com/repo.git").is_err());
+    assert!(validate_git_url("").is_err());
+
+    assert!(validate_git_url("https://github.com/modelcontextprotocol/servers.git").is_ok());
+    assert!(validate_git_url("git@github.com:modelcontextprotocol/servers.git").is_ok());
+    assert!(validate_git_url("http://127.0.0.1:8080/test-plugin.git").is_ok());
+}
+
+#[tokio::test]
+async fn test_plugin_mcp_secret_interpolation_never_leaks_to_config_json() {
+    let base = std::env::temp_dir().join("smart_mcp_plugin_secret_interp_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("sample_plugin");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{"name":"VaultProbe","version":"1.2.0","description":"Tests secret interpolation"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "probe": {
+              "transport": "http",
+              "url": "http://127.0.0.1:59999/mcp",
+              "headers": {
+                "Authorization": "Bearer ${SECRET:API_KEY}",
+                "X-Custom-Key": "${SECRET:EXTRA_KEY}"
+              },
+              "env": {
+                "INTERNAL_TOKEN": "${SECRET:API_KEY}"
+              }
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(
+        &state,
+        "local",
+        pkg_dir.to_str().unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.required_secrets, vec!["API_KEY", "EXTRA_KEY"]);
+
+    let mut sec_vals = HashMap::new();
+    sec_vals.insert("API_KEY".to_string(), "super-secret-api-key-value".to_string());
+    sec_vals.insert("EXTRA_KEY".to_string(), "extra-secret-header-value".to_string());
+
+    let installed = confirm_install_plugin(&state, &preview.staging_id, false, sec_vals, None, None, false)
+        .await
+        .unwrap();
+    toggle_plugin(&state, &installed.id, true).await.unwrap();
+
+    let resolved = state.resolved_downstream_mcps().await;
+    let probe = resolved
+        .iter()
+        .find(|c| c.plugin_id.as_deref() == Some(installed.id.as_str()))
+        .expect("materialized plugin MCP should be present");
+    assert_eq!(probe.bearer_token, "super-secret-api-key-value");
+    assert_eq!(
+        probe.headers.get("X-Custom-Key").map(String::as_str),
+        Some("extra-secret-header-value")
+    );
+    assert_eq!(
+        probe.env.get("INTERNAL_TOKEN").map(String::as_str),
+        Some("super-secret-api-key-value")
+    );
+
+    // config.json must stay completely clean of secret values and plugin materialized configs
+    let cfg_on_disk = fs::read_to_string(data_dir.join("config.json")).unwrap();
+    assert!(!cfg_on_disk.contains("super-secret-api-key-value"));
+    assert!(!cfg_on_disk.contains("extra-secret-header-value"));
+
+    // DPAPI SecretsStore persists the plugin secrets safely
+    let vault = SecretsStore::new_persistent(data_dir.clone()).load();
+    assert_eq!(
+        vault
+            .plugin_secrets
+            .get(&installed.id)
+            .and_then(|m| m.get("API_KEY"))
+            .map(String::as_str),
+        Some("super-secret-api-key-value")
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_plugin_install_toggle_and_uninstall_lifecycle() {
+    let base = std::env::temp_dir().join("smart_mcp_plugin_lifecycle_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("bundle_plugin");
+    fs::create_dir_all(pkg_dir.join("skills/bundle-helper/references")).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{"name":"BundleSuite","version":"2.0.0","description":"Bundled skill + MCP"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{"mcpServers":{"docs":{"transport":"http","url":"http://127.0.0.1:59998/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/bundle-helper/SKILL.md"),
+        "---\nname: bundle-helper\ndescription: Skill from BundleSuite\n---\nHelper steps",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/bundle-helper/references/ref.txt"),
+        "ref data",
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.skills.len(), 1);
+    assert_eq!(preview.mcp_servers.len(), 1);
+
+    let record = confirm_install_plugin(&state, &preview.staging_id, false, HashMap::new(), None, None, false)
+        .await
+        .unwrap();
+    assert!(!record.enabled);
+    assert_eq!(
+        state
+            .skills_cache
+            .read()
+            .await
+            .iter()
+            .filter(|s| s.summary.plugin_id.as_deref() == Some(record.id.as_str()))
+            .count(),
+        0
+    );
+
+    // Enable -> skill and downstream MCP appear
+    toggle_plugin(&state, &record.id, true).await.unwrap();
+    assert_eq!(
+        state
+            .skills_cache
+            .read()
+            .await
+            .iter()
+            .filter(|s| s.summary.plugin_id.as_deref() == Some(record.id.as_str()))
+            .count(),
+        1
+    );
+    assert_eq!(state.resolved_downstream_mcps().await.len(), 1);
+
+    // Disable -> skill and downstream MCP disappear immediately
+    toggle_plugin(&state, &record.id, false).await.unwrap();
+    assert_eq!(
+        state
+            .skills_cache
+            .read()
+            .await
+            .iter()
+            .filter(|s| s.summary.plugin_id.as_deref() == Some(record.id.as_str()))
+            .count(),
+        0
+    );
+    assert!(state.resolved_downstream_mcps().await.is_empty());
+
+    // Re-enable then uninstall -> everything cleaned from config, disk, skills, secrets
+    toggle_plugin(&state, &record.id, true).await.unwrap();
+    let mut sec = HashMap::new();
+    sec.insert("TOKEN".to_string(), "temp_tok".to_string());
+    update_plugin_secrets(&state, &record.id, sec)
+        .await
+        .unwrap();
+
+    let install_dir = PathBuf::from(&record.install_dir);
+    assert!(install_dir.exists());
+
+    uninstall_plugin(&state, &record.id).await.unwrap();
+    assert!(!install_dir.exists());
+    assert!(state.config.read().await.installed_plugins.is_empty());
+    assert_eq!(
+        state
+            .skills_cache
+            .read()
+            .await
+            .iter()
+            .filter(|s| s.summary.plugin_id.as_deref() == Some(record.id.as_str()))
+            .count(),
+        0
+    );
+    assert!(state.resolved_downstream_mcps().await.is_empty());
+    assert!(!state
+        .provider_secrets
+        .read()
+        .await
+        .plugin_secrets
+        .contains_key(&record.id));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_plugin_object_author_keywords_and_claude_gemini_manifests() {
+    let base = std::env::temp_dir().join("smart_mcp_plugin_object_author_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let mwg_dir = base.join("mwg_like");
+    let claude_dir = base.join("claude_like");
+    fs::create_dir_all(mwg_dir.join("skills/modern-web-guidance")).unwrap();
+    fs::create_dir_all(claude_dir.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(claude_dir.join("skills/helper")).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    fs::write(
+        mwg_dir.join("plugin.json"),
+        r#"{
+          "name": "modern-web-guidance-plugin",
+          "displayName": "Modern Web Guidance",
+          "version": "1.0.1",
+          "description": "Web best practices",
+          "author": { "name": "Google Chrome", "url": "https://developer.chrome.com" },
+          "keywords": ["web", "html", "css"]
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        mwg_dir.join("skills/modern-web-guidance/SKILL.md"),
+        "---\nname: modern-web-guidance\ndescription: Web APIs\n---\nInstructions",
+    )
+    .unwrap();
+
+    fs::write(
+        claude_dir.join(".claude-plugin/plugin.json"),
+        r#"{
+          "name": "claude-ext",
+          "version": "0.2.0",
+          "description": "Claude style manifest",
+          "author": { "name": "Google", "email": "dev@example.com" }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join(".mcp.json"),
+        r#"{"mcpServers":{"web":{"type":"http","httpUrl":"http://127.0.0.1:59997/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join("skills/helper/SKILL.md"),
+        "---\nname: helper\ndescription: Helper\n---\nHelp",
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let mwg_preview =
+        inspect_plugin_source(&state, "local", mwg_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    assert_eq!(mwg_preview.manifest.name, "modern-web-guidance-plugin");
+    assert_eq!(
+        mwg_preview.manifest.author.as_deref(),
+        Some("Google Chrome (https://developer.chrome.com)")
+    );
+    assert_eq!(mwg_preview.manifest.tags, vec!["web", "html", "css"]);
+    assert_eq!(mwg_preview.skills.len(), 1);
+    cancel_staging(&state, &mwg_preview.staging_id).await;
+
+    let claude_preview =
+        inspect_plugin_source(&state, "local", claude_dir.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    assert_eq!(claude_preview.manifest.name, "claude-ext");
+    assert_eq!(
+        claude_preview.manifest.author.as_deref(),
+        Some("Google <dev@example.com>")
+    );
+    assert_eq!(claude_preview.mcp_servers.len(), 1);
+    assert_eq!(claude_preview.mcp_servers[0].transport, "http");
+    assert_eq!(
+        claude_preview.mcp_servers[0].url,
+        "http://127.0.0.1:59997/mcp"
+    );
+    cancel_staging(&state, &claude_preview.staging_id).await;
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_plugin_dir_vars_and_lazy_idle_timeout_materialization() {
+    let base = std::env::temp_dir().join(format!(
+        "airlock_plugin_vars_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "agent_reach": {
+              "transport": "stdio",
+              "command": "python",
+              "args": ["${PLUGIN_DIR}/server/agent_reach_mcp.py"],
+              "lazy": true,
+              "idle_timeout_secs": 300,
+              "env": {
+                "ROOT_COPY": "${CLAUDE_PLUGIN_ROOT}",
+                "GROQ_API_KEY": "${SECRET:GROQ_API_KEY}"
+              }
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let record = InstalledPluginRecord {
+        id: "plg_agent_reach_test".to_string(),
+        name: "agent-reach".to_string(),
+        version: "0.1.0".to_string(),
+        description: "test".to_string(),
+        source: "local".to_string(),
+        install_dir: clean_path_string(&base),
+        enabled: true,
+        trusted: true,
+        manifest_sha256: "abc".to_string(),
+        mcp_server_ids: vec!["plg_agent_reach_test::agent_reach".to_string()],
+        required_secrets: vec!["GROQ_API_KEY".to_string()],
+        installed_at: "2026-11-30 00:00:00".to_string(),
+        ..Default::default()
+    };
+
+    let mut secrets = HashMap::new();
+    secrets.insert("GROQ_API_KEY".to_string(), "gsk_test_123".to_string());
+    let mut used_ns = HashSet::new();
+    let configs = materialize_plugin_mcp_configs(&record, Some(&secrets), &mut used_ns);
+
+    assert_eq!(configs.len(), 1);
+    let cfg = &configs[0];
+    assert!(cfg.lazy);
+    assert_eq!(cfg.idle_timeout_secs, 300);
+    let expected_dir = clean_path_string(&base);
+    let expected_trimmed = expected_dir.trim_end_matches(['/', '\\']);
+    assert_eq!(
+        cfg.args,
+        vec![format!("{expected_trimmed}/server/agent_reach_mcp.py")]
+    );
+    assert_eq!(
+        cfg.env.get("ROOT_COPY").map(String::as_str),
+        Some(expected_trimmed)
+    );
+    assert_eq!(
+        cfg.env.get("GROQ_API_KEY").map(String::as_str),
+        Some("gsk_test_123")
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_copy_plugin_tree_skips_python_venv_and_caches() {
+    let base = std::env::temp_dir().join(format!(
+        "airlock_plugin_copy_skip_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let src = base.join("src");
+    let dst = base.join("dst");
+    fs::create_dir_all(src.join("server/__pycache__")).unwrap();
+    fs::create_dir_all(src.join(".venv/Lib")).unwrap();
+    fs::create_dir_all(src.join("venv/bin")).unwrap();
+    fs::create_dir_all(src.join(".pytest_cache")).unwrap();
+    fs::create_dir_all(src.join("node_modules/pkg")).unwrap();
+    fs::write(src.join("server/ok.py"), "print('ok')\n").unwrap();
+    fs::write(src.join("server/__pycache__/ok.cpython-312.pyc"), "bin").unwrap();
+    fs::write(src.join(".venv/Lib/site.py"), "venv").unwrap();
+    fs::write(src.join("venv/bin/python"), "venv").unwrap();
+    fs::write(src.join(".pytest_cache/README.md"), "cache").unwrap();
+    fs::write(src.join("node_modules/pkg/index.js"), "js").unwrap();
+
+    let canon_src = fs::canonicalize(&src).unwrap();
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    copy_plugin_tree_recursive(&canon_src, &canon_src, &dst, &mut file_count, &mut total_bytes)
+        .unwrap();
+
+    assert_eq!(file_count, 1);
+    assert!(dst.join("server/ok.py").is_file());
+    assert!(!dst.join(".venv").exists());
+    assert!(!dst.join("venv").exists());
+    assert!(!dst.join("server/__pycache__").exists());
+    assert!(!dst.join(".pytest_cache").exists());
+    assert!(!dst.join("node_modules").exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_installed_plugin_record_backward_compat_deserialization() {
+    let legacy_json = r#"{
+        "id": "plg_legacy_123456",
+        "name": "LegacyPack",
+        "version": "1.0.0",
+        "description": "Old format record",
+        "source": "local:/tmp/legacy",
+        "install_dir": "/tmp/plugins/plg_legacy_123456",
+        "enabled": true,
+        "trusted": true,
+        "manifest_sha256": "deadbeef",
+        "mcp_server_ids": ["plg_legacy_123456::srv"],
+        "required_secrets": ["API_KEY"],
+        "installed_at": "2026-11-01 10:00:00"
+    }"#;
+
+    let rec: InstalledPluginRecord =
+        serde_json::from_str(legacy_json).expect("legacy InstalledPluginRecord must deserialize");
+    assert_eq!(rec.id, "plg_legacy_123456");
+    assert!(rec.source_kind.is_empty());
+    assert!(rec.source_ref.is_none());
+    assert!(rec.selected_skills.is_empty());
+    assert!(rec.selected_mcp_servers.is_empty());
+    assert!(rec.owned_files.is_empty());
+    assert!(rec.last_scan_severity.is_none());
+    assert!(rec.last_scan_hash.is_none());
+    assert!(rec.tool_schema_hashes.is_empty());
+}
+
+#[tokio::test]
+async fn test_selective_skill_and_mcp_install_disables_unselected_skills() {
+    let base = std::env::temp_dir().join(format!(
+        "airlock_plugin_selective_install_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("multi_plugin");
+    fs::create_dir_all(pkg_dir.join("skills/alpha-skill")).unwrap();
+    fs::create_dir_all(pkg_dir.join("skills/beta-skill")).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{"name":"MultiPack","version":"1.0.0","description":"Selective test"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "srv_a": {"transport": "http", "url": "https://127.0.0.1:59991/mcp"},
+            "srv_b": {"transport": "http", "url": "https://127.0.0.1:59992/mcp"}
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/alpha-skill/SKILL.md"),
+        "---\nname: alpha-skill\ndescription: Alpha skill\n---\nAlpha body",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/beta-skill/SKILL.md"),
+        "---\nname: beta-skill\ndescription: Beta skill\n---\nBeta body",
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.skills.len(), 2);
+    assert_eq!(preview.mcp_servers.len(), 2);
+
+    let record = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        Some(vec!["alpha-skill".to_string()]),
+        Some(vec!["srv_a".to_string()]),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Both skill files copied to managed dir, owned_files populated
+    let install_dir = PathBuf::from(&record.install_dir);
+    assert!(install_dir.join("skills/alpha-skill/SKILL.md").is_file());
+    assert!(install_dir.join("skills/beta-skill/SKILL.md").is_file());
+    assert!(!record.owned_files.is_empty());
+    assert_eq!(record.source_kind, "local_dir");
+
+    // Unselected skill added to disabled_skills
+    let cfg = state.config.read().await;
+    assert!(cfg.disabled_skills.iter().any(|s| s == "beta-skill"));
+    assert!(!cfg.disabled_skills.iter().any(|s| s == "alpha-skill"));
+    drop(cfg);
+
+    // Only selected MCP server registered & materialized
+    assert_eq!(record.mcp_server_ids, vec![format!("{}::srv_a", record.id)]);
+    assert_eq!(record.selected_mcp_servers, vec!["srv_a".to_string()]);
+    let mut enabled_rec = record.clone();
+    enabled_rec.enabled = true;
+    let mut used_ns = HashSet::new();
+    let materialized = materialize_plugin_mcp_configs(&enabled_rec, None, &mut used_ns);
+    assert_eq!(materialized.len(), 1);
+    assert_eq!(materialized[0].id, format!("{}::srv_a", record.id));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_owned_file_uninstall_preserves_untracked_user_files() {
+    let base = std::env::temp_dir().join(format!(
+        "airlock_plugin_owned_uninstall_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("owned_plugin");
+    fs::create_dir_all(pkg_dir.join("skills/clean-skill")).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{"name":"OwnedPack","version":"1.0.0","description":"Owned files test"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/clean-skill/SKILL.md"),
+        "---\nname: clean-skill\ndescription: Clean skill\n---\nBody",
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let record = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!record.owned_files.is_empty());
+
+    let install_dir = PathBuf::from(&record.install_dir);
+    let user_note = install_dir.join("user_custom_notes.txt");
+    fs::write(&user_note, "keep me safe").unwrap();
+
+    uninstall_plugin(&state, &record.id).await.unwrap();
+
+    assert!(!install_dir.join("plugin.json").exists());
+    assert!(!install_dir.join("skills/clean-skill/SKILL.md").exists());
+    assert!(!install_dir.join(".airlock-meta.json").exists());
+    assert!(user_note.is_file(), "untracked user file must not be deleted by uninstall");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_plugin_doctor_detects_file_drift_and_missing_secrets() {
+    let base = std::env::temp_dir().join(format!(
+        "airlock_plugin_doctor_drift_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("doctor_plugin");
+    fs::create_dir_all(pkg_dir.join("skills/doc-skill")).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{"name":"DoctorPack","version":"1.0.0","description":"Doctor test"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "api": {
+              "transport": "http",
+              "url": "https://127.0.0.1:59993/mcp",
+              "headers": {
+                "Authorization": "Bearer ${SECRET:DOCTOR_TOKEN}"
+              }
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("skills/doc-skill/SKILL.md"),
+        "---\nname: doc-skill\ndescription: Doc skill\n---\nOriginal body",
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let record = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let install_dir = PathBuf::from(&record.install_dir);
+    // Tamper with an owned file and add an untracked file
+    fs::write(
+        install_dir.join("skills/doc-skill/SKILL.md"),
+        "---\nname: doc-skill\ndescription: Doc skill\n---\nTampered body",
+    )
+    .unwrap();
+    fs::write(install_dir.join("stray.txt"), "untracked").unwrap();
+
+    let report = run_plugin_doctor(&state, Some(&record.id)).await.unwrap();
+    assert_eq!(report.checked_plugins, 1);
+    assert_eq!(report.healthy_plugins, 0);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.category == "file_drift" && i.message.contains("dimodifikasi")),
+        "expected modified file_drift issue"
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.category == "file_drift" && i.message.contains("untracked")),
+        "expected untracked file_drift issue"
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.category == "missing_secret" && i.message.contains("DOCTOR_TOKEN")),
+        "expected missing_secret issue"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_pack_policy_resolution_and_materialization() {
+    let base = std::env::temp_dir().join("smart_mcp_pack_policy_test");
+    let _ = fs::remove_dir_all(&base);
+    let plg_dir = base.join("airlock-notebook");
+    fs::create_dir_all(&plg_dir).unwrap();
+    fs::write(
+        plg_dir.join("plugin.json"),
+        r#"{
+          "name": "airlock-notebook",
+          "version": "0.1.0",
+          "pack": {
+            "id": "notebook",
+            "display_name": "NotebookAir",
+            "builtin_allowlist": ["list_workspaces", "list_skills", "memory_ops"]
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        plg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "notebook": {
+              "transport": "stdio",
+              "command": "uv",
+              "args": ["run", "python", "server.py"],
+              "lazy": true
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let record = InstalledPluginRecord {
+        id: "plg_notebook_1".to_string(),
+        name: "airlock-notebook".to_string(),
+        version: "0.1.0".to_string(),
+        description: "Notebook".to_string(),
+        source: "local".to_string(),
+        install_dir: clean_path_string(&plg_dir),
+        enabled: true,
+        trusted: true,
+        manifest_sha256: "abc".to_string(),
+        pack_id: Some("notebook".to_string()),
+        pack_display_name: Some("NotebookAir".to_string()),
+        pack_builtin_allowlist: vec![
+            "list_workspaces".to_string(),
+            "list_skills".to_string(),
+            "memory_ops".to_string(),
+        ],
+        ..Default::default()
+    };
+
+    let mut used_ns = HashSet::new();
+    let materialized = materialize_plugin_mcp_configs(&record, None, &mut used_ns);
+    assert_eq!(materialized.len(), 1);
+    assert_eq!(materialized[0].pack_id.as_deref(), Some("notebook"));
+
+    let state = AppState::new(base.clone());
+    state.config.write().await.installed_plugins.push(record);
+
+    let nb_policy = resolve_pack_policy(&state, Some("Notebook")).await;
+    assert_eq!(nb_policy.pack_id(), Some("notebook"));
+    assert!(nb_policy.is_domain_scoped());
+    assert!(nb_policy.allows_builtin("list_workspaces"));
+    assert!(nb_policy.allows_builtin("memory_ops"));
+    assert!(!nb_policy.allows_builtin("multi_surgical_edit"));
+    assert!(nb_policy.allows_downstream(&materialized[0]));
+    assert!(nb_policy.allows_downstream_tool(&materialized, "notebook__notebook_search"));
+    assert!(!nb_policy.allows_downstream_tool(&materialized, "github__list_issues"));
+
+    let code_policy = resolve_pack_policy(&state, Some("code")).await;
+    assert_eq!(code_policy.pack_id(), Some("code"));
+    assert!(!code_policy.is_domain_scoped());
+    assert!(code_policy.allows_builtin("multi_surgical_edit"));
+    assert!(!code_policy.allows_downstream(&materialized[0]));
+
+    let unscoped = resolve_pack_policy(&state, None).await;
+    assert_eq!(unscoped.pack_id(), None);
+    assert!(unscoped.allows_builtin("multi_surgical_edit"));
+    assert!(unscoped.allows_downstream(&materialized[0]));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_validate_plugin_id_segment_rejects_traversal() {
+    assert!(validate_plugin_id_segment("../evil").is_err());
+    assert!(validate_plugin_id_segment("a/b").is_err());
+    assert!(validate_plugin_id_segment(r"a\b").is_err());
+    assert!(validate_plugin_id_segment(".hidden").is_err());
+    assert!(validate_plugin_id_segment("").is_err());
+    assert!(validate_plugin_id_segment("plg_notebook_abc123").is_ok());
+}
+
+#[tokio::test]
+async fn test_runtime_isolation_sync_disk_usage_pause_purge_and_uninstall() {
+    let base = std::env::temp_dir().join("smart_mcp_runtime_lifecycle_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("pkg_notebook");
+    let ws_dir = base.join("workspace");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_dir).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+
+    let user_ws_file = ws_dir.join("thesis_notes.md");
+    fs::write(&user_ws_file, "Keep thesis notes untouched").unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{
+          "name": "airlock-notebook",
+          "version": "0.2.0",
+          "description": "NotebookAir runtime test",
+          "pack": { "id": "notebook", "display_name": "NotebookAir" },
+          "runtime": {
+            "kind": "uv",
+            "project_dir": ".",
+            "python": "3.12",
+            "cache_env_vars": ["HF_HOME", "FASTEMBED_CACHE_PATH", "DOCLING_SERVE_ARTIFACTS_PATH"],
+            "extras": [
+              { "id": "heavy-layout", "label": "Deep PDF Layout", "est_mb": 1800 },
+              { "id": "zotero", "label": "Zotero Sync", "est_mb": 15 }
+            ]
+          },
+          "ui": { "entry": "ui/index.html", "title": "NotebookAir" }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "notebook": {
+              "transport": "stdio",
+              "command": "uv",
+              "args": ["run", "--project", "${PLUGIN_DIR}", "python", "${PLUGIN_DIR}/server.py"],
+              "lazy": true
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        ws_dir.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.runtime_status, "not_provisioned");
+    assert!(rec.runtime.is_some());
+    assert!(rec.ui.is_some());
+
+    // 1. Deterministic MCP materialization injects isolated env + --no-sync
+    toggle_plugin(&state, &rec.id, true).await.unwrap();
+    let cfgs = state.resolved_downstream_mcps().await;
+    let nb_cfg = cfgs
+        .iter()
+        .find(|c| c.plugin_id.as_deref() == Some(rec.id.as_str()))
+        .expect("expected materialized plugin MCP config");
+    let expected_rt = state.plugin_runtime_dir(&rec.id).unwrap();
+    let expected_venv = clean_path_string(&expected_rt.join(".venv"));
+    let expected_cache = clean_path_string(&state.plugin_cache_dir(&rec.id).unwrap());
+    assert_eq!(
+        nb_cfg.env.get("UV_PROJECT_ENVIRONMENT").map(String::as_str),
+        Some(expected_venv.as_str())
+    );
+    assert_eq!(
+        nb_cfg.env.get("HF_HOME").map(String::as_str),
+        Some(expected_cache.as_str())
+    );
+    assert_eq!(
+        nb_cfg.env.get("FASTEMBED_CACHE_PATH").map(String::as_str),
+        Some(expected_cache.as_str())
+    );
+    assert_eq!(
+        nb_cfg
+            .env
+            .get("DOCLING_SERVE_ARTIFACTS_PATH")
+            .map(String::as_str),
+        Some(expected_cache.as_str())
+    );
+    assert_eq!(
+        nb_cfg
+            .env
+            .get("HF_HUB_DISABLE_SYMLINKS_WARNING")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(nb_cfg.args.first().map(String::as_str), Some("run"));
+    assert_eq!(nb_cfg.args.get(1).map(String::as_str), Some("--no-sync"));
+
+    // 2. build_uv_sync_spec validates extras & generates deterministic args
+    assert!(build_uv_sync_spec(&state, &rec.id, vec!["; calc.exe".to_string()])
+        .await
+        .is_err());
+    assert!(build_uv_sync_spec(&state, &rec.id, vec!["unknown-extra".to_string()])
+        .await
+        .is_err());
+    let spec = build_uv_sync_spec(&state, &rec.id, vec!["zotero".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(spec.args[0], "sync");
+    assert!(spec.args.contains(&"--python".to_string()));
+    assert!(spec.args.contains(&"3.12".to_string()));
+    assert!(spec.args.contains(&"--extra".to_string()));
+    assert!(spec.args.contains(&"zotero".to_string()));
+
+    // 3. Async sync populates isolated .venv & cache and reports disk usage
+    let node_script = "const fs=require('fs'),p=require('path');\
+fs.mkdirSync(process.env.UV_PROJECT_ENVIRONMENT,{recursive:true});\
+fs.writeFileSync(path.join(process.env.UV_PROJECT_ENVIRONMENT,'marker.bin'),Buffer.alloc(1024));\
+fs.writeFileSync(path.join(process.env.HF_HOME,'model.bin'),Buffer.alloc(2048));";
+    let sync_res = sync_plugin_runtime_with_program(
+        Arc::clone(&state),
+        &rec.id,
+        vec!["zotero".to_string()],
+        "node",
+        Some(vec!["-e".to_string(), node_script.to_string()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync_res.extras, vec!["zotero".to_string()]);
+
+    let mut synced_status = String::new();
+    for _ in 0..80 {
+        let status_now = {
+            let cfg = state.config.read().await;
+            cfg.installed_plugins
+                .iter()
+                .find(|p| p.id == rec.id)
+                .map(|p| p.runtime_status.clone())
+                .unwrap_or_default()
+        };
+        if status_now == "ready" || status_now == "error" {
+            synced_status = status_now;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(synced_status, "ready");
+
+    let usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
+    assert_eq!(usage.runtime_bytes, 1024, "usage={usage:?}");
+    assert_eq!(usage.cache_bytes, 2048, "usage={usage:?}");
+    assert_eq!(usage.total_bytes, 3072);
+
+    // 4. Pause (toggle_plugin false) preserves .venv & cache for fast resume
+    toggle_plugin(&state, &rec.id, false).await.unwrap();
+    assert!(expected_rt.join(".venv").is_dir());
+    let paused_usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
+    assert_eq!(paused_usage, usage);
+
+    // 5. True Purge deletes .venv & cache without touching user workspace files
+    let after_purge = purge_plugin_runtime(&state, &rec.id, true).await.unwrap();
+    assert_eq!(after_purge, PluginDiskUsage::default());
+    assert!(!expected_rt.exists());
+    assert!(!state.plugin_cache_dir(&rec.id).unwrap().exists());
+    assert!(user_ws_file.is_file());
+    {
+        let cfg = state.config.read().await;
+        let rec_after = cfg.installed_plugins.iter().find(|p| p.id == rec.id).unwrap();
+        assert_eq!(rec_after.runtime_status, "not_provisioned");
+        assert!(rec_after.enabled_extras.is_empty());
+    }
+
+    // 6. Uninstall with purge_runtime=true reclaims isolated dirs & plugin install dir
+    let c_dir = state.plugin_cache_dir(&rec.id).unwrap();
+    fs::create_dir_all(expected_rt.join(".venv")).unwrap();
+    fs::create_dir_all(&c_dir).unwrap();
+    fs::write(expected_rt.join(".venv").join("temp.txt"), "rt").unwrap();
+    fs::write(c_dir.join("temp.bin"), "cache").unwrap();
+
+    uninstall_plugin_with_options(&state, &rec.id, true)
+        .await
+        .unwrap();
+    assert!(!expected_rt.exists());
+    assert!(!c_dir.exists());
+    assert!(!PathBuf::from(&rec.install_dir).exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_pack_ui_protocol_serves_assets_and_blocks_traversal_symlinks_and_disabled() {
+    let base = std::env::temp_dir().join("smart_mcp_pack_ui_protocol_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("pkg_pack_ui");
+    let ui_dir = pkg_dir.join("ui");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&ui_dir).unwrap();
+
+    let outside_secret = base.join("outside_secret.txt");
+    fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_SANDBOX").unwrap();
+    fs::write(pkg_dir.join("secret.txt"), "PACKAGE_ROOT_SECRET").unwrap();
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{
+          "name": "pack-ui-probe",
+          "version": "0.1.0",
+          "description": "Pack UI protocol security probe",
+          "ui": { "entry": "ui/index.html", "title": "UI Probe", "icon": "book-open", "nav_group": "apps" }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><html><body>Probe</body></html>",
+    )
+    .unwrap();
+    fs::write(ui_dir.join("app.js"), "console.log('pack ui ready');").unwrap();
+    fs::write(ui_dir.join("styles.css"), "body { color: inherit; }").unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Disabled plugin must be blocked with 403
+    let disabled_err = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/", rec.id))
+        .await
+        .expect_err("disabled plugin UI must return 403");
+    assert_eq!(disabled_err.status, 403);
+
+    // Enable plugin and verify valid asset serving across platform URL forms
+    toggle_plugin(&state, &rec.id, true).await.unwrap();
+
+    let index_res = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/", rec.id))
+        .await
+        .unwrap();
+    assert_eq!(index_res.content_type, "text/html; charset=utf-8");
+    assert_eq!(index_res.csp, PACK_UI_CSP);
+    assert!(index_res.csp.contains("connect-src 'none'"));
+    assert_eq!(
+        String::from_utf8(index_res.body).unwrap(),
+        "<!doctype html><html><body>Probe</body></html>"
+    );
+
+    let js_res = resolve_pack_ui_asset(
+        &state,
+        &format!("http://airlock-pack.localhost/{}/app.js?v=1", rec.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(js_res.content_type, "application/javascript; charset=utf-8");
+    assert_eq!(
+        String::from_utf8(js_res.body).unwrap(),
+        "console.log('pack ui ready');"
+    );
+
+    let css_res = resolve_pack_ui_asset(
+        &state,
+        &format!("airlock-pack://localhost/{}/styles.css", rec.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(css_res.content_type, "text/css; charset=utf-8");
+
+    // Block path traversal & backslash escapes
+    for bad_uri in [
+        format!("airlock-pack://{}/../plugin.json", rec.id),
+        format!("airlock-pack://{}/%2e%2e/secret.txt", rec.id),
+        format!("airlock-pack://{}/..\\plugin.json", rec.id),
+        format!("http://airlock-pack.localhost/{}/../../etc/passwd", rec.id),
+        "airlock-pack://%2e%2e/secret.txt".to_string(),
+        format!("https://evil.example/{}/index.html", rec.id),
+    ] {
+        let err = resolve_pack_ui_asset(&state, &bad_uri)
+            .await
+            .expect_err(&format!("expected 403 for {bad_uri}"));
+        assert_eq!(err.status, 403, "unexpected status for {bad_uri}: {err:?}");
+    }
+
+    // Non-existent file returns 404
+    let missing = resolve_pack_ui_asset(&state, &format!("airlock-pack://{}/missing.js", rec.id))
+        .await
+        .expect_err("expected 404 for missing asset");
+    assert_eq!(missing.status, 404);
+
+    // Symlink escape inside installed ui/ dir must return 403 when OS permits symlink creation
+    let installed_escape = PathBuf::from(&rec.install_dir).join("ui").join("escape.txt");
+    #[cfg(unix)]
+    let symlink_res = std::os::unix::fs::symlink(&outside_secret, &installed_escape);
+    #[cfg(windows)]
+    let symlink_res = std::os::windows::fs::symlink_file(&outside_secret, &installed_escape);
+    if symlink_res.is_ok() {
+        let esc_err = resolve_pack_ui_asset(
+            &state,
+            &format!("airlock-pack://{}/escape.txt", rec.id),
+        )
+        .await
+        .expect_err("symlink escaping UI root must be rejected with 403");
+        assert_eq!(esc_err.status, 403);
+    }
+
+    // Verify summary includes ui_entry and ui_nav_group
+    let summaries = build_plugin_summaries(
+        std::slice::from_ref(&rec),
+        &ProviderSecrets::default(),
+        &[],
+    );
+    assert_eq!(summaries[0].ui_entry.as_deref(), Some("ui/index.html"));
+    assert_eq!(summaries[0].ui_nav_group.as_deref(), Some("apps"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_invoke_pack_tool_enforces_namespace_pinning_and_blocks_builtins_and_cross_plugin() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+
+    async fn mock_mcp_handler(Json(payload): Json<Value>) -> Json<Value> {
+        let id = payload.get("id").cloned().unwrap_or_else(|| json!(1));
+        let method = payload.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": "2024-11-05",
+                "serverInfo": { "name": "mock-alpha", "version": "0.1.0" },
+                "capabilities": { "tools": {} }
+            }),
+            "tools/list" => json!({
+                "tools": [
+                    {
+                        "name": "ping",
+                        "description": "Read-only ping",
+                        "inputSchema": { "type": "object", "properties": {} },
+                        "annotations": { "readOnlyHint": true, "destructiveHint": false }
+                    },
+                    {
+                        "name": "mutate",
+                        "description": "Mutating tool",
+                        "inputSchema": { "type": "object", "properties": {} },
+                        "annotations": { "readOnlyHint": false, "destructiveHint": false }
+                    }
+                ]
+            }),
+            "tools/call" => {
+                let tool = payload
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                json!({
+                    "content": [{ "type": "text", "text": format!("pong-from-alpha:{tool}") }],
+                    "isError": false
+                })
+            }
+            _ => json!({}),
+        };
+        Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route("/mcp", post(mock_mcp_handler));
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = std::env::temp_dir().join("smart_mcp_invoke_pack_tool_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_a = base.join("pkg_alpha");
+    let pkg_b = base.join("pkg_beta");
+    let ws_dir = base.join("workspace");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_a).unwrap();
+    fs::create_dir_all(&pkg_b).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+
+    let mcp_url = format!("http://{addr}/mcp");
+    fs::write(
+        pkg_a.join("plugin.json"),
+        r#"{"name":"AlphaPack","version":"0.1.0","description":"Alpha UI pack"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_a.join("mcp.json"),
+        serde_json::json!({
+            "mcpServers": {
+                "alpha": { "transport": "http", "url": mcp_url }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    fs::write(
+        pkg_b.join("plugin.json"),
+        r#"{"name":"BetaPack","version":"0.1.0","description":"Beta UI pack"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("mcp.json"),
+        serde_json::json!({
+            "mcpServers": {
+                "beta": { "transport": "http", "url": mcp_url }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        ws_dir,
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+    *state.guardrail_mode.write().await = "autonomous".to_string();
+    state.config.write().await.guardrail_mode = "autonomous".to_string();
+
+    let prev_a = inspect_plugin_source(&state, "local", pkg_a.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let plg_a = confirm_install_plugin(&state, &prev_a.staging_id, true, HashMap::new(), None, None, false)
+        .await
+        .unwrap();
+
+    let prev_b = inspect_plugin_source(&state, "local", pkg_b.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let _plg_b = confirm_install_plugin(&state, &prev_b.staging_id, true, HashMap::new(), None, None, false)
+        .await
+        .unwrap();
+
+    // Manual downstream server (plugin_id == None) must also be inaccessible from a Pack UI
+    {
+        let mut cfg = state.config.write().await;
+        cfg.downstream_mcps.push(DownstreamMcpConfig {
+            id: "manual_srv".to_string(),
+            name: "Manual".to_string(),
+            namespace: "manual_ns".to_string(),
+            transport: "http".to_string(),
+            url: mcp_url.clone(),
+            bearer_token: String::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            headers: HashMap::new(),
+            plugin_id: None,
+            pack_id: None,
+            enabled: true,
+            tools_include: Vec::new(),
+            tools_exclude: Vec::new(),
+            eager_tools: Vec::new(),
+            idle_timeout_secs: 60,
+            lazy: false,
+        });
+    }
+
+    // 1. Core built-ins must never be invocable from Pack UI
+    assert!(invoke_pack_tool(&state, &plg_a.id, "run_command", json!({}), None)
+        .await
+        .is_err());
+    assert!(invoke_pack_tool(&state, &plg_a.id, "write_file_jailed", json!({}), None)
+        .await
+        .is_err());
+
+    // 2. Cross-plugin & manual downstream calls must be rejected
+    assert!(invoke_pack_tool(&state, &plg_a.id, "beta__ping", json!({}), None)
+        .await
+        .is_err());
+    assert!(invoke_pack_tool(&state, &plg_a.id, "manual_ns__ping", json!({}), None)
+        .await
+        .is_err());
+
+    // 3. Owning plugin's namespaced tool succeeds
+    let ok_res = invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({"q": "ok"}), None)
+        .await
+        .unwrap();
+    assert!(!ok_res.is_error, "unexpected error: {:?}", ok_res);
+    assert!(ok_res.text.contains("pong-from-alpha:ping"));
+
+    // 4. Guardrail enforcement applies: in read_only, alpha__ping works while alpha__mutate is blocked
+    *state.guardrail_mode.write().await = "read_only".to_string();
+    state.config.write().await.guardrail_mode = "read_only".to_string();
+
+    let ro_ping = invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({}), None)
+        .await
+        .unwrap();
+    assert!(!ro_ping.is_error);
+
+    let ro_mutate = invoke_pack_tool(&state, &plg_a.id, "alpha__mutate", json!({}), None)
+        .await
+        .unwrap();
+    assert!(ro_mutate.is_error, "mutating tool must be blocked in read_only");
+
+    // 5. Disabled plugin cannot invoke its own tools
+    toggle_plugin(&state, &plg_a.id, false).await.unwrap();
+    assert!(invoke_pack_tool(&state, &plg_a.id, "alpha__ping", json!({}), None)
+        .await
+        .is_err());
+
+    server_task.abort();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_empty_venv_without_ready_marker_reports_not_provisioned_and_skips_premature_spawn() {
+    let base = std::env::temp_dir().join("smart_mcp_empty_venv_sentinel_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("pkg_notebook_probe");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{
+          "name": "probe-notebook",
+          "version": "0.1.0",
+          "description": "Probe notebook runtime sentinel",
+          "pack": { "id": "notebook", "display_name": "NotebookAir" },
+          "runtime": { "kind": "uv", "project_dir": ".", "python": "3.12" }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("mcp.json"),
+        r#"{
+          "mcpServers": {
+            "notebook": {
+              "transport": "stdio",
+              "command": "nonexistent_uv_must_not_be_spawned",
+              "args": ["run", "--project", "${PLUGIN_DIR}", "python", "server.py"]
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        true,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Simulate empty uv-created .venv WITHOUT .airlock-runtime-ready.json
+    let rt_dir = state.plugin_runtime_dir(&rec.id).unwrap();
+    fs::create_dir_all(rt_dir.join(".venv")).unwrap();
+
+    assert!(!is_plugin_runtime_provisioned(
+        &state.plugin_runtimes_root(),
+        &rec.id
+    ));
+
+    let snap = state.snapshot().await;
+    let plg_sum = snap.plugins.iter().find(|p| p.id == rec.id).unwrap();
+    assert_eq!(plg_sum.runtime_status, "not_provisioned");
+
+    let srv_sum = snap
+        .downstream_mcps
+        .iter()
+        .find(|s| s.plugin_id.as_deref() == Some(rec.id.as_str()))
+        .unwrap();
+    assert_eq!(srv_sum.status, "needs_runtime");
+    assert!(srv_sum
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Setup Runtime"));
+
+    // Calling a tool while unprovisioned must fail cleanly without spawning the command
+    let call_out = state
+        .mcp_hub
+        .call_downstream_tool(&state, "Test", "notebook__ping", serde_json::json!({}))
+        .await;
+    assert!(call_out.is_error);
+    assert!(call_out.text.contains("Setup Runtime"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_sync_writes_ready_marker_excluded_from_disk_usage() {
+    let base = std::env::temp_dir().join("smart_mcp_sync_marker_disk_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("pkg_sync_marker");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{
+          "name": "marker-probe",
+          "version": "0.1.0",
+          "description": "Marker disk usage test",
+          "runtime": { "kind": "uv", "project_dir": ".", "python": "3.12" }
+        }"#,
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let node_script = "const fs=require('fs'),p=require('path');\
+fs.mkdirSync(process.env.UV_PROJECT_ENVIRONMENT,{recursive:true});\
+fs.writeFileSync(path.join(process.env.UV_PROJECT_ENVIRONMENT,'pkg.bin'),Buffer.alloc(512));";
+    sync_plugin_runtime_with_program(
+        Arc::clone(&state),
+        &rec.id,
+        Vec::new(),
+        "node",
+        Some(vec!["-e".to_string(), node_script.to_string()]),
+    )
+    .await
+    .unwrap();
+
+    let mut synced_status = String::new();
+    for _ in 0..80 {
+        let status_now = {
+            let cfg = state.config.read().await;
+            cfg.installed_plugins
+                .iter()
+                .find(|p| p.id == rec.id)
+                .map(|p| p.runtime_status.clone())
+                .unwrap_or_default()
+        };
+        if status_now == "ready" || status_now == "error" {
+            synced_status = status_now;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(synced_status, "ready");
+    assert!(is_plugin_runtime_provisioned(
+        &state.plugin_runtimes_root(),
+        &rec.id
+    ));
+
+    let usage = get_plugin_disk_usage(&state, &rec.id).await.unwrap();
+    assert_eq!(usage.runtime_bytes, 512, "marker file must not inflate runtime_bytes");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() {
+    let base = std::env::temp_dir().join("smart_mcp_sync_bundled_ui_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let bundled_pkg = base.join("plugins").join("airlock-notebook");
+    let bundled_ui = bundled_pkg.join("ui");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&bundled_ui).unwrap();
+
+    fs::write(
+        bundled_pkg.join("plugin.json"),
+        r#"{
+          "name": "airlock-notebook",
+          "version": "0.2.0",
+          "description": "Old bundled description",
+          "ui": {
+            "entry": "ui/index.html",
+            "title": "NotebookAir",
+            "icon": "book-open",
+            "nav_group": "apps"
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(bundled_ui.join("index.html"), "<html>STALE_UI</html>").unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview =
+        inspect_plugin_source(&state, "local", bundled_pkg.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let install_dir = PathBuf::from(&rec.install_dir);
+    fs::create_dir_all(install_dir.join(".venv")).unwrap();
+    fs::write(install_dir.join(".venv").join("marker.txt"), "keep-venv").unwrap();
+
+    // Update bundled source UI & manifest description without changing plugin version
+    fs::write(
+        bundled_pkg.join("plugin.json"),
+        r#"{
+          "name": "airlock-notebook",
+          "version": "0.2.0",
+          "description": "Academic corpus, grounded retrieval, and claim evidence ledger.",
+          "ui": {
+            "entry": "ui/index.html",
+            "title": "NotebookAir",
+            "icon": "book-open",
+            "nav_group": "apps"
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(bundled_ui.join("index.html"), "<html>FRESH_UI_CONTENT</html>").unwrap();
+
+    let synced = sync_bundled_plugin_ui_assets(&state).await;
+    assert_eq!(synced, 1);
+
+    let updated_html = fs::read_to_string(install_dir.join("ui").join("index.html")).unwrap();
+    assert_eq!(updated_html, "<html>FRESH_UI_CONTENT</html>");
+    assert_eq!(
+        fs::read_to_string(install_dir.join(".venv").join("marker.txt")).unwrap(),
+        "keep-venv"
+    );
+
+    let cfg_desc = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == rec.id)
+            .map(|p| p.description.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        cfg_desc,
+        "Academic corpus, grounded retrieval, and claim evidence ledger."
+    );
+
+    // Second pass must be idempotent
+    assert_eq!(sync_bundled_plugin_ui_assets(&state).await, 0);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn bundled_declarative_plugins_pass_inspect_and_security_scan() {
+    let plugins_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+    let base = std::env::temp_dir().join("smart_mcp_bundled_declarative_plugins_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    for slug in ["codebase-memory", "greenci", "scrapling"] {
+        let pkg_dir = plugins_root.join(slug);
+        assert!(
+            pkg_dir.is_dir(),
+            "Bundled plugin dir '{}' missing",
+            pkg_dir.display()
+        );
+
+        let preview = inspect_plugin_source(
+            &state,
+            "local",
+            pkg_dir.to_str().unwrap(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("inspect_plugin_source failed for {slug}: {e}"));
+
+        assert_eq!(preview.manifest.name, slug);
+        assert_eq!(preview.mcp_servers.len(), 1, "{slug} must expose 1 stdio MCP server");
+        assert_eq!(preview.skills.len(), 1, "{slug} must bundle 1 SKILL.md");
+        assert_eq!(preview.skills[0].name, slug);
+
+        if slug == "scrapling" {
+            assert!(
+                preview.required_secrets.iter().any(|s| s == "HTTPS_PROXY"),
+                "scrapling should declare HTTPS_PROXY secret placeholder"
+            );
+        }
+
+        let scan = preview
+            .security_scan
+            .expect("inspect_plugin_source must produce a security_scan report");
+        assert!(
+            scan.max_severity < ScanSeverity::High,
+            "bundled plugin {slug} unexpected scan severity: {:?}",
+            scan.max_severity
+        );
+        assert!(
+            !matches!(
+                evaluate_install_policy(&scan, false),
+                InstallPolicyDecision::Blocked { .. }
+            ),
+            "bundled plugin {slug} must not be blocked by security gate"
+        );
+
+        cancel_staging(&state, &preview.staging_id).await;
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
