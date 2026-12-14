@@ -29,6 +29,22 @@ def _build_semantic_lock_prefix(tokens: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+def _normalize_blocks(blocks: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize UI block aliases (`subject`, `change`, `preserve`) into canonical compiler keys."""
+    eff = dict(blocks or {})
+    if not _fmt_list_or_str(eff.get("subject_action")) and _fmt_list_or_str(eff.get("subject")):
+        eff["subject_action"] = eff["subject"]
+    if not eff.get("change_preserve"):
+        has_change = bool(_fmt_list_or_str(eff.get("change")))
+        has_preserve = bool(_fmt_list_or_str(eff.get("preserve")))
+        if has_change or has_preserve:
+            eff["change_preserve"] = {
+                "change": _fmt_list_or_str(eff.get("change")),
+                "preserve": _fmt_list_or_str(eff.get("preserve")),
+            }
+    return eff
+
+
 def compile_nano_banana_3(
     *,
     job_mode: str,
@@ -37,6 +53,7 @@ def compile_nano_banana_3(
     reference_roles: list[str] | None = None,
 ) -> str:
     """Compile a Job-first 6-block brief calibrated for Google Gemini Web (Nano Banana 3)."""
+    blocks = _normalize_blocks(blocks)
     tokens = (bible or {}).get("locked_tokens") or {}
     job_verb = {
         "create": "Create",
@@ -69,7 +86,17 @@ def compile_nano_banana_3(
     if blocks.get("font"):
         constraint_parts.append(f"Typography: {blocks['font']}")
     if blocks.get("change_preserve"):
-        constraint_parts.append(f"Change/Preserve: {_fmt_list_or_str(blocks['change_preserve'])}")
+        cp = blocks["change_preserve"]
+        if isinstance(cp, dict):
+            cp_parts: list[str] = []
+            if _fmt_list_or_str(cp.get("change")):
+                cp_parts.append(f"Change: {_fmt_list_or_str(cp.get('change'))}")
+            if _fmt_list_or_str(cp.get("preserve")):
+                cp_parts.append(f"Preserve: {_fmt_list_or_str(cp.get('preserve'))}")
+            if cp_parts:
+                constraint_parts.append("; ".join(cp_parts))
+        else:
+            constraint_parts.append(f"Change/Preserve: {_fmt_list_or_str(cp)}")
     if blocks.get("constraints"):
         constraint_parts.append(_fmt_list_or_str(blocks["constraints"]))
     if reference_roles:
@@ -101,6 +128,7 @@ def compile_gpt_image_2_6(
     reference_roles: list[str] | None = None,
 ) -> str:
     """Compile a labeled-section brief with Change+Preserve pairs calibrated for GPT Image 2.6."""
+    blocks = _normalize_blocks(blocks)
     tokens = (bible or {}).get("locked_tokens") or {}
     image_type = _fmt_list_or_str(blocks.get("image_type") or blocks.get("purpose"))
     if blocks.get("photorealistic") and "photorealistic" not in image_type.lower():
@@ -203,7 +231,7 @@ class PromptStudio:
         if bible_id and not bible:
             raise KeyError(f"Bible not found: {bible_id}")
 
-        eff_blocks = dict(blocks or {})
+        eff_blocks = _normalize_blocks(blocks)
         if reference_roles:
             eff_blocks["reference_roles"] = list(reference_roles)
 

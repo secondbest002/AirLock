@@ -198,7 +198,8 @@ function createPackIcon(iconName: string | null | undefined): SVGSVGElement {
 export function buildPackUiUrl(
   plugin: Pick<PluginSummary, "id" | "ui_entry">,
   loc: Pick<Location, "protocol" | "hostname"> = window.location,
-  userAgent: string = navigator.userAgent
+  userAgent: string = navigator.userAgent,
+  previewMode = import.meta.env.MODE === "preview"
 ): string {
   const rawEntry = (plugin.ui_entry ?? "index.html")
     .split("#")[0]
@@ -209,6 +210,10 @@ export function buildPackUiUrl(
     .split("/")
     .filter((s) => s.length > 0 && s !== ".");
   const entryFile = segments.length > 0 ? segments[segments.length - 1] : "index.html";
+
+  if (previewMode) {
+    return `/__airlock-pack/${encodeURIComponent(plugin.id)}/${encodeURIComponent(entryFile)}`;
+  }
 
   let base = "airlock-pack://localhost";
   if (loc.protocol === "https:" && loc.hostname === "tauri.localhost") {

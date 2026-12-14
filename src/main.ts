@@ -571,7 +571,8 @@ function initFramelessWindowControls(): void {
   const isTauri = Boolean(
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
   );
-  if (!controls || !isTauri) return;
+  const isPreview = import.meta.env.MODE === "preview";
+  if (!controls || (!isTauri && !isPreview)) return;
 
   controls.hidden = false;
   const win = getCurrentWindow();
@@ -820,8 +821,9 @@ async function init(): Promise<void> {
   const isTauri = Boolean(
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
   );
+  const isPreview = import.meta.env.MODE === "preview";
 
-  if (isTauri) {
+  if (isTauri || isPreview) {
     await listen<DashboardSnapshot>("dashboard-updated", (event) => {
       renderSnapshot(event.payload);
     });
@@ -892,7 +894,13 @@ async function init(): Promise<void> {
 
     await refreshDashboard();
 
-    void invoke<{
+    if (isPreview) {
+      const { mountPreviewController } = await import("./dev/preview-toolbar");
+      await mountPreviewController(renderSnapshot);
+    }
+
+    if (isTauri) {
+      void invoke<{
       current_version: string;
       latest_version: string;
       update_available: boolean;
@@ -948,6 +956,7 @@ async function init(): Promise<void> {
       .catch(() => {
         // Silent ignore when offline or rate-limited
       });
+    }
   }
   requestAnimationFrame(() => {
     positionGuardrailGlider();

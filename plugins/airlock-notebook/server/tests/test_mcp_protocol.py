@@ -345,3 +345,101 @@ def test_stdio_mcp_lifecycle_and_all_eight_tools(tmp_path: Path) -> None:
         if proc.stdin:
             proc.stdin.close()
         proc.wait(timeout=5)
+
+
+def test_stdio_render_page_base64_not_truncated_and_unicode_safe(tmp_path: Path) -> None:
+    import io
+    import os
+    import random
+    from PIL import Image
+
+    ws = tmp_path / "ws_large"
+    ws.mkdir()
+
+    # Build a noisy image inside PDF so WebP render_page exceeds DEFAULT_MAX_CHARS (12k) while fitting < 512k
+    rng = random.Random(42)
+    raw = bytes(rng.randrange(0, 256) for _ in range(180 * 180 * 3))
+    img = Image.frombytes("RGB", (180, 180), raw)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    pdf_path = ws / "dense_unicode_2024.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((50, 60), "Digital resilience scales across rural health networks in 2024.")
+    p1.insert_image(fitz.Rect(50, 90, 520, 560), stream=buf.getvalue())
+    doc.save(str(pdf_path))
+    doc.close()
+
+    # Strip PYTHONIOENCODING so Windows child process starts in default locale codec unless reconfigured
+    child_env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+    proc = subprocess.Popen(
+        [sys.executable, str(MCP_SCRIPT)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=child_env,
+    )
+    try:
+        init_resp = _rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+            },
+        )
+        assert init_resp["result"]["serverInfo"]["name"] == "airlock-notebook"
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        proc.stdin.flush()
+
+        sync_data = _call_tool(proc, 2, "notebook_sync", {"workspace": str(ws), "mode": "local_pdf"})
+        assert sync_data["indexed"] == 1
+        docs = _call_tool(proc, 3, "notebook_sync", {"workspace": str(ws), "mode": "list_docs"})["documents"]
+        doc_id = docs[0]["id"]
+        citekey = docs[0]["citekey"]
+
+        unicode_stmt = "Analisis — α = 0.05, threshold ≤ 0.90, range 1–5 “verbatim”."
+        rec_data = _call_tool(
+            proc,
+            4,
+            "notebook_ledger",
+            {
+                "workspace": str(ws),
+                "action": "record",
+                "statement": unicode_stmt,
+                "citekey": citekey,
+                "doc_id": doc_id,
+                "page_no": 1,
+                "verbatim_quote": "Digital resilience scales across rural health networks in 2024.",
+                "stance": "supports",
+            },
+        )
+        assert rec_data["status"] == "verified"
+
+        q_data = _call_tool(proc, 5, "notebook_ledger", {"workspace": str(ws), "action": "query"})
+        assert q_data["claims"][0]["statement"] == unicode_stmt
+
+        render_data = _call_tool(
+            proc,
+            6,
+            "notebook_read",
+            {
+                "workspace": str(ws),
+                "doc_id": doc_id,
+                "view": "render_page",
+                "page_num": 1,
+                "dpi": 150,
+                "include_base64": True,
+            },
+        )
+        assert render_data["image_data_url"].startswith("data:image/")
+        assert len(render_data["image_data_url"]) > 12000
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=5)

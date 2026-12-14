@@ -283,6 +283,11 @@ def _resolve_library_root(raw: str | None) -> Path:
     return Path(candidate).expanduser().resolve()
 
 
+def _arg_library_root(args: dict[str, Any]) -> str | None:
+    raw = args.get("library_root") or args.get("workspace")
+    return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
+
+
 def _get_services(library_root: str | None) -> dict[str, Any]:
     root = _resolve_library_root(library_root)
     key = str(root)
@@ -319,7 +324,7 @@ def _budget_text(text: str, max_chars: int) -> str:
 
 
 def _handle_image_library(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     lib: ImageLibrary = svc["library"]
     op = args.get("op", "list")
 
@@ -383,7 +388,7 @@ def _handle_image_library(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_bible(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     bm: BibleManager = svc["bibles"]
     op = args.get("op")
 
@@ -425,7 +430,7 @@ def _handle_image_bible(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_prompt(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     ps: PromptStudio = svc["prompts"]
     op = args.get("op")
 
@@ -461,7 +466,7 @@ def _handle_image_prompt(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_ingest(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     im: IngestManager = svc["ingest"]
     op = args.get("op")
 
@@ -514,7 +519,7 @@ def _handle_image_ingest(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_versions(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     vs: VersionStore = svc["versions"]
     op = args.get("op")
 
@@ -556,7 +561,7 @@ def _handle_image_versions(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_contact_sheet(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     try:
         import contact_sheet  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -567,7 +572,7 @@ def _handle_image_contact_sheet(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_image_process(args: dict[str, Any]) -> dict[str, Any]:
-    svc = _get_services(args.get("library_root"))
+    svc = _get_services(_arg_library_root(args))
     try:
         import processor  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -664,9 +669,20 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
             }
 
         max_chars = _clamp_max_chars(arguments.get("max_chars"))
+        is_inline_preview = (
+            tool_name == "image_library"
+            and str(arguments.get("op") or "").strip().lower() == "preview"
+            and bool(arguments.get("include_base64", False))
+        )
         try:
             payload = handler(arguments)
-            text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
+            if is_inline_preview:
+                text_out = _budget_text(
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    max(max_chars, 512_000),
+                )
+            else:
+                text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -696,6 +712,11 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

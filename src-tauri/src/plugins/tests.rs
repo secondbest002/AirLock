@@ -1524,8 +1524,12 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
     let data_dir = base.join("data");
     let bundled_pkg = base.join("plugins").join("airlock-notebook");
     let bundled_ui = bundled_pkg.join("ui");
+    let bundled_server = bundled_pkg.join("server");
+    let bundled_skill = bundled_pkg.join("skills").join("demo");
     fs::create_dir_all(&data_dir).unwrap();
     fs::create_dir_all(&bundled_ui).unwrap();
+    fs::create_dir_all(&bundled_server).unwrap();
+    fs::create_dir_all(&bundled_skill).unwrap();
 
     fs::write(
         bundled_pkg.join("plugin.json"),
@@ -1542,7 +1546,18 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
         }"#,
     )
     .unwrap();
+    fs::write(
+        bundled_pkg.join("mcp.json"),
+        r#"{"mcpServers":{"notebook":{"transport":"stdio","command":"uv","args":["run","python","server/app.py"]}}}"#,
+    )
+    .unwrap();
     fs::write(bundled_ui.join("index.html"), "<html>STALE_UI</html>").unwrap();
+    fs::write(bundled_server.join("app.py"), "VERSION = 'stale'\n").unwrap();
+    fs::write(
+        bundled_skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: stale skill\n---\nOLD",
+    )
+    .unwrap();
 
     let state = AppState::new_persistent(
         base.clone(),
@@ -1570,7 +1585,7 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
     fs::create_dir_all(install_dir.join(".venv")).unwrap();
     fs::write(install_dir.join(".venv").join("marker.txt"), "keep-venv").unwrap();
 
-    // Update bundled source UI & manifest description without changing plugin version
+    // Update bundled source UI, server, skill, mcp.json & manifest description without changing plugin version
     fs::write(
         bundled_pkg.join("plugin.json"),
         r#"{
@@ -1586,13 +1601,38 @@ async fn test_sync_bundled_plugin_ui_assets_refreshes_stale_ui_preserves_venv() 
         }"#,
     )
     .unwrap();
+    fs::write(
+        bundled_pkg.join("mcp.json"),
+        r#"{"mcpServers":{"notebook":{"transport":"stdio","command":"uv","args":["run","--no-sync","python","server/app.py"]}}}"#,
+    )
+    .unwrap();
     fs::write(bundled_ui.join("index.html"), "<html>FRESH_UI_CONTENT</html>").unwrap();
+    fs::write(bundled_server.join("app.py"), "VERSION = 'fresh'\n").unwrap();
+    fs::write(
+        bundled_skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: fresh skill\n---\nFRESH",
+    )
+    .unwrap();
 
     let synced = sync_bundled_plugin_ui_assets(&state).await;
     assert_eq!(synced, 1);
 
     let updated_html = fs::read_to_string(install_dir.join("ui").join("index.html")).unwrap();
     assert_eq!(updated_html, "<html>FRESH_UI_CONTENT</html>");
+    assert_eq!(
+        fs::read_to_string(install_dir.join("server").join("app.py")).unwrap(),
+        "VERSION = 'fresh'\n"
+    );
+    assert!(
+        fs::read_to_string(install_dir.join("skills").join("demo").join("SKILL.md"))
+            .unwrap()
+            .contains("FRESH")
+    );
+    assert!(
+        fs::read_to_string(install_dir.join("mcp.json"))
+            .unwrap()
+            .contains("--no-sync")
+    );
     assert_eq!(
         fs::read_to_string(install_dir.join(".venv").join("marker.txt")).unwrap(),
         "keep-venv"
@@ -1678,6 +1718,78 @@ async fn bundled_declarative_plugins_pass_inspect_and_security_scan() {
 
         cancel_staging(&state, &preview.staging_id).await;
     }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_plugin_doctor_detects_missing_uv_runtime() {
+    let base = std::env::temp_dir().join("smart_mcp_doctor_missing_uv_runtime_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let pkg_dir = base.join("pkg_uv_doctor");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&pkg_dir).unwrap();
+
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        r#"{
+          "name": "doctor-uv-probe",
+          "version": "0.1.0",
+          "description": "Doctor uv runtime readiness check",
+          "runtime": { "kind": "uv", "project_dir": ".", "python": "3.12" }
+        }"#,
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let preview = inspect_plugin_source(&state, "local", pkg_dir.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let missing_report = run_plugin_doctor(&state, Some(&rec.id)).await.unwrap();
+    assert_eq!(missing_report.checked_plugins, 1);
+    assert_eq!(missing_report.healthy_plugins, 0);
+    assert!(
+        missing_report
+            .issues
+            .iter()
+            .any(|i| i.category == "missing_runtime" && i.severity == ScanSeverity::High),
+        "expected missing_runtime high-severity issue before Setup Runtime"
+    );
+
+    let rt_dir = state.plugin_runtime_dir(&rec.id).unwrap();
+    fs::create_dir_all(rt_dir.join(".venv")).unwrap();
+    fs::write(
+        rt_dir.join(PLUGIN_RUNTIME_READY_MARKER),
+        r#"{"plugin_id":"doctor-uv-probe"}"#,
+    )
+    .unwrap();
+
+    let healthy_report = run_plugin_doctor(&state, Some(&rec.id)).await.unwrap();
+    assert_eq!(healthy_report.checked_plugins, 1);
+    assert_eq!(healthy_report.healthy_plugins, 1);
+    assert!(
+        healthy_report.issues.is_empty(),
+        "expected zero doctor issues after uv runtime marker exists, got: {:?}",
+        healthy_report.issues
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

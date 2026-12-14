@@ -176,11 +176,14 @@ def test_ingest_auto_bind_clipboard_and_version_commit(tmp_path: Path) -> None:
     dismissed = im.dismiss(clip_item["ingest_id"])
     assert dismissed["status"] == "dismissed"
 
-    # Watcher start/stop lifecycle on temp Downloads folder
+    # Watcher start/stop lifecycle on temp Downloads folder (including UI `running` field)
+    assert im.status()["running"] is False
     st_on = im.start_watcher(downloads_dir=dl_dir, watch_downloads=True, watch_clipboard=False)
     assert st_on["watching_downloads"] is True
+    assert st_on["running"] is True
     st_off = im.stop_watcher()
     assert st_off["watching_downloads"] is False
+    assert st_off["running"] is False
 
 
 def test_mcp_jsonrpc_protocol_and_7_unified_tools(tmp_path: Path) -> None:
@@ -258,3 +261,122 @@ def test_mcp_jsonrpc_protocol_and_7_unified_tools(tmp_path: Path) -> None:
     )
     assert cs_resp["result"]["isError"] is True
     assert "asset_ids" in cs_resp["result"]["content"][0]["text"]
+
+
+def test_ui_aliases_workspace_injection_and_large_preview_json(tmp_path: Path) -> None:
+    import os
+    import random
+    import subprocess
+    import sys
+
+    # Prompt aliases (`subject`, `change`, `preserve`) work cleanly in both generators
+    db = ImageAirDB(tmp_path)
+    ps = PromptStudio(db)
+    p_nb = ps.craft(
+        target_generator="nano-banana-3",
+        job_mode="edit",
+        blocks={
+            "purpose": "Studio refresh",
+            "subject": "cyberpunk scout portrait",
+            "change": "swap jacket to charcoal",
+            "preserve": "keep facial identity",
+        },
+    )
+    assert "cyberpunk scout portrait" in p_nb["compiled_text"]
+    assert "Change: swap jacket to charcoal" in p_nb["compiled_text"]
+    assert "Preserve: keep facial identity" in p_nb["compiled_text"]
+
+    p_gpt = ps.craft(
+        target_generator="gpt-image-2.6",
+        job_mode="edit",
+        blocks={
+            "purpose": "Editorial portrait",
+            "subject": "scout in studio",
+            "change": "add rim light",
+            "preserve": "exact hairstyle",
+        },
+    )
+    assert "scout in studio" in p_gpt["compiled_text"]
+    assert "Change: add rim light" in p_gpt["compiled_text"]
+    assert "Preserve: exact hairstyle" in p_gpt["compiled_text"]
+
+    # Noisy image whose 384px WebP base64 preview exceeds DEFAULT_MAX_CHARS (12k)
+    rng = random.Random(7)
+    raw = bytes(rng.randrange(0, 256) for _ in range(384 * 384 * 3))
+    noisy_path = tmp_path / "noisy_preview.png"
+    Image.frombytes("RGB", (384, 384), raw).save(noisy_path, format="PNG")
+
+    # Verify real stdio subprocess with workspace alias (no library_root) + Unicode bible lock
+    mcp_script = Path(__file__).resolve().parents[1] / "image_mcp.py"
+    child_env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+    proc = subprocess.Popen(
+        [sys.executable, str(mcp_script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=child_env,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+
+        def rpc(req_id: int, method: str, params: dict) -> dict:
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            assert line
+            return json.loads(line)
+
+        rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}})
+        scan_r = rpc(2, "tools/call", {"name": "image_library", "arguments": {"op": "scan", "workspace": str(tmp_path)}})
+        scan_p = json.loads(scan_r["result"]["content"][0]["text"])
+        assert scan_p["indexed_count"] >= 1
+        aid = scan_p["indexed_ids"][0]
+
+        st_r = rpc(3, "tools/call", {"name": "image_ingest", "arguments": {"op": "status", "workspace": str(tmp_path)}})
+        st_p = json.loads(st_r["result"]["content"][0]["text"])
+        assert st_p["running"] is False
+
+        prev_r = rpc(
+            4,
+            "tools/call",
+            {
+                "name": "image_library",
+                "arguments": {"op": "preview", "workspace": str(tmp_path), "asset_id": aid, "max_px": 384, "include_base64": True},
+            },
+        )
+        assert prev_r["result"]["isError"] is False
+        prev_p = json.loads(prev_r["result"]["content"][0]["text"])
+        assert len(prev_p["thumbnail"]["base64"]) > 12000
+
+        bib_r = rpc(
+            5,
+            "tools/call",
+            {
+                "name": "image_bible",
+                "arguments": {"op": "upsert", "workspace": str(tmp_path), "name": "Aria", "locked_tokens": {"face": "warm smile — studio"}},
+            },
+        )
+        bib_id = json.loads(bib_r["result"]["content"][0]["text"])["bible"]["bible_id"]
+
+        prm_r = rpc(
+            6,
+            "tools/call",
+            {
+                "name": "image_prompt",
+                "arguments": {
+                    "op": "craft",
+                    "workspace": str(tmp_path),
+                    "bible_id": bib_id,
+                    "target_generator": "nano-banana-3",
+                    "blocks": {"subject": "standing near window"},
+                },
+            },
+        )
+        prm_p = json.loads(prm_r["result"]["content"][0]["text"])
+        assert "[LOCKED IDENTITY — Face: warm smile — studio]" in prm_p["prompt"]["compiled_text"]
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=5)

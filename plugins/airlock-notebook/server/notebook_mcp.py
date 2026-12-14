@@ -817,9 +817,20 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
             }
 
         max_chars = _clamp_max_chars(arguments.get("max_chars"))
+        is_inline_render = (
+            tool_name == "notebook_read"
+            and str(arguments.get("view") or "").strip().lower() == "render_page"
+            and bool(arguments.get("include_base64", False))
+        )
         try:
             payload = handler(arguments)
-            text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
+            if is_inline_render:
+                text_out = _budget_text(
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    max(max_chars, 512_000),
+                )
+            else:
+                text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -861,6 +872,11 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

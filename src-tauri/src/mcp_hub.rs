@@ -1003,6 +1003,7 @@ impl McpHubManager {
 
         let requested_ws = args
             .get("workspace")
+            .or_else(|| args.get("library_root"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1027,6 +1028,12 @@ impl McpHubManager {
                             "workspace".to_string(),
                             Value::String(ws.clean_path.clone()),
                         );
+                        if pack_key == "image" {
+                            obj.insert(
+                                "library_root".to_string(),
+                                Value::String(ws.clean_path.clone()),
+                            );
+                        }
                     }
                     Some(ws)
                 }

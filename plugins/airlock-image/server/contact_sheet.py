@@ -282,16 +282,25 @@ def add_markup(
 
         applied: list[dict[str, Any]] = []
         for idx, ann in enumerate(annotations, start=1):
-            kind = str(ann.get("type") or "circle").lower()
+            kind = str(ann.get("type") or ann.get("kind") or "circle").lower()
             color_raw = ann.get("color") or [255, 68, 68]
             color = (int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
             stroke = max(2, int(ann.get("width", max(3, w // 240))))
             label = str(ann.get("label") or "").strip()
 
             if kind == "circle":
-                cx = _norm_or_px(float(ann.get("x", 0.5)), w)
-                cy = _norm_or_px(float(ann.get("y", 0.5)), h)
-                rx = _norm_or_px(float(ann.get("r", 0.15)), min(w, h))
+                if "x" not in ann and ("x1" in ann or "x2" in ann):
+                    x1_f = float(ann.get("x1", 0.35))
+                    y1_f = float(ann.get("y1", 0.35))
+                    x2_f = float(ann.get("x2", 0.65))
+                    y2_f = float(ann.get("y2", 0.65))
+                    cx = _norm_or_px((x1_f + x2_f) / 2.0, w)
+                    cy = _norm_or_px((y1_f + y2_f) / 2.0, h)
+                    rx = max(8, _norm_or_px(max(abs(x2_f - x1_f), abs(y2_f - y1_f)) / 2.0, min(w, h)))
+                else:
+                    cx = _norm_or_px(float(ann.get("x", 0.5)), w)
+                    cy = _norm_or_px(float(ann.get("y", 0.5)), h)
+                    rx = _norm_or_px(float(ann.get("r", 0.15)), min(w, h))
                 bbox = (cx - rx, cy - rx, cx + rx, cy + rx)
                 _draw_dashed_ellipse(draw, bbox, color, width=stroke)
                 if label:
@@ -313,8 +322,8 @@ def add_markup(
                 if label:
                     _draw_badge(draw, (sx, max(8, sy - 34)), f"{idx}. {label}", font)
             elif kind == "callout":
-                tx = _norm_or_px(float(ann.get("x", 0.1)), w)
-                ty = _norm_or_px(float(ann.get("y", 0.1)), h)
+                tx = _norm_or_px(float(ann.get("x", ann.get("x1", 0.1))), w)
+                ty = _norm_or_px(float(ann.get("y", ann.get("y1", 0.1))), h)
                 _draw_badge(draw, (tx, ty), label or f"Callout {idx}", font)
             else:
                 raise ValueError(f"Unsupported markup type '{kind}'. Expected circle, box, arrow, or callout.")

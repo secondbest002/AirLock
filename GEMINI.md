@@ -1,3 +1,8 @@
 - Before non-trivial coding, UI, CI, or research tasks, call `list_skills(compact=true)` (if not yet checked) and `load_skill` for any matching skill before editing or answering.
 - Offload heavy Rust/Tauri checks (`cargo test`, `cargo clippy`, release builds) to GitHub Actions CI (`gh run watch`) rather than compiling locally on low-power hardware.
 - Keep commits scoped strictly to task files; never stage unrelated WIP files.
+- **Stabilization First (Feature Freeze)**: Prioritize bug fixes, UI-to-server contract reliability, and design fidelity across existing core packs (`CodeAir`, `NotebookAir`, `ImageAir`) before introducing new features.
+- **Mandatory UI Verification Gate**: Iterate UI changes live with `npm run dev:preview` (and WebMCP if active) instead of rebuild-install release loops. Never claim a UI edit or mockup fix is done without running `npm run ui:audit` (full or scoped `--views=...`), confirming `0` console/page/overflow errors and inspecting `artifacts/ui-audit/report.md`.
+- **Mandatory Domain Pack & Contract Gate**: Any change touching `plugins/airlock-notebook/**`, `plugins/airlock-image/**`, `src/dev/**`, `src-tauri/src/mcp_hub.rs`, `src-tauri/src/plugins/**`, or `src-tauri/tauri.conf.json` MUST pass `npm run pack:e2e` before completion.
+- **Release Packaging Integrity**: NSIS (`bundle.resources` in `src-tauri/tauri.conf.json`) and Portable (`scripts/stage-bundled-plugins.ps1`) releases MUST ship clean bundled `plugins/` without `.venv`, `__pycache__`, `.pytest_cache`, or `tests/`.
+- **Evidence Before Claims**: Never report a revision or fix as implemented without directly observed command/test output after the final edit; explicitly note any checks deferred to GitHub Actions CI.

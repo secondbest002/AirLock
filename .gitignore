@@ -47,3 +47,6 @@ __pycache__/
 # Local design mockups & legacy prototypes
 main designs/
 preview.html
+
+# Generated UI audit artifacts
+artifacts/

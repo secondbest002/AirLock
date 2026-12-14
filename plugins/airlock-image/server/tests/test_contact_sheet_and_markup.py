@@ -101,9 +101,11 @@ def test_visual_markup_non_destructive_and_side_by_side_compare(tmp_path: Path) 
                     "asset_id": orig["asset_id"],
                     "annotations": [
                         {"type": "circle", "x": 0.5, "y": 0.3, "r": 0.12, "label": "Soften shadow"},
+                        {"kind": "circle", "x1": 0.1, "y1": 0.1, "x2": 0.3, "y2": 0.3, "label": "UI bounds circle"},
                         {"type": "arrow", "x1": 0.2, "y": 0.8, "x2": 0.45, "y2": 0.65, "label": "Collar detail"},
                         {"type": "box", "x1": 0.6, "y1": 0.6, "x2": 0.9, "y2": 0.9, "label": "Remove prop"},
                         {"type": "callout", "x": 0.05, "y": 0.05, "label": "Keep face unchanged"},
+                        {"kind": "callout", "x1": 0.15, "y1": 0.2, "label": "UI callout"},
                     ],
                 },
             },
@@ -111,7 +113,7 @@ def test_visual_markup_non_destructive_and_side_by_side_compare(tmp_path: Path) 
     )
     assert mk_resp["result"]["isError"] is False
     mk_payload = json.loads(mk_resp["result"]["content"][0]["text"])
-    assert len(mk_payload["annotations_applied"]) == 4
+    assert len(mk_payload["annotations_applied"]) == 6
     mk_path = tmp_path / mk_payload["markup_path"]
     assert mk_path.is_file()
     # Original working file remains untouched

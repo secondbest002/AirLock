@@ -354,8 +354,8 @@
   async function loadWatcherAndInbox() {
     try {
       const st = await invokeTool("image_ingest", { op: "status" });
-      state.watcherRunning = Boolean(st && st.running);
-      const inboxRes = await invokeTool("image_ingest", { op: "inbox_list", status_filter: "pending", limit: 20 });
+      state.watcherRunning = Boolean(st && (st.running ?? (st.watching_downloads || st.watching_clipboard)));
+      const inboxRes = await invokeTool("image_ingest", { op: "inbox_list", limit: 20 });
       state.inbox = Array.isArray(inboxRes.items) ? inboxRes.items : [];
     } catch (_err) {
       state.inbox = [];
@@ -388,15 +388,26 @@
 
       const meta = document.createElement("div");
       meta.className = "ia-inbox-meta";
+      const fileName =
+        item.filename ||
+        (item.staging_path ? String(item.staging_path).split(/[\\/]/).pop() : "") ||
+        item.ingest_id;
+      const extUpper = fileName.includes(".") ? fileName.split(".").pop().toUpperCase() : "";
+      const hasC2pa = Boolean(
+        item.c2pa_present ||
+          (item.c2pa_status && item.c2pa_status !== "none") ||
+          (item.c2pa_summary && String(item.c2pa_summary).toLowerCase().includes("c2pa"))
+      );
       const name = document.createElement("span");
       name.className = "ia-mono";
-      name.textContent = item.filename || item.ingest_id;
+      name.textContent = fileName;
       meta.appendChild(name);
 
       const badgeText = [
+        item.status === "bound" ? "AUTO-BOUND" : null,
         item.detected_generator || item.source || "manual",
-        item.format || "IMG",
-        item.c2pa_present ? "C2PA" : null,
+        item.format || extUpper || "IMG",
+        hasC2pa ? "C2PA" : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -493,14 +504,29 @@
         max_px: 384,
         include_base64: true,
       });
-      if (res && res.base64_webp) {
-        const uri = "data:image/webp;base64," + res.base64_webp;
+      const thumb = (res && res.thumbnail) || res;
+      if (thumb && thumb.data_url) {
+        state.thumbs.set(assetId, thumb.data_url);
+        return thumb.data_url;
+      }
+      if (thumb && thumb.base64_webp) {
+        const uri = "data:image/webp;base64," + thumb.base64_webp;
         state.thumbs.set(assetId, uri);
         return uri;
       }
-      if (res && res.data_url) {
-        state.thumbs.set(assetId, res.data_url);
-        return res.data_url;
+      if (thumb && thumb.base64) {
+        const fmt = String(thumb.format || "WEBP").toUpperCase();
+        const mime =
+          fmt === "SVG"
+            ? "image/svg+xml"
+            : fmt === "JPG" || fmt === "JPEG"
+            ? "image/jpeg"
+            : fmt === "PNG"
+            ? "image/png"
+            : "image/webp";
+        const uri = "data:" + mime + ";base64," + thumb.base64;
+        state.thumbs.set(assetId, uri);
+        return uri;
       }
     } catch (_err) {
       // ignore preview errors for non-raster or missing files
@@ -558,7 +584,8 @@
       pills.className = "ia-card-pills";
       pills.appendChild(makePill("v" + String(asset.version_count || 1), "ia-pill-mono"));
       if (asset.format) pills.appendChild(makePill(asset.format, "ia-pill-mono"));
-      if (asset.c2pa_present) pills.appendChild(makePill("C2PA", "ia-pill-mono"));
+      const cardHasC2pa = Boolean(asset.c2pa_present || (asset.c2pa_status && asset.c2pa_status !== "none"));
+      if (cardHasC2pa) pills.appendChild(makePill("C2PA", "ia-pill-mono"));
 
       body.append(title, pills);
       card.append(thumbWrap, body);
@@ -597,7 +624,8 @@
       const asset = detail.asset || detail;
       const versions = Array.isArray(verRes.versions) ? verRes.versions : [];
       state.selectedAssetVersions = versions;
-      state.selectedVersionId = versions[0] ? versions[0].version_id : "";
+      const currentVer = versions.find((v) => v.is_current) || versions[versions.length - 1] || null;
+      state.selectedVersionId = currentVer ? currentVer.version_id : "";
 
       byId("inspector-empty")?.setAttribute("hidden", "");
       byId("inspector-body")?.removeAttribute("hidden");
@@ -624,13 +652,20 @@
       }
 
       byId("inspector-title").textContent = asset.title || asset.asset_id;
-      byId("inspector-version-badge").textContent = "v" + String(versions.length || 1);
+      byId("inspector-version-badge").textContent =
+        (currentVer && currentVer.label) || "v" + String(versions.length || 1);
       byId("meta-dims").textContent =
         asset.width && asset.height ? String(asset.width) + " × " + String(asset.height) + " px" : "—";
       byId("meta-format").textContent = asset.format || "—";
-      byId("meta-provenance").textContent = asset.c2pa_present ? "C2PA Detected" : "Clean / Local";
+      const hasC2pa = Boolean(asset.c2pa_present || (asset.c2pa_status && asset.c2pa_status !== "none"));
+      byId("meta-provenance").textContent = hasC2pa ? "C2PA Detected" : "Clean / Local";
       byId("meta-generator").textContent = asset.generator_tag || "manual";
-      byId("meta-sha").textContent = asset.sha256 ? asset.sha256.slice(0, 16) + "…" : "—";
+      const sha =
+        asset.sha256 ||
+        (asset.current_version && asset.current_version.sha256) ||
+        (currentVer && currentVer.sha256) ||
+        "";
+      byId("meta-sha").textContent = sha ? sha.slice(0, 16) + "…" : "—";
 
       renderVersionTimeline(versions);
     } catch (err) {
@@ -649,14 +684,17 @@
       return;
     }
 
-    const items = versions.map((v, idx) => {
+    const ordered = versions.slice().sort((a, b) => Number(b.version_num ?? 0) - Number(a.version_num ?? 0));
+    const items = ordered.map((v, idx) => {
       const li = document.createElement("li");
       li.className = "ia-timeline-item" + (v.version_id === state.selectedVersionId ? " is-selected" : "");
 
       const left = document.createElement("div");
       const vLabel = document.createElement("span");
       vLabel.className = "ia-mono";
-      vLabel.textContent = "v" + String(v.version_num || versions.length - idx) + (idx === 0 ? " Current" : "");
+      const baseLabel = v.label || (Number(v.version_num) === 0 ? "Original" : "v" + String(v.version_num ?? ordered.length - idx));
+      const isCur = Boolean(v.is_current ?? (idx === 0));
+      vLabel.textContent = baseLabel + (isCur ? " · Current" : "");
       left.appendChild(vLabel);
 
       if (v.note) {
@@ -936,13 +974,19 @@
   }
 
   async function compilePrompt(copyAfter) {
-    const blocks = {
-      purpose: byId("prm-purpose").value.trim(),
-      subject: byId("prm-subject").value.trim(),
-      change: byId("prm-change").value.trim(),
-      preserve: byId("prm-preserve").value.trim(),
-      constraints: byId("prm-constraints").value.trim(),
-    };
+    const purposeVal = byId("prm-purpose").value.trim();
+    const subjectVal = byId("prm-subject").value.trim();
+    const changeVal = byId("prm-change").value.trim();
+    const preserveVal = byId("prm-preserve").value.trim();
+    const constraintsVal = byId("prm-constraints").value.trim();
+    const blocks = {};
+    if (purposeVal) blocks.purpose = purposeVal;
+    if (subjectVal) blocks.subject_action = subjectVal;
+    if (changeVal || preserveVal) {
+      blocks.change_preserve = { change: changeVal, preserve: preserveVal };
+    }
+    if (constraintsVal) blocks.constraints = constraintsVal;
+
     const autoBind = Boolean(byId("chk-auto-bind")?.checked);
     const referenceRoles = byId("chk-sync-roles")?.checked
       ? state.sheetSlots.map((s) => s.role)
@@ -959,8 +1003,11 @@
         set_active: true,
         auto_bind_next: autoBind,
       });
-      const compiled = res.compiled_prompt || res.prompt_text || JSON.stringify(res, null, 2);
-      state.activePromptId = res.prompt_id || "";
+      const prm = (res && res.prompt) || res;
+      const compiled =
+        (prm && (prm.compiled_text || prm.compiled_prompt || prm.prompt_text)) ||
+        JSON.stringify(res, null, 2);
+      state.activePromptId = (prm && prm.prompt_id) || "";
       byId("compiled-prompt-preview").textContent = compiled;
       byId("prompt-active-id").textContent = state.activePromptId ? "Active: " + state.activePromptId : "Compiled";
       if (copyAfter && navigator.clipboard && navigator.clipboard.writeText) {
@@ -1212,14 +1259,38 @@
         grid: state.sheetGrid,
         title: "Contact Sheet " + state.sheetGrid,
       });
-      let finalPath = gridRes.output_path || gridRes.path || "";
-      if (state.sheetMarkups.length > 0 && gridRes.asset_id) {
+      let finalPath = gridRes.sheet_path || gridRes.output_path || gridRes.path || "";
+      const sheetAssetId = gridRes.asset_id || (gridRes.asset && gridRes.asset.asset_id) || "";
+      if (state.sheetMarkups.length > 0 && sheetAssetId) {
+        const annotations = state.sheetMarkups.map((m) => {
+          const kind = m.kind || m.type || "circle";
+          if (kind === "circle") {
+            return {
+              type: "circle",
+              x: (m.x1 + m.x2) / 2,
+              y: (m.y1 + m.y2) / 2,
+              r: Math.max(0.03, Math.max(Math.abs(m.x2 - m.x1), Math.abs(m.y2 - m.y1)) / 2),
+              label: m.label || "",
+            };
+          }
+          if (kind === "callout") {
+            return { type: "callout", x: m.x1, y: m.y1, label: m.label || "Note" };
+          }
+          return {
+            type: kind,
+            x1: m.x1,
+            y1: m.y1,
+            x2: m.x2,
+            y2: m.y2,
+            label: m.label || "",
+          };
+        });
         const mkRes = await invokeTool("image_contact_sheet", {
           op: "add_markup",
-          asset_id: gridRes.asset_id,
-          annotations: state.sheetMarkups,
+          asset_id: sheetAssetId,
+          annotations,
         });
-        if (mkRes && mkRes.output_path) finalPath = mkRes.output_path;
+        finalPath = (mkRes && (mkRes.markup_path || mkRes.output_path || mkRes.path)) || finalPath;
       }
       if (finalPath && navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(finalPath);
@@ -1329,7 +1400,8 @@
     }
     try {
       const res = await invokeTool("image_process", { op: "inspect_mdl", mdl_path: mdlPath });
-      const names = Array.isArray(res.textures) ? res.textures.map((t) => t.name || t) : [];
+      const mdl = (res && res.mdl) || res;
+      const names = Array.isArray(mdl && mdl.textures) ? mdl.textures.map((t) => t.name || t) : [];
       if (out) {
         out.textContent =
           names.length > 0 ? "Internal textures: " + names.join(", ") : "No textures found in .mdl header.";
@@ -1350,7 +1422,8 @@
         asset_ids: state.batchQueueIds,
         target_pack: "code",
       });
-      showToast("Handoff bundle ready (" + String(res.bundled_count || state.batchQueueIds.length) + " assets).");
+      const bundledCount = res.count ?? res.bundled_count ?? state.batchQueueIds.length;
+      showToast("Handoff bundle ready (" + String(bundledCount) + " assets).");
     } catch (err) {
       showToast("Handoff bundle failed: " + String(err.message || err), true);
     }

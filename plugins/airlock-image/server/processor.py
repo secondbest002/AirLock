@@ -192,20 +192,28 @@ def export_preset(
     model_name: str | None = None,
     mdl_path: str | None = None,
     create_pk3: bool = True,
+    width: int | None = None,
+    height: int | None = None,
+    target_format: str | None = None,
+    strip_metadata: bool | None = None,
 ) -> dict[str, Any]:
     """Run a named export preset; supports Xash3D HD TGA + .pk3 ZIP packaging."""
     if preset not in EXPORT_PRESETS:
         raise ValueError(f"Unknown preset '{preset}'. Available: {sorted(EXPORT_PRESETS)}.")
 
     cfg = EXPORT_PRESETS[preset]
+    eff_strip = cfg.get("strip_metadata", True) if strip_metadata is None else bool(strip_metadata)
+    eff_max_dim = None if (width or height) else cfg.get("max_dim")
     if preset != "xash3d-hd-tga":
         res = process_assets(
             svc,
             asset_ids,
-            target_format=cfg["target_format"],
-            max_dim=cfg.get("max_dim"),
+            target_format=target_format or cfg["target_format"],
+            width=width,
+            height=height,
+            max_dim=eff_max_dim,
             alpha_threshold=cfg.get("alpha_threshold"),
-            strip_metadata=cfg.get("strip_metadata", True),
+            strip_metadata=eff_strip,
             quality=int(cfg.get("quality", 92)),
             output_dir=output_dir,
         )
@@ -221,9 +229,11 @@ def export_preset(
     res = process_assets(
         svc,
         asset_ids,
-        target_format="TGA",
-        max_dim=cfg.get("max_dim", 2048),
-        strip_metadata=True,
+        target_format=target_format or "TGA",
+        width=width,
+        height=height,
+        max_dim=None if (width or height) else cfg.get("max_dim", 2048),
+        strip_metadata=True if strip_metadata is None else bool(strip_metadata),
         output_dir=mat_dir,
     )
 
@@ -281,6 +291,10 @@ def dispatch(svc: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
                 output_dir=args.get("output_dir"),
                 model_name=args.get("model_name"),
                 mdl_path=args.get("mdl_path"),
+                width=args.get("width"),
+                height=args.get("height"),
+                target_format=args.get("target_format"),
+                strip_metadata=args.get("strip_metadata"),
             ),
         }
     raise ValueError(f"Unsupported image_process op: {op}")

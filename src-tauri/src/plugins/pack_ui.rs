@@ -817,9 +817,98 @@ pub async fn list_bundled_plugins(state: &AppState) -> Vec<BundledPluginCandidat
     candidates
 }
 
-/// Refreshes bundled local plugin `ui/` assets and `plugin.json` metadata in-place
-/// when the bundled workspace copy is newer, leaving user `.venv`, secrets, and runtime
-/// files untouched.
+fn sync_bundled_subdir(src_dir: &Path, dst_dir: &Path, rel_dir: &Path) -> bool {
+    let valid_rel = rel_dir.components().any(|c| matches!(c, Component::Normal(_)))
+        && !rel_dir.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        });
+    if !valid_rel {
+        return false;
+    }
+
+    let src_sub = src_dir.join(rel_dir);
+    let dst_sub = dst_dir.join(rel_dir);
+    let Ok(canon_src_sub) = fs::canonicalize(&src_sub) else {
+        return false;
+    };
+    if !canon_src_sub.is_dir() || !canon_src_sub.starts_with(src_dir) {
+        return false;
+    }
+
+    let src_hashes = compute_owned_file_hashes(&canon_src_sub).ok();
+    let dst_hashes = if dst_sub.is_dir() {
+        compute_owned_file_hashes(&dst_sub).ok()
+    } else if !dst_sub.exists() {
+        Some(BTreeMap::new())
+    } else {
+        None
+    };
+    if src_hashes.is_none() || src_hashes == dst_hashes {
+        return false;
+    }
+
+    let can_replace = if dst_sub.exists() {
+        let is_symlink = fs::symlink_metadata(&dst_sub)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true);
+        if is_symlink {
+            false
+        } else if let Ok(canon_dst_sub) = fs::canonicalize(&dst_sub) {
+            if canon_dst_sub.starts_with(dst_dir) && canon_dst_sub != dst_dir {
+                fs::remove_dir_all(&canon_dst_sub).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+    if !can_replace {
+        return false;
+    }
+
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    copy_plugin_tree_recursive(
+        &canon_src_sub,
+        &canon_src_sub,
+        &dst_sub,
+        &mut file_count,
+        &mut total_bytes,
+    )
+    .is_ok()
+}
+
+fn sync_bundled_file(src_dir: &Path, dst_dir: &Path, filename: &str) -> bool {
+    let src_file = src_dir.join(filename);
+    let dst_file = dst_dir.join(filename);
+    if !src_file.is_file() {
+        return false;
+    }
+    if fs::symlink_metadata(&dst_file)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(src_bytes) = fs::read(&src_file) else {
+        return false;
+    };
+    let dst_bytes = fs::read(&dst_file).ok();
+    if dst_bytes.as_deref() == Some(src_bytes.as_slice()) {
+        return false;
+    }
+    fs::write(&dst_file, &src_bytes).is_ok()
+}
+
+/// Refreshes bundled local plugin `ui/`, `server/`, `skills/`, and root config/manifest files
+/// in-place when the bundled workspace copy is newer, leaving user `.venv`, secrets, and
+/// runtime files untouched.
 pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
     let candidates = list_bundled_plugins(state).await;
     if candidates.is_empty() {
@@ -891,76 +980,48 @@ pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
                     .parent()
                     .filter(|p| p.components().any(|c| matches!(c, Component::Normal(_))))
                 {
-                    let src_ui = src_dir.join(ui_rel_dir);
-                    let dst_ui = dst_dir.join(ui_rel_dir);
-                    if let Ok(canon_src_ui) = fs::canonicalize(&src_ui) {
-                        if canon_src_ui.is_dir() && canon_src_ui.starts_with(&src_dir) {
-                            let src_hashes = compute_owned_file_hashes(&canon_src_ui).ok();
-                            let dst_hashes = if dst_ui.is_dir() {
-                                compute_owned_file_hashes(&dst_ui).ok()
-                            } else if !dst_ui.exists() {
-                                Some(BTreeMap::new())
-                            } else {
-                                None
-                            };
-                            if src_hashes.is_some() && src_hashes != dst_hashes {
-                                let can_replace = if dst_ui.exists() {
-                                    let is_symlink = fs::symlink_metadata(&dst_ui)
-                                        .map(|m| m.file_type().is_symlink())
-                                        .unwrap_or(true);
-                                    if is_symlink {
-                                        false
-                                    } else if let Ok(canon_dst_ui) = fs::canonicalize(&dst_ui) {
-                                        if canon_dst_ui.starts_with(&dst_dir)
-                                            && canon_dst_ui != dst_dir
-                                        {
-                                            fs::remove_dir_all(&canon_dst_ui).is_ok()
-                                        } else {
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    true
-                                };
-                                if can_replace {
-                                    let mut file_count = 0usize;
-                                    let mut total_bytes = 0u64;
-                                    if copy_plugin_tree_recursive(
-                                        &canon_src_ui,
-                                        &canon_src_ui,
-                                        &dst_ui,
-                                        &mut file_count,
-                                        &mut total_bytes,
-                                    )
-                                    .is_ok()
-                                    {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
+                    if sync_bundled_subdir(&src_dir, &dst_dir, ui_rel_dir) {
+                        changed = true;
                     }
                 }
             }
         }
 
-        let src_manifest = src_dir.join("plugin.json");
-        let dst_manifest = dst_dir.join("plugin.json");
-        if src_manifest.is_file() {
-            if let Ok(src_bytes) = fs::read(&src_manifest) {
-                let dst_bytes = fs::read(&dst_manifest).unwrap_or_default();
-                if src_bytes != dst_bytes && fs::write(&dst_manifest, &src_bytes).is_ok() {
-                    changed = true;
-                }
+        for sub_name in ["server", "skills"] {
+            if src_dir.join(sub_name).is_dir()
+                && sync_bundled_subdir(&src_dir, &dst_dir, Path::new(sub_name))
+            {
+                changed = true;
+            }
+        }
+
+        for rel_file in ["plugin.json", "mcp.json", "pyproject.toml", "uv.lock", "README.md"] {
+            if sync_bundled_file(&src_dir, &dst_dir, rel_file) {
+                changed = true;
             }
         }
 
         let new_hash = compute_plugin_manifest_hash(&dst_dir);
+        let next_pack_id = manifest
+            .pack
+            .as_ref()
+            .and_then(|pk| crate::config::normalize_pack_id(&pk.id));
+        let next_pack_display_name = manifest
+            .pack
+            .as_ref()
+            .and_then(|pk| pk.display_name.clone());
+        let next_pack_allowlist = manifest
+            .pack
+            .as_ref()
+            .map(|pk| pk.builtin_allowlist.clone())
+            .unwrap_or_default();
         let meta_differs = rec.description != manifest.description
             || rec.version != manifest.version
             || rec.ui != manifest.ui
+            || rec.pack_id != next_pack_id
+            || rec.pack_display_name != next_pack_display_name
+            || rec.pack_builtin_allowlist != next_pack_allowlist
+            || rec.runtime != manifest.runtime
             || rec.manifest_sha256 != new_hash;
 
         if changed || meta_differs {
@@ -968,6 +1029,10 @@ pub async fn sync_bundled_plugin_ui_assets(state: &AppState) -> usize {
             updated.description = manifest.description;
             updated.version = manifest.version;
             updated.ui = manifest.ui;
+            updated.pack_id = next_pack_id;
+            updated.pack_display_name = next_pack_display_name;
+            updated.pack_builtin_allowlist = next_pack_allowlist;
+            updated.runtime = manifest.runtime;
             updated.manifest_sha256 = new_hash;
             if let Ok(owned) = compute_owned_file_hashes(&dst_dir) {
                 updated.owned_files = owned;

@@ -237,10 +237,13 @@ class IngestManager:
                     "SELECT status, COUNT(*) FROM ingest_inbox GROUP BY status"
                 ).fetchall()
             )
+        watching_downloads = self._observer is not None and self._observer.is_alive()
+        watching_clipboard = bool(self._watching_clipboard)
         return {
-            "watching_downloads": self._observer is not None and self._observer.is_alive(),
+            "running": bool(watching_downloads or watching_clipboard),
+            "watching_downloads": watching_downloads,
             "downloads_dir": str(self._downloads_dir) if self._downloads_dir else None,
-            "watching_clipboard": self._watching_clipboard,
+            "watching_clipboard": watching_clipboard,
             "clipboard_supported": sys.platform == "win32",
             "inbox_counts": {
                 "pending": int(counts.get("pending", 0)),

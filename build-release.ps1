@@ -73,6 +73,8 @@ if ($Portable) {
     if (Test-Path "$releaseDir\WebView2Loader.dll") {
         Copy-Item "$releaseDir\WebView2Loader.dll" "$portableRoot\WebView2Loader.dll" -Force
     }
+    & "$PSScriptRoot\scripts\stage-bundled-plugins.ps1" -DestDir "$portableRoot\plugins"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Set-Content -Path "$portableRoot\portable.flag" -Value "Airlock True Portable Mode marker. Keep this file next to tauri-mcp-hub.exe." -Encoding UTF8
     @"
 Airlock v$version — True Portable Edition (Windows x64)

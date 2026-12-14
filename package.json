@@ -5,12 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:preview": "vite --mode preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc && vite build",
     "build:installer": "tauri build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ui:audit": "node scripts/ui-audit.mjs",
+    "pack:e2e": "node scripts/pack-e2e.mjs",
+    "verify:packs": "npm run pack:e2e && npm run ui:audit -- --views=20-notebookair,21-imageair",
+    "verify:gate": "npm run typecheck && npm test && npm run build && npm run pack:e2e && npm run ui:audit"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

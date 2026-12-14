@@ -75,6 +75,12 @@ jobs:
       - name: Run Declarative Plugins tests
         run: python plugins/test_declarative_plugins.py -v
 
+      - name: Run Pack Stdio E2E Smoke Suite
+        run: npm run pack:e2e
+
+      - name: Run UI Visual & Wiring Audit Gate
+        run: npm run ui:audit
+
       - name: Build & Upload NSIS Installer to GitHub Release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -117,6 +123,8 @@ jobs:
           }
 
           Set-Content -Path "$portableRoot/portable.flag" -Value "Airlock True Portable Mode marker. Keep this file next to tauri-mcp-hub.exe." -Encoding UTF8
+          pwsh -File scripts/stage-bundled-plugins.ps1 -DestDir "$portableRoot/plugins"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           @"
           Airlock v$version — True Portable Edition (Windows x64)
           =======================================================
@@ -130,6 +138,25 @@ jobs:
           "@ | Set-Content -Path "$portableRoot/PORTABLE-README.txt" -Encoding UTF8
 
           Compress-Archive -Path "$portableRoot/*" -DestinationPath $zipPath -Force
+          if (!(Test-Path $zipPath) -or (Get-Item $zipPath).Length -le 0) {
+            throw "Portable ZIP missing or empty: $zipPath"
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($req in @("plugins/airlock-notebook/plugin.json", "plugins/airlock-image/plugin.json")) {
+              if (!($entries -contains $req)) {
+                throw "Portable ZIP missing required bundled pack manifest: $req"
+              }
+            }
+            $badEntries = $entries | Where-Object { $_ -match '(^|/)\.venv/|__pycache__/|\.pytest_cache/|\.pyc$' }
+            if ($badEntries) {
+              throw "Portable ZIP contains forbidden runtime/cache entries: $($badEntries | Select-Object -First 5 -join ', ')"
+            }
+          } finally {
+            $zip.Dispose()
+          }
           gh release upload "v$version" "$zipPath" --clobber
 
           $checksumPath = "$releaseDir/SHA256SUMS.txt"

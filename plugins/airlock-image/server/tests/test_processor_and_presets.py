@@ -107,6 +107,33 @@ def test_processor_aspect_lock_alpha_cleanup_and_exif_strip(tmp_path: Path) -> N
         assert cleaned.getpixel((0, 0))[3] == 0
     assert "GPS" not in validate_and_inspect(out_png).metadata_sanitized
 
+    # 3. export_preset honors optional width, height, target_format, strip_metadata overrides
+    ovr_resp = dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 211,
+            "method": "tools/call",
+            "params": {
+                "name": "image_process",
+                "arguments": {
+                    "op": "export_preset",
+                    "library_root": str(tmp_path),
+                    "preset": "web-social-clean",
+                    "asset_ids": [asset["asset_id"]],
+                    "width": 256,
+                    "height": 256,
+                    "target_format": "PNG",
+                    "strip_metadata": True,
+                },
+            },
+        }
+    )
+    assert ovr_resp["result"]["isError"] is False
+    ovr_payload = json.loads(ovr_resp["result"]["content"][0]["text"])
+    assert ovr_payload["outputs"][0]["format"] == "PNG"
+    assert ovr_payload["outputs"][0]["width"] == 256
+    assert ovr_payload["outputs"][0]["height"] == 128
+
 
 def test_mdl_inspect_and_xash3d_hd_tga_pk3_export(tmp_path: Path) -> None:
     db = ImageAirDB(tmp_path)

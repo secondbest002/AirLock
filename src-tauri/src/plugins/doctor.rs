@@ -6,6 +6,7 @@ use crate::plugin_scanner::{
 };
 use crate::skills::scan_plugin_skills_preview;
 use crate::state::AppState;
+use crate::workspace::clean_path_string;
 use chrono::Local;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -295,6 +296,27 @@ pub async fn run_plugin_doctor(
                     }
                 }
             }
+        }
+
+        // 2b. Check isolated uv runtime readiness
+        if effective_plugin_runtime(plugin)
+            .is_some_and(|rt| rt.kind.trim().eq_ignore_ascii_case("uv"))
+            && !is_plugin_runtime_provisioned(&state.plugin_runtimes_root(), &plugin.id)
+        {
+            unhealthy_ids.insert(plugin.id.clone());
+            issues.push(PluginDoctorIssue {
+                plugin_id: Some(plugin.id.clone()),
+                category: "missing_runtime".to_string(),
+                severity: ScanSeverity::High,
+                message: format!(
+                    "Runtime Python terisolasi (uv .venv) untuk plugin '{}' belum disiapkan. Buka Hub & Tools -> klik 'Setup Runtime'.",
+                    plugin.name
+                ),
+                path: state
+                    .plugin_runtime_dir(&plugin.id)
+                    .ok()
+                    .map(|p| clean_path_string(&p)),
+            });
         }
 
         // 3. Check ${SECRET:...} completeness in DPAPI vault
