@@ -1,210 +1,85 @@
-# Airlock (`tauri-mcp-hub`) — Walkthrough & Panduan Uji Coba MCP
+# Airlock (`tauri-mcp-hub`) — Walkthrough & Verification Guide (v0.15.5)
 
-Dokumen ini merangkum cara menjalankan, menguji langsung seluruh kemampuan MCP/ACP/AST/LSP **Airlock v0.1.0**, strategi & pesan `git commit`, serta pengingat audit lanjutan untuk sesi berikutnya.
-
----
-
-## 1. Status Build & Verifikasi Terakhir
-
-- **Rust Test Suite (`Set-Location d:\tauri-mcp-hub\src-tauri; cargo test`)**: `76 passed; 0 failed` (**0 compiler warnings**)
-- **Frontend Check & Build (`npm run build` — `tsc && vite build`)**: lolos (`✓ built`)
-- **Total Built-in MCP Tools**: `28` tool aktif
-- **Catatan Windows GNU Toolchain**: Selalu jalankan `cargo` dari direktori `d:\tauri-mcp-hub\src-tauri` agar `.cargo/config.toml` terbaca (menghindari error linker `-lgcc_eh`).
+Panduan ringkas untuk menjalankan, memverifikasi fitur utama **Airlock v0.15.5**, dan mengecek status CI lintas platform.
 
 ---
 
-## 2. Cara Menjalankan Airlock
+## 1. Menjalankan Aplikasi
 
-### A. Mode Desktop GUI + HTTP MCP Server (Direkomendasikan untuk Mulai)
-
-Jalankan dari root repository (`d:\tauri-mcp-hub`):
+### Mode Desktop GUI + HTTP MCP Server
+Dari root repository (`D:\tauri-mcp-hub`):
 
 ```powershell
-npm run tauri dev
+.\run-dev.ps1
 ```
 
 Saat aplikasi terbuka:
-1. HTTP MCP Server otomatis aktif di `http://127.0.0.1:9494` (default port `9494`).
-2. Buka tab **MCP Bridge** (`Ctrl+2`) untuk menyalin **Auth Token**, URL endpoint (`/mcp/<token>`), atau memakai generator **Client Presets** untuk Claude Desktop, Cursor, VS Code, Gemini CLI, Gemini Web, Antigravity, hingga Zed/JetBrains (`--acp`).
-3. Buka tab **Hub & Tools** (`Ctrl+3`) untuk mengetes tool langsung via **Tool Simulator** tanpa perlu men-setup client eksternal terlebih dahulu.
+1. Server HTTP MCP aktif secara lokal (port default dikonfigurasi di bar status & **MCP Bridge** `Ctrl+1`).
+2. Gunakan command bar atas atau shortcut `Ctrl+1..5` untuk berpindah antar view inti: **MCP Bridge**, **Hub & Tools**, **Live Monitor**, **Diff & Audit**, dan **Task Automations**, serta **CodeAir** / app pack di sidebar kiri.
 
-### B. Build Binary Standalone untuk Mode `--stdio` & `--acp`
-
-Jika ingin menghubungkan Claude Desktop / Cursor / Zed menggunakan executable standalone:
-
-```powershell
-cd d:\tauri-mcp-hub\src-tauri
-cargo build --release
-```
-
-Binary akan tersedia di `d:\tauri-mcp-hub\src-tauri\target\release\tauri-mcp-hub.exe`.
-- Mode `--stdio` otomatis mem-proxy ke instance GUI Airlock yang sedang berjalan, atau fallback ke mode embedded saat GUI ditutup.
-- Mode `--acp` menjalankan **Agent Client Protocol** JSON-RPC (NDJSON via stdin/stdout) langsung untuk Zed / JetBrains.
-
----
-
-## 3. Uji Coba MCP dalam 1 Menit
-
-### Opsi 1 — Lewat UI Dashboard (**Tool Simulator**)
-
-1. Masuk ke tab **Hub & Tools** (`Ctrl+3`).
-2. Di panel **Tool Simulator**, pilih salah satu tool baru dari dropdown:
-   - `code_outline` — Peta simbol AST (`tree-sitter`) untuk `.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.go`
-   - `read_symbol` — Membaca definisi simbol spesifik (termasuk doc comment/decorator, mis. `AppState::snapshot`)
-   - `lsp_diagnostics` — Mengambil error/warning compiler lewat Language Server on-demand (`rust-analyzer` sudah terdeteksi bila ada di `PATH`)
-   - `lsp_definition` / `lsp_references` / `lsp_hover` — Navigasi tipe & definisi semantik lintas file di dalam jail workspace
-3. Klik **Execute Tool** dan amati hasilnya langsung (serta tercatat di tab **Diff & Audit** `Ctrl+5`).
-
-### Opsi 2 — Lewat HTTP JSON-RPC (`PowerShell`)
-
-Ambil **Auth Token** Anda dari tab **MCP Bridge** (`Ctrl+2`), lalu jalankan di PowerShell:
-
-```powershell
-$token = "<TEMPEL_AUTH_TOKEN_DARI_TAB_MCP_BRIDGE>"
-$headers = @{
-  "Authorization" = "Bearer $token"
-  "Content-Type"  = "application/json"
-}
-
-# 1. Health check (tanpa token)
-Invoke-RestMethod "http://127.0.0.1:9494/health"
-
-# 2. Initialize (cek kapabilitas tools, resources, prompts, tasks)
-$initBody = @{
-  jsonrpc = "2.0"
-  id      = 1
-  method  = "initialize"
-  params  = @{ protocolVersion = "2026-06-01" }
-} | ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9494/mcp" -Headers $headers -Body $initBody | ConvertTo-Json -Depth 6
-
-# 3. Panggil read_symbol (AST Tree-sitter)
-$symBody = @{
-  jsonrpc = "2.0"
-  id      = 2
-  method  = "tools/call"
-  params  = @{
-    name      = "read_symbol"
-    arguments = @{
-      path         = "src-tauri/src/semantic.rs"
-      symbol       = "read_symbol_from_content"
-      include_docs = $true
-    }
-  }
-} | ConvertTo-Json -Depth 6
-(Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9494/mcp" -Headers $headers -Body $symBody).result.content[0].text
-```
-
-### Opsi 3 — Uji Siklus **MCP 2026 Tasks** (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`)
-
-```powershell
-# 1. Jalankan tools/call dengan augmentasi params.task
-$taskCall = @{
-  jsonrpc = "2.0"
-  id      = 10
-  method  = "tools/call"
-  params  = @{
-    name      = "start_command_job"
-    arguments = @{
-      command = "cargo check"
-      label   = "Cargo Check Task"
-    }
-    task      = @{ ttl = 120000 }
-  }
-} | ConvertTo-Json -Depth 6
-
-$created = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9494/mcp" -Headers $headers -Body $taskCall
-$taskId = $created.result.task.taskId
-Write-Host "Task ID: $taskId (status: $($created.result.task.status))"
-
-# 2. Cek tab Live Monitor -> tabel Background Command Jobs akan menampilkan badge "MCP Task"
-
-# 3. Poll status via tasks/get
-$getBody = @{ jsonrpc = "2.0"; id = 11; method = "tasks/get"; params = @{ taskId = $taskId } } | ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9494/mcp" -Headers $headers -Body $getBody | ConvertTo-Json -Depth 5
-
-# 4. Ambil hasil akhir (long-poll hingga selesai) via tasks/result
-$resBody = @{ jsonrpc = "2.0"; id = 12; method = "tasks/result"; params = @{ taskId = $taskId } } | ConvertTo-Json -Depth 5
-(Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9494/mcp" -Headers $headers -Body $resBody).result.content[0].text
-```
-
-> **Tips Workspace Pinning:** Untuk mengunci koneksi ke workspace tertentu (mis. `@api`), tambahkan query `?workspace=api` pada URL endpoint atau kirim HTTP header `x-airlock-workspace: api`.
+### Mode Headless, `--stdio`, dan WebMCP Benchmark CLI
+- **Stdio Bridge** (otomatis proxy ke GUI aktif atau fallback embedded):
+  ```powershell
+  tauri-mcp-hub.exe --stdio
+  ```
+- **Headless Daemon** (`airlock-headless` Linux/CLI):
+  ```bash
+  airlock-headless --port 4000 --guardrail autonomous --workspace @repo=/path/to/repo
+  ```
+- **Benchmark Runner CLI**:
+  ```powershell
+  tauri-mcp-hub.exe --benchmark-webmcp --json
+  ```
 
 ---
 
-## 4. Uji Coba Fitur Lanjutan
+## 2. Checklist Uji Fitur Utama
 
-1. **Downstream MCP Elicitation UI**:
-   - Di tab **Hub & Tools** (`Ctrl+3`) -> klik **Add MCP Server** untuk mendaftarkan server downstream (HTTP atau Stdio).
-   - Saat inisialisasi downstream, Airlock otomatis mengiklankan kapabilitas `"elicitation": {}`.
-   - Jika tool downstream mengirim `elicitation/create`, jendela Airlock akan memunculkan modal `#mcp-elicitation-dialog` yang merender form dinamis (checkbox, radio button 2–5 opsi, select >5 opsi, number/integer, text/email/url/date) dengan tombol **Submit**, **Decline**, dan **Cancel**.
-2. **On-Demand LSP Bridge & Monitor**:
-   - Memanggil tool `lsp_diagnostics` pada file `.rs` akan men-spawn `rust-analyzer` secara lazy (maksimum **2** server aktif bersamaan, LRU eviction, serta auto-shutdown setelah idle **5 menit**).
-   - Pantau dan hentikan proses LSP kapan saja dari tab **Live Monitor** (`Ctrl+4`) pada kartu **Active LSP Servers (On-Demand)** menggunakan tombol **Stop LSP** atau **Stop All LSP**.
-3. **Agent Client Protocol (`--acp`) di Zed / JetBrains**:
-   - Pilih preset **Zed / JetBrains (ACP Agent --acp)** pada **Client Presets** di tab **MCP Bridge** (`Ctrl+2`).
-   - Tempelkan konfigurasi `agent_servers.Airlock` (`args: ["--acp"]`) ke settings IDE. Mode `--acp` mendukung `initialize`, `session/new`, `session/load`, `session/set_mode` (`direct` / `plan_first`), streaming `session/update`, serta jembatan HITL `session/request_permission`.
-4. **Guardrail, Workspace Hooks & Plan-First Artifacts**:
-   - Mode **Safe-Edit** / **Read-Only** / **Autonomous** dapat diatur global maupun per workspace.
-   - Project dengan `.airlock/hooks.json` diverifikasi dengan SHA-256 trust sebelum hook post-edit dijalankan.
-
----
-
-## 5. Strategi & Pesan `git commit`
-
-Saat ini seluruh hasil **Gelombang 1–5B** masih berada di working tree (uncommitted). Folder `.gemini/` berisi dokumen audit & blueprint lokal—**jangan ikut di-stage** saat commit.
-
-### Opsi A (Direkomendasikan): 3 Commit Terstruktur & Buildable
-
-Memisahkan core backend Rust, frontend UI TypeScript/CSS/HTML, dan dokumentasi walkthrough agar riwayat Git mudah di-review dan setiap layer jelas ruang lingkupnya:
-
-#### Commit 1 — Core Backend Rust (Waves 1–5B)
-```powershell
-git add src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json src-tauri/src/
-git commit -m "feat(core): harden security and add multi-workspace, MCP 2026 tasks/elicitation, ACP & LSP bridge" -m "- Harden security: constant-time tokens, DPAPI secret migration, CSP, Safe-Edit HITL, and Windows job-tree cleanup
-- Add multi-workspace registry, workspace pinning, AgentRunManager concurrent execution, and Plan-First artifacts
-- Add SKILL.md discovery, Plugin 1.0.0 installer/secrets, and SHA-256 trusted .airlock/hooks.json pipeline
-- Implement Tree-sitter AST engine (code_outline + read_symbol), MCP 2026 Tasks state machine, and downstream Elicitation bridge
-- Add --acp server mode and on-demand LRU-capped LspBridge (lsp_diagnostics, lsp_definition, lsp_references, lsp_hover)"
-```
-
-#### Commit 2 — Frontend UI Dashboard & Modals
-```powershell
-git add index.html src/
-git commit -m "feat(ui): upgrade Airlock dashboard for multi-workspace, artifacts, plugins, elicitation & LSP monitor" -m "- Upgrade Agent, Bridge, Hub, Monitor, and Audit views with pure DOM rendering (zero dynamic innerHTML)
-- Add Multi-Workspace switcher, Parallel Runs strip, Plan-First Artifacts drawer, Plugins view, and Hooks trust modal
-- Add dynamic MCP Elicitation schema modal, MCP Task job badge, Active LSP Servers monitor strip, and --acp preset"
-```
-
-#### Commit 3 — Dokumentasi Walkthrough
-```powershell
-git add walkthrough.md
-git commit -m "docs: add hands-on Airlock MCP, ACP & LSP walkthrough"
-```
+1. **MCP Bridge & OAuth Scope Policy (`Ctrl+1`)**
+   - Salin endpoint `/mcp/<token>` atau buka **Client Presets** untuk konfigurasi Claude Desktop, Cursor, VS Code, Gemini CLI/Web, Antigravity, dll.
+   - Setelah client OAuth terdaftar, klik **Policy** pada baris client untuk membatasi `Force Read-Only`, `Allowed Workspaces`, `Tool Allowlist`, atau `Tool Denylist` (`update_oauth_client_policy`), atau **Revoke** untuk mencabut token.
+   - Uji endpoint lokal lewat PowerShell:
+     ```powershell
+     Invoke-RestMethod "http://127.0.0.1:9494/health"
+     ```
+2. **Hub & Tools: Built-in Tools, Downstream MCP, Plugins & Skills (`Ctrl+2`)**
+   - Gunakan **Tool Simulator** dan **WebMCP Benchmark Runner** di subtab Downstream & Simulator, atau jelajahi katalog dinamis di **Built-in Tools**.
+   - Pada subtab **Installed Plugins**:
+     - Klik **+ Install Plugin** -> tahap Preview Step 2 menampilkan **Security Review Gate** (`security_scan`), checkbox **Selective Install** untuk skill/MCP, serta gate konfirmasi/override sebelum `Trust & Install`.
+     - Klik **Plugin Doctor** untuk memeriksa hash drift manifest, binary `PATH`, missing secrets, tabrakan nama/namespace, dan security re-scan; klik **Security Scan** untuk memindai seluruh plugin + skills + staged drafts; klik menu `⋯` -> **Check Updates** pada plugin Git.
+   - Pada subtab **Skills Catalog**:
+     - Filter berdasarkan scope (`Workspace` / `Plugin` / `Global`), klik **Inspect SKILL.md**, dan tinjau bagian **Staged Skill Drafts** (bila ada kandidat dari memory) untuk **Approve (Workspace)**, **Approve (Global)**, atau **Reject**.
+3. **Live Monitor (`Ctrl+3`)**
+   - Inspeksi payload JSON-RPC HTTP secara real-time, pantau **Background Command Jobs** (live log modal + `get_background_job_logs_delta`), dan hentikan server **LSP** on-demand per bahasa/workspace.
+4. **Diff & Audit (`Ctrl+4`)**
+   - Tinjau jejak audit per workspace/pack, buat/pulihkan **Restore Points**, dan lakukan revert perubahan file atau turn-group dengan verifikasi konflik SHA-256.
+5. **Task Automations (`Ctrl+5`)**
+   - Cek strip **Antigravity CLI status** di bagian atas untuk memverifikasi deteksi `agy` (`get_agy_status`) dan klik **Register Airlock MCP** bila belum terdaftar (`register_airlock_mcp_in_agy`).
+   - Buat automation cron/interval/webhook (0-token shell/MCP atau `preflight_then_agent` -> `agy -p`), lalu jalankan manual (`Run Now`) dan inspeksi output pada pane **Run History & Output**.
+6. **Domain Packs (`CodeAir` + Pack Micro-UIs)**
+   - Buka **CodeAir** untuk mengelola workspace code, simbol AST/LSP, jobs, checkpoints, dan **Cross-Pack Handoff**.
+   - Untuk `airlock-notebook` (**NotebookAir**) atau `airlock-image` (**ImageAir**), setup runtime `uv` terisolasi lalu buka UI sandboxed dari section **Apps** di sidebar kiri.
 
 ---
 
-### Opsi B (Alternatif Cepat): Single Commit
-Jika Anda ingin menggabungkan seluruh perubahan code + UI + docs dalam 1 commit:
+## 3. Verifikasi Otomatis & CI Pipeline
+
+Untuk menghindari beban kompilasi Rust berulang pada perangkat ringan, jalankan verifikasi frontend ringan secara lokal dan andalkan GitHub Actions (`gh run watch`) untuk suite penuh Rust + Python + Linux headless:
 
 ```powershell
-git add index.html walkthrough.md src/ src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json src-tauri/src/
-git commit -m "feat: complete Airlock Waves 1-5B (security hardening, multi-workspace, MCP 2026, ACP & LSP)"
+# Lokal (cepat)
+npm run typecheck
+npm run build
+npx vitest run src/__tests__/plugin-security.test.ts src/__tests__/wave2-rewired.test.ts
+
+# Pantau seluruh 6 job CI setelah push
+gh run watch --exit-status
 ```
 
-> Pastikan `.gemini/` tetap tidak di-stage (cek dengan `git status --short` sebelum push).
-
----
-
-## 6. Pembaruan Audit, Reliabilitas & Sisa Backlog
-
-Status tindak lanjut pasca-Gelombang 1–5B:
-
-1. **F-06 (Command Execution Policy Hardening)** — **Selesai**: Mode `guarded`, `allowlist` (blokir chaining/metakarakter & validasi prefix), dan `hitl` (Always HITL di semua mode), beserta deobfuscation di [security.rs](src-tauri/src/security.rs) dan kontrol UI di tab **MCP Bridge**.
-2. **Studi & Perbaikan Reliabilitas Eksekusi (Tahap A–C)** — **Selesai**:
-   - **Live Job Observability**: Tick `1s` backend (`job-updated`), in-place row patching di Live Monitor, indikator global `#statusbar-jobs-pill`, preview baris terakhir (`↳ ...`), dan modal *Live Logs* berbasis `get_background_job_logs_delta` dengan *Auto-scroll* dan tombol *Stop Job*.
-   - **Gemini Web & Windows Hardening**: Environment non-interaktif bersama (`build_shell_command`), adaptive long-poll `wait_secs` (default `12s` untuk `WebMCP`) di `poll_command_job`, detektor file lock / prompt / hening `>= 25s` (`STALL_WARNING:`), serta grace window +70s untuk popup HITL di `mcp_server.rs`.
-   - **Dokumentasi Studi & Checklist Uji**: Tersimpan di `.gemini/Findings/realworld-edge-cases-reliability-study.md` (jangan ikut di-stage ke Git).
-3. **F-10 Sisa Refactoring Modularitas** — **Selesai**: Memecah dua modul Rust berukuran besar yang tersisa menjadi submodul terfokus seperti pola `src-tauri/src/tools/`:
-   - `src-tauri/src/providers/` (`mod.rs`, `common.rs`, `openai.rs`, `anthropic.rs`, `tests.rs`)
-   - `src-tauri/src/mcp_server/` (`mod.rs`, `auth.rs`, `rpc.rs`, `http.rs`, `tests.rs`)
+Job aktif di [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+1. `Frontend (Typecheck, Vitest, Build)`
+2. `Rust Backend (Check, Test, Clippy)` (`windows-latest`, termasuk `--features semantic-ast,tier3-all` & `clippy -D warnings`)
+3. `Agent Reach Plugin (Python Unit Tests)`
+4. `Airlock Notebook Plugin (Python Unit Tests)`
+5. `Airlock Image Plugin (Python Unit Tests)`
+6. `Airlock Headless (Linux x86_64 Build & Artifact)`

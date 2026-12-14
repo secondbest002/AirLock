@@ -1,83 +1,70 @@
-# Airlock (`tauri-mcp-hub`)
+# Airlock (`tauri-mcp-hub`) — v0.15.5
 
-Token-efficient desktop MCP server, remote tunnel bridge, downstream MCP aggregator, and multi-provider local coding agent built with **Tauri v2**, **Axum**, and **Vanilla TypeScript** featuring the dark-first **Obsidian Studio** 5-view workspace UI (`Local Agent`, `MCP Bridge`, `Hub & Tools`, `Live Monitor`, `Diff & Audit`) and zero external UI runtime frameworks.
+Token-efficient desktop MCP server, remote tunnel bridge, downstream MCP aggregator, and domain pack studio built with **Tauri v2**, **Axum**, and **Vanilla TypeScript** featuring the **Precision Studio** interface (`MCP Bridge`, `Hub & Tools`, `Live Monitor`, `Diff & Audit`, `Task Automations`, plus **CodeAir** and Sandboxed Pack Micro-UI Host).
 
-> **Persistence Compatibility & True Portable Mode:** By default, Airlock stores configuration, Windows DPAPI encrypted keys, OAuth tokens, chat history, and SHA-256 rollback snapshots under `~/.smart-tauri-hub/`. For **True Portable Mode**, place a `portable.flag` file (or an `airlock-data/` directory) next to `tauri-mcp-hub.exe`, launch with `--portable`, or set `AIRLOCK_DATA_DIR` — all app state and the WebView2 user data folder (`airlock-data/webview2`) will stay self-contained inside that folder (note: `secrets.dpapi` remains bound to the current Windows user/machine via DPAPI, so re-enter keys if moving to a different PC).
+> **Persistence Compatibility & True Portable Mode:** By default, Airlock stores configuration, Windows DPAPI encrypted secrets (`secrets.dpapi`), OAuth tokens, SQLite memory/verification ledgers (`memory.db`), and SHA-256 rollback snapshots under `~/.smart-tauri-hub/`. For **True Portable Mode**, place a `portable.flag` file (or an `airlock-data/` directory) next to `tauri-mcp-hub.exe`, launch with `--portable`, or set `AIRLOCK_DATA_DIR` — all app state and the WebView2 user data folder (`airlock-data/webview2`) remain self-contained inside that folder (DPAPI encryption stays bound to the current Windows user/machine).
 
 ## Core Architecture
 
-- **Route A — Remote & Local MCP Bridge (Primary)**
-  - Streamable HTTP JSON-RPC 2.0 server (`POST/GET/DELETE /mcp` and `/mcp/:token`) + health endpoint (`GET /health`).
-  - Full OAuth 2.1 Dynamic Client Registration + PKCE with an in-app interactive consent popup (**Deny**, **Approve Once**, **Approve & Trust**).
-  - Remote HTTPS exposure via **Cloudflare Quick Tunnel**, **Cloudflare Named Tunnel** (`TUNNEL_TOKEN` env var), or **Tailscale Funnel** with live redacted logs and Auto-Kill Idle watcher.
-  - **Local CLI Stdio Bridge** (`tauri-mcp-hub.exe --stdio`): automatically proxies JSON-RPC over stdin/stdout to the running desktop Hub HTTP server, or falls back cleanly to embedded mode when the GUI is closed.
-  - **True MCP Aggregator (Multiplexer)**: connects to downstream HTTP or Stdio MCP servers and exposes their tools under `namespace__tool` with unified guardrails, Token Guard output compression, and audit logging.
-  - **MCP Resources, Prompts & 2026 Forward-Compat**: supports `resources/list`, `resources/templates/list`, `resources/read` (`workspace://overview`, `workspace://git/diff`, `workspace://audit/recent`, `workspace://jobs/active`, `workspace://file/{rel_path}`), `prompts/list`, `prompts/get`, `server/discover`, `_meta.cacheControl`, and `Mcp-Method` / `Mcp-Name` headers.
+- **MCP Bridge & Remote Tunnel**
+  - Streamable HTTP JSON-RPC 2.0 server (`POST/GET/DELETE /mcp` and `/mcp/:token`) + `GET /health`.
+  - OAuth 2.1 Dynamic Client Registration + PKCE with interactive approval (**Deny**, **Approve Once**, **Approve & Trust**) and per-client **Scope Policies** (`force_read_only`, allowed workspaces, tool allowlist/denylist).
+  - Remote HTTPS exposure via **Cloudflare Quick Tunnel**, **Cloudflare Named Tunnel** (`TUNNEL_TOKEN`), or **Tailscale Funnel** with redacted live logs and idle auto-kill watcher.
+  - **Local Stdio Bridge** (`tauri-mcp-hub.exe --stdio`): proxies stdin/stdout JSON-RPC to the running desktop Hub HTTP server, or falls back to embedded mode when the GUI is closed.
+  - **Headless Server Binary** (`airlock-headless`): `--port`, `--token`, `--guardrail`, and repeatable `--workspace @alias=PATH` for Linux/headless hosts.
+  - **MCP Aggregator (Multiplexer)**: connects to downstream HTTP or Stdio MCP servers under `namespace__tool` with unified guardrails, downstream `elicitation/create` UI forms, Token Guard compression, and audit logging.
+  - **MCP 2026 Support**: Resources (`workspace://overview`, `workspace://git/diff`, `workspace://audit/recent`, `workspace://jobs/active`, `workspace://file/{rel_path}`), Prompts, `tasks/get|result|list|cancel`, `server/discover`, `_meta.cacheControl`, and `Mcp-Method` / `Mcp-Name` headers.
 
-- **Route B — Multi-Provider Local Coding Agent (Secondary)**
-  - Live SSE streaming over localhost (`Gemini` / AI Studio, `OpenAI-Compatible` for Ollama, LM Studio, OpenRouter, Groq, DeepSeek, OpenAI, and `Anthropic Claude`).
-  - Windows **DPAPI** encrypted credential storage (`~/.smart-tauri-hub/secrets.dpapi`).
-  - Persistent per-workspace multi-session chat history (`~/.smart-tauri-hub/chats/`).
-  - Optional automatic project instruction injection (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.github/copilot-instructions.md`).
-  - `@file` workspace attachments and clipboard/file image uploads.
+- **Built-in Smart Tools, AST/LSP & Tier 3 Features**
+  - **Compact Profile + Progressive Skills**: `list_workspaces`, `discover_tools`, `batch_inspect`, `multi_surgical_edit`, `write_file_jailed`, `file_ops`, `run_command`, `git_ops`, `lsp_query`, `session_checkpoint`, plus `list_skills`, `load_skill`, and `read_skill_resource`.
+  - **Semantic & Language Intelligence**: Tree-sitter AST mapping (`code_outline`, `read_symbol`) and on-demand LRU-capped Language Server bridge (`lsp_diagnostics`, `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_query`).
+  - **Optional Tier 3 Feature Gate (`--features tier3-all`)**: unlocks `code_exec` (Rhai sandbox), `dap_debug` (headless DAP), and `pty_session` (interactive PTY).
 
-## 14 Built-in Smart Tools & Token Guard
+- **Agent Plugins 1.0.0, Security Gate & Domain AirPacks**
+  - **Plugin Installer & Security Scanner**: 2-step inspection runs static security scanning (`plugin_scanner`), selectively toggles bundled skills/MCP servers, requires explicit confirmation/override on Warn/Critical findings, and stores `${SECRET:...}` values in DPAPI Vault.
+  - **Plugin Doctor & Update Preview**: checks file manifest hash drift, PATH binaries, missing secrets, name collisions, and Git upstream updates.
+  - **Isolated Python Runtimes (`uv`) & Pack Micro-UIs**: provisions per-plugin environments with selectable extras, disk usage telemetry, Cross-Pack Handoffs (`core_handoff_propose` / `core_handoff_list`), and `airlock-pack://` sandboxed iframes.
+  - **Bundled Plugins (`plugins/`)**: `airlock-notebook` (**NotebookAir**), `airlock-image` (**ImageAir**), `agent-reach`, `codebase-memory`, `greenci`, and `scrapling`.
+  - **Skills Catalog & Staged Drafts**: discovers workspace, plugin, global, and external `SKILL.md` packs with optional SHA-256 workspace trust verification and review workflow for auto-synthesized `skill_drafts`.
 
-| Tool | Purpose | Token-Saving Behavior |
-| :--- | :--- | :--- |
-| `project_overview` | Directory tree + Git status | Depth-limited tree, ignores `node_modules`/`.git`/`target` |
-| `smart_search` | Regex / text search | Binary/game asset exclusion + 2-line context |
-| `read_file_range` | Single or batch line slices | Reads targeted line ranges with `batch_paths` |
-| `surgical_edit` | Multi-block search/replace | CRLF-safe block replacement + diff preview + snapshot |
-| `patch_and_verify` | Edit + verify command | Combines edit + build/test verification in 1 turn |
-| `run_command_compressed` | Bounded shell execution | Enforces Command Guard, `ChildTreeGuard`, and log compression |
-| `write_file_jailed` | Write/create jailed files | Snapshots existing content for 1-click revert |
-| `find_files` | Glob/size file search | Compact path + byte size index |
-| `code_outline` | Heuristic AST/symbol map | Extracts symbols (`fn`, `struct`, `class`, `export`) with line numbers |
-| `git_ops` | Structured Git operations | Direct arg-array `git` without shell injection |
-| `file_ops` | `mkdir`, `move`, `delete` | Snapshot backup + `move_from_path` support for 1-click undo |
-| `start_command_job` | Async background command | Immediate `job_id` return (<50ms) to bypass WebMCP timeouts |
-| `poll_command_job` | Incremental job output | Cursored compressed stdout/stderr lines + runtime status |
-| `stop_command_job` | Terminate background job | Process-tree termination (`taskkill /T /F` on Windows) |
+- **Task Automations (`agy -p`)**
+  - Cron, minute-interval, incoming webhook, and manual rules supporting 0-token shell/MCP actions or Antigravity CLI escalation (`preflight_then_agent` / `agent_agy`), plus built-in Antigravity CLI status probing and `--stdio` registration.
 
 ## Guardrail Modes & Persistent Rollback
 
-- **Read-Only**: Blocks all mutative tools and shell execution across WebMCP, LocalAgent, and downstream tools.
-- **Safe Edit**: Requires interactive in-app popup confirmation (**Deny**, **Approve Once**, **Approve for Session**) for shell commands, commits, deletes, `patch_and_verify`, and mutative downstream tools.
-- **Autonomous**: Auto-executes inside the directory-jailed workspace while enforcing **Sensitive File Guard** and **Command Guard**.
-- **SHA-256 Disk Snapshots & Turn Group Revert**: Snapshots persist under `~/.smart-tauri-hub/snapshots/`, conflict checks detect external edits (`CONFLICT:` + Force Revert option), and multi-file edits from a Local Agent turn can be undone together via **Revert Turn Group**.
+- **Read-Only**: Blocks all mutative tools and shell execution across MCP callers and downstream tools.
+- **Safe Edit**: Requires interactive confirmation (**Deny**, **Approve Once**, **Approve for Session**) for mutating/shell operations and honors Command Execution Policy (`guarded`, `allowlist`, `hitl`).
+- **Autonomous**: Auto-executes inside jailed workspaces while enforcing Sensitive File Guard, Command Guard, and SHA-256 `.airlock/hooks.json` trust checks.
+- **SHA-256 Disk Snapshots & Restore Points**: Snapshots persist under `snapshots/` with conflict detection and 1-click file/turn-group revert.
 
-## Prerequisites & Build (Windows GNU Toolchain)
+## Prerequisites, Build & CI (Windows GNU Toolchain)
 
-1. Install **Node.js**, **Rust** (`stable-x86_64-pc-windows-gnu`), and **LLVM-MinGW** (e.g., via WinGet `MartinStorsjo.LLVM-MinGW.MSVCRT`).
-2. Copy `src-tauri\.cargo\config.toml.example` to `src-tauri\.cargo\config.toml` and adjust paths if needed.
-3. Run development mode:
+1. Install **Node.js (22+)**, **Rust** (`stable-x86_64-pc-windows-gnu`), and **LLVM-MinGW** (e.g., `MartinStorsjo.LLVM-MinGW.MSVCRT`).
+2. Copy `src-tauri\.cargo\config.toml.example` to `src-tauri\.cargo\config.toml` if custom linker paths are needed.
+3. Development & Release:
    ```powershell
    .\run-dev.ps1
-   ```
-4. Build release executable (`src-tauri\target\release\tauri-mcp-hub.exe`), true portable ZIP, or full installer bundle:
-   ```powershell
    .\build-release.ps1
    .\build-release.ps1 -Portable
    .\build-release.ps1 -Bundle
    ```
-5. Run automated tests:
+4. Verification & Tests (mirrors `.github/workflows/ci.yml`):
    ```powershell
-   cd src-tauri
-   cargo test
-   ```
-   ```powershell
+   npm run typecheck
+   npm test
    npm run build
+   cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+   cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast
+   cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features semantic-ast,tier3-all -- code_mode dap_bridge pty_session test_discover_tools
+   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
    ```
 
 ## Local `--stdio` MCP Client Configuration
 
-Configure Claude Desktop, Cursor, or Antigravity to launch the `--stdio` bridge directly:
-
 ```json
 {
   "mcpServers": {
-    "smart-tauri-hub": {
+    "airlock": {
       "command": "D:\\tauri-mcp-hub\\src-tauri\\target\\release\\tauri-mcp-hub.exe",
       "args": ["--stdio"]
     }

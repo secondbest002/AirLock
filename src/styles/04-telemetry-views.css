@@ -2,99 +2,6 @@
    VIEW 2 (MCP BRIDGE), VIEW 3 (HUB), VIEW 4 (MONITOR), VIEW 5 (AUDIT)
    ================================================================= */
 
-/* --- Compact 1-Row Signal Conduit Strip (MCP Bridge) --- */
-.signal-conduit-bar {
-  position: relative;
-  margin: 0 20px 10px 20px;
-  padding: 10px 14px;
-  border-radius: var(--radius-xl);
-  background: var(--surface-bento);
-  border: 1px solid var(--border-soft);
-  box-shadow: var(--shadow-card);
-  flex-shrink: 0;
-}
-
-.pipeline-conduit-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.conduit-packet {
-  opacity: 0;
-}
-
-.conduit-row {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-}
-
-.conduit-node {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  flex: 1 1 0;
-  min-width: 130px;
-  padding: 5px 8px;
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    border-color var(--dur-fast) ease;
-}
-
-.conduit-node:hover,
-.conduit-node.is-pulsing {
-  background: var(--bg-surface);
-  border-color: var(--border-default);
-}
-
-.conduit-node-k {
-  font-family: var(--font-ui);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-
-.conduit-node-v {
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
-
-.conduit-node-s {
-  font-family: var(--font-ui);
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.conduit-arrow {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  flex-shrink: 0;
-}
-
 /* --- MCP Bridge Graphite Minimalist Layout --- */
 .bridge-status-pill-group {
   display: inline-flex;
@@ -2011,73 +1918,6 @@
   word-break: break-word;
 }
 
-/* --- Collapsible Verification Ledger & Procedural Memory Drawer --- */
-.ledger-drawer {
-  flex-shrink: 0;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-rail);
-}
-
-.ledger-drawer-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  height: 36px;
-  padding: 0 16px;
-  cursor: pointer;
-  user-select: none;
-  list-style: none;
-  transition: background-color var(--dur-fast) ease;
-}
-
-.ledger-drawer-summary::-webkit-details-marker {
-  display: none;
-}
-
-.ledger-drawer-summary:hover {
-  background: var(--bg-elevated);
-}
-
-.ledger-drawer-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ledger-drawer-title::before {
-  content: "▸";
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-  transition: transform var(--dur-fast) ease;
-}
-
-.ledger-drawer[open] .ledger-drawer-title::before {
-  transform: rotate(90deg);
-}
-
-.ledger-drawer-meta {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ledger-drawer-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 260px;
-  overflow-y: auto;
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
 .verification-ledger-strip {
   padding: 10px 12px;
   background: var(--bg-rail);
@@ -2693,18 +2533,6 @@
   .monitor-strip-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-/* --- Antigravity Drawer Box & Task Automations View --- */
-.agy-status-box {
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
-  margin-bottom: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
 }
 
 .automations-split {
@@ -4296,22 +4124,6 @@
   color: var(--text-primary);
 }
 
-.pack-link-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 7px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 .pack-icon-btn {
   position: relative;
   display: inline-flex;
@@ -4326,15 +4138,13 @@
   color: var(--text-secondary);
 }
 
-.pack-icon-btn:hover:not(:disabled),
-.pack-link-btn:hover:not(:disabled) {
+.pack-icon-btn:hover:not(:disabled) {
   background: var(--bg-elevated);
   border-color: var(--border-default);
   color: var(--text-primary);
 }
 
-.pack-icon-btn[data-tooltip]::after,
-.pack-link-btn[data-tooltip]::after {
+.pack-icon-btn[data-tooltip]::after {
   content: attr(data-tooltip);
   position: absolute;
   top: calc(100% + 7px);
@@ -4359,9 +4169,7 @@
 }
 
 .pack-icon-btn[data-tooltip]:hover::after,
-.pack-icon-btn[data-tooltip]:focus-visible::after,
-.pack-link-btn[data-tooltip]:hover::after,
-.pack-link-btn[data-tooltip]:focus-visible::after {
+.pack-icon-btn[data-tooltip]:focus-visible::after {
   opacity: 1;
   visibility: visible;
   transform: translateX(-50%) translateY(0);
@@ -5265,4 +5073,254 @@
   border-radius: var(--radius-sm);
   padding: 12px;
   color: var(--text-secondary);
+}
+
+/* ============================================================================
+   WAVE 2 REWIRED FEATURES (Precision Studio Hairline Aesthetics)
+   ============================================================================ */
+
+.oauth-actions-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.oauth-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.agy-cli-strip {
+  margin: 0 20px;
+  padding: 8px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.agy-cli-strip-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.plugin-diagnostics-drawer[hidden],
+.skill-drafts-section[hidden] {
+  display: none;
+}
+
+.plugin-diagnostics-drawer {
+  margin-bottom: 12px;
+}
+
+.plugin-diag-card,
+.plugin-sec-panel,
+.plugin-selective-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.plugin-diag-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-diag-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.plugin-diag-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-diag-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.plugin-diag-check-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.plugin-diag-issues,
+.plugin-sec-list,
+.skill-drafts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-diag-issue-item,
+.plugin-sec-finding,
+.skill-draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+
+.plugin-diag-empty {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.plugin-sec-loc {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.plugin-sec-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.plugin-sec-snippet {
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plugin-sec-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+}
+
+.plugin-sec-gate.is-critical {
+  border-color: var(--status-danger-border);
+}
+
+.plugin-sec-gate.is-warn {
+  border-color: var(--status-warn-border);
+}
+
+.plugin-sec-gate-msg {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-danger);
+}
+
+.plugin-selective-fieldset {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-selective-fieldset > legend {
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.plugin-selective-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-selective-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.plugin-status-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skill-draft-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skill-draft-meta {
+  font-size: 11px;
+}
+
+.skill-draft-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }

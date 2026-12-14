@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, copyToClipboard, setToast } from "../dom";
 import type {
+  AgyStatusSummary,
   AutomationActionKind,
   AutomationInput,
   AutomationRunRecord,
@@ -108,6 +109,61 @@ let selectedFilterKind = "all";
 let getSnapRef: (() => DashboardSnapshot | null) | null = null;
 let onSnapshotRef: ((snap: DashboardSnapshot) => void) | null = null;
 let refreshInFlight = false;
+let agyStatusLoaded = false;
+let agyStatusInFlight = false;
+
+export function renderAgyStatusStrip(status: AgyStatusSummary): void {
+  const statusPill = document.getElementById("agy-cli-status-pill");
+  const versionText = document.getElementById("agy-cli-version-text");
+  const mcpPill = document.getElementById("agy-cli-mcp-pill");
+  const registerBtn = document.getElementById("btn-register-agy-mcp") as HTMLButtonElement | null;
+
+  if (statusPill) {
+    statusPill.className = `badge ${status.installed ? "badge-ok" : "badge-warn"}`;
+    statusPill.textContent = status.installed ? "CLI Ready" : "CLI Not Found";
+  }
+  if (versionText) {
+    versionText.textContent = status.version
+      ? `agy ${status.version}`
+      : (status.binary_path ?? status.error ?? "agy not found on PATH");
+    versionText.title = [status.binary_path, status.error].filter(Boolean).join(" — ");
+  }
+  if (mcpPill) {
+    mcpPill.className = `badge ${status.airlock_mcp_registered ? "badge-ok" : "badge-muted"}`;
+    mcpPill.textContent = status.airlock_mcp_registered
+      ? "Airlock MCP Registered"
+      : "MCP Not Registered";
+  }
+  if (registerBtn) {
+    registerBtn.disabled = !status.installed;
+  }
+}
+
+export async function refreshAgyStatus(
+  includeUsage = false
+): Promise<AgyStatusSummary | null> {
+  if (agyStatusInFlight) return null;
+  agyStatusInFlight = true;
+  try {
+    const status = await invoke<AgyStatusSummary>("get_agy_status", { includeUsage });
+    agyStatusLoaded = true;
+    renderAgyStatusStrip(status);
+    return status;
+  } catch (err) {
+    const statusPill = document.getElementById("agy-cli-status-pill");
+    const versionText = document.getElementById("agy-cli-version-text");
+    if (statusPill) {
+      statusPill.className = "badge badge-warn";
+      statusPill.textContent = "CLI Check Failed";
+    }
+    if (versionText) {
+      versionText.textContent = String(err);
+    }
+    return null;
+  } finally {
+    agyStatusInFlight = false;
+  }
+}
 
 function formatEpochShort(epochSecs: number | null): string {
   if (!epochSecs) return "-";
@@ -538,6 +594,38 @@ export function initAutomationsView(
 
   document.getElementById("btn-refresh-automations")?.addEventListener("click", () => {
     void refreshAutomationsData();
+    void refreshAgyStatus(false);
+  });
+
+  document.getElementById("btn-check-agy-status")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-check-agy-status") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const status = await refreshAgyStatus(false);
+      if (status) {
+        setToast(
+          status.installed
+            ? `Antigravity CLI detected (${status.version ?? status.binary_path ?? "agy"}).`
+            : "Antigravity CLI (agy) not found on PATH.",
+          status.installed ? "info" : "warn"
+        );
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-register-agy-mcp")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-register-agy-mcp") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const msg = await invoke<string>("register_airlock_mcp_in_agy");
+      setToast(msg || "Registered Airlock MCP in Antigravity CLI.");
+      await refreshAgyStatus(false);
+    } catch (err) {
+      setToast(`Failed to register Airlock MCP: ${String(err)}`, "warn");
+      if (btn) btn.disabled = false;
+    }
   });
 
   document.getElementById("auto-filter-kind")?.addEventListener("change", (e) => {
@@ -680,6 +768,9 @@ export function renderAutomationsView(snap: DashboardSnapshot): void {
     countPill.textContent = String(snap.automations_active_count);
   }
   void refreshAutomationsData();
+  if (!agyStatusLoaded) {
+    void refreshAgyStatus(false);
+  }
 }
 
 export async function handleAutomationUpdatedEvent(): Promise<void> {

@@ -3,6 +3,7 @@ import type {
   PluginDoctorCategory,
   PluginDoctorIssue,
   PluginDoctorReport,
+  PluginUpdatePreview,
   ScanSeverity,
   SecurityFinding,
   SecurityScanReport,
@@ -213,14 +214,19 @@ export function renderSelectiveInstallControls(
   ].join("");
 }
 
+function normalizeDoctorCategory(category: PluginDoctorCategory): PluginDoctorCategory {
+  return category === "security_scan" ? "security_rescan" : category;
+}
+
 function categoryDisplayName(category: PluginDoctorCategory): string {
-  const match = DOCTOR_CHECKLIST.find((item) => item.category === category);
+  const normalized = normalizeDoctorCategory(category);
+  const match = DOCTOR_CHECKLIST.find((item) => item.category === normalized);
   return match ? match.label : category;
 }
 
 function renderDoctorIssueItem(issue: PluginDoctorIssue): string {
   const sev = normalizeSeverity(issue.severity);
-  const safePlugin = escapeHtml(issue.plugin_id);
+  const safePlugin = escapeHtml(issue.plugin_id ?? "global");
   const safeCategory = escapeHtml(categoryDisplayName(issue.category));
   const safeMessage = escapeHtml(issue.message);
   const safePath = issue.path ? escapeHtml(issue.path) : "";
@@ -243,20 +249,21 @@ function renderDoctorIssueItem(issue: PluginDoctorIssue): string {
 }
 
 export function renderDoctorDrawer(report: PluginDoctorReport): string {
-  const effectiveSeverity =
-    report.healthy && report.issues.length === 0
-      ? "info"
-      : report.issues.reduce<ScanSeverity>(
-          (acc, issue) =>
-            severityRank(issue.severity) > severityRank(acc)
-              ? normalizeSeverity(issue.severity)
-              : acc,
-          normalizeSeverity(report.max_severity)
-        );
+  const isHealthy = (report.healthy ?? report.issues.length === 0) && report.issues.length === 0;
+  const effectiveSeverity = isHealthy
+    ? "info"
+    : report.issues.reduce<ScanSeverity>(
+        (acc, issue) =>
+          severityRank(issue.severity) > severityRank(acc)
+            ? normalizeSeverity(issue.severity)
+            : acc,
+        normalizeSeverity(report.max_severity)
+      );
 
   const issueCounts = new Map<string, number>();
   for (const issue of report.issues) {
-    issueCounts.set(issue.category, (issueCounts.get(issue.category) ?? 0) + 1);
+    const key = normalizeDoctorCategory(issue.category);
+    issueCounts.set(key, (issueCounts.get(key) ?? 0) + 1);
   }
 
   const checklistHtml = DOCTOR_CHECKLIST.map((item) => {
@@ -283,7 +290,10 @@ export function renderDoctorDrawer(report: PluginDoctorReport): string {
           .join("")}</ul>`;
 
   const safePluginsCount = escapeHtml(String(report.checked_plugins));
-  const safeSkillsCount = escapeHtml(String(report.checked_skills));
+  const metaTail =
+    report.checked_skills !== undefined
+      ? `${safePluginsCount} plugins · ${escapeHtml(String(report.checked_skills))} skills`
+      : `${safePluginsCount} plugins`;
 
   return [
     `<aside class="card plugin-doctor-drawer" role="region" aria-label="Plugin Doctor Diagnostics" style="background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-lg);padding:var(--space-4);display:flex;flex-direction:column;gap:12px;">`,
@@ -292,7 +302,7 @@ export function renderDoctorDrawer(report: PluginDoctorReport): string {
     `<strong style="font-size:13px;color:var(--text-primary);">Plugin Doctor</strong>`,
     renderSecurityBadge(effectiveSeverity),
     `</div>`,
-    `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${safePluginsCount} plugins · ${safeSkillsCount} skills</span>`,
+    `<span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">${metaTail}</span>`,
     `</div>`,
     `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;">${checklistHtml}</div>`,
     issuesHtml,
@@ -302,4 +312,440 @@ export function renderDoctorDrawer(report: PluginDoctorReport): string {
     `</div>`,
     `</aside>`,
   ].join("");
+}
+
+/* ==========================================================================
+   Pure-DOM Security & Diagnostics Builders (Zero innerHTML)
+   ========================================================================== */
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export function buildSecurityBadgeEl(severity?: ScanSeverity | null): HTMLSpanElement {
+  const normalized = normalizeSeverity(severity);
+  const label =
+    normalized === "critical"
+      ? "Critical"
+      : normalized === "high" || normalized === "medium"
+        ? "Warn"
+        : "Clean";
+  const badge = el("span", `badge ${severityBadgeClass(normalized)}`, label);
+  badge.dataset.securitySeverity = normalized;
+  badge.setAttribute("aria-label", `Security status: ${label}`);
+  return badge;
+}
+
+export function isInstallBlockedBySecurityGate(
+  report: SecurityScanReport | null | undefined,
+  container: ParentNode
+): { blocked: boolean; allowCriticalOverride: boolean } {
+  if (!report) return { blocked: false, allowCriticalOverride: false };
+  const effective = resolveEffectiveSeverity(report);
+  if (effective === "critical") {
+    const chk = container.querySelector<HTMLInputElement>(
+      'input[type="checkbox"][data-security-override="critical"]'
+    );
+    const checked = Boolean(chk?.checked);
+    return { blocked: !checked, allowCriticalOverride: checked };
+  }
+  if (effective === "high" || effective === "medium") {
+    const chk = container.querySelector<HTMLInputElement>(
+      'input[type="checkbox"][data-security-confirm="medium-high"]'
+    );
+    return { blocked: !chk?.checked, allowCriticalOverride: false };
+  }
+  return { blocked: false, allowCriticalOverride: false };
+}
+
+function buildFindingListEl(findings: SecurityFinding[]): HTMLUListElement {
+  const ul = el("ul", "plugin-sec-list");
+  const sorted = [...findings].sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
+  for (const f of sorted) {
+    const sev = normalizeSeverity(f.severity);
+    const li = el("li", "plugin-sec-finding");
+    li.dataset.findingRule = f.rule_id;
+    li.dataset.findingSeverity = sev;
+
+    const top = el("div", "plugin-diag-hdr");
+    const left = el("div", "plugin-diag-title-group");
+    left.append(
+      el("span", `badge ${severityBadgeClass(sev)}`, severityLabel(sev)),
+      el("code", "mono-inline", f.rule_id)
+    );
+    const loc =
+      f.line !== null && f.line !== undefined ? `${f.rel_path}:${f.line}` : f.rel_path;
+    top.append(left, el("span", "plugin-sec-loc mono-muted", loc));
+
+    li.append(top, el("div", "plugin-sec-summary", f.summary));
+    if (f.snippet) {
+      const pre = el("pre", "plugin-sec-snippet");
+      pre.appendChild(el("code", undefined, f.snippet));
+      li.appendChild(pre);
+    }
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+export function buildSecurityFindingsEl(
+  report: SecurityScanReport,
+  onGateChange?: () => void
+): HTMLElement {
+  const section = el("section", "plugin-sec-panel");
+  section.setAttribute("role", "region");
+  section.setAttribute("aria-label", "Security Scan Findings");
+
+  const effective = resolveEffectiveSeverity(report);
+  const hdr = el("div", "plugin-diag-hdr");
+  const left = el("div", "plugin-diag-title-group");
+  left.append(buildSecurityBadgeEl(effective), el("strong", "plugin-diag-title", report.target_id));
+  hdr.append(
+    left,
+    el("span", "mono-muted", `${report.scanned_files} files · ${report.findings.length} findings`)
+  );
+  section.appendChild(hdr);
+
+  if (report.findings.length === 0) {
+    section.appendChild(
+      el(
+        "div",
+        "plugin-diag-empty",
+        `No security issues detected across ${report.scanned_files} scanned file(s).`
+      )
+    );
+  } else {
+    section.appendChild(buildFindingListEl(report.findings));
+  }
+
+  if (effective === "critical" || effective === "high" || effective === "medium") {
+    const isCritical = effective === "critical";
+    const gate = el("div", `plugin-sec-gate ${isCritical ? "is-critical" : "is-warn"}`);
+    gate.dataset.securityGate = isCritical ? "critical" : "medium-high";
+    if (isCritical) {
+      gate.appendChild(
+        el(
+          "div",
+          "plugin-sec-gate-msg",
+          "Install blocked by default due to Critical risk finding(s)."
+        )
+      );
+    }
+    const label = el("label", "inline-check");
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    if (isCritical) {
+      chk.setAttribute("role", "switch");
+      chk.setAttribute("data-security-override", "critical");
+    } else {
+      chk.setAttribute("data-security-confirm", "medium-high");
+    }
+    if (onGateChange) chk.addEventListener("change", onGateChange);
+    label.append(
+      chk,
+      el(
+        "span",
+        undefined,
+        isCritical
+          ? "Override Critical Risk (I audited this source)"
+          : `I reviewed the ${severityLabel(effective)} security warning(s) and want to continue`
+      )
+    );
+    gate.appendChild(label);
+    section.appendChild(gate);
+  }
+
+  return section;
+}
+
+function buildCheckboxFieldset(
+  legendText: string,
+  items: string[],
+  attrName: "data-select-skill" | "data-select-mcp",
+  emptyText: string
+): HTMLFieldSetElement {
+  const fs = el("fieldset", "plugin-selective-fieldset");
+  fs.appendChild(el("legend", undefined, `${legendText} (${items.length})`));
+  if (items.length === 0) {
+    fs.appendChild(el("div", "mono-muted", emptyText));
+    return fs;
+  }
+  const wrap = el("div", "plugin-selective-grid");
+  for (const item of items) {
+    const lbl = el("label", "plugin-selective-item");
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = true;
+    chk.value = item;
+    chk.setAttribute(attrName, item);
+    lbl.append(chk, el("span", "mono-inline", item));
+    wrap.appendChild(lbl);
+  }
+  fs.appendChild(wrap);
+  return fs;
+}
+
+export function buildSelectiveInstallEl(skills: string[], mcpServers: string[]): HTMLElement {
+  const section = el("section", "plugin-selective-panel");
+  section.setAttribute("role", "region");
+  section.setAttribute("aria-label", "Selective Component Install");
+  section.append(
+    buildCheckboxFieldset("Skills", skills, "data-select-skill", "No skills detected in this package."),
+    buildCheckboxFieldset(
+      "MCP Servers",
+      mcpServers,
+      "data-select-mcp",
+      "No MCP servers detected in this package."
+    )
+  );
+  return section;
+}
+
+function computeDoctorEffectiveSeverity(report: PluginDoctorReport): ScanSeverity {
+  const isHealthy = (report.healthy ?? report.issues.length === 0) && report.issues.length === 0;
+  if (isHealthy) return "info";
+  return report.issues.reduce<ScanSeverity>(
+    (acc, issue) =>
+      severityRank(issue.severity) > severityRank(acc) ? normalizeSeverity(issue.severity) : acc,
+    normalizeSeverity(report.max_severity)
+  );
+}
+
+export function buildDoctorDrawerEl(
+  report: PluginDoctorReport,
+  handlers: {
+    onRescan: () => void;
+    onClose: () => void;
+    onConfigureSecrets?: (pluginId: string) => void;
+  }
+): HTMLElement {
+  const card = el("aside", "plugin-diag-card");
+  card.setAttribute("role", "region");
+  card.setAttribute("aria-label", "Plugin Doctor Diagnostics");
+
+  const healthyCount =
+    report.healthy_plugins ??
+    Math.max(
+      0,
+      report.checked_plugins -
+        new Set(report.issues.map((i) => i.plugin_id).filter(Boolean)).size
+    );
+
+  const hdr = el("div", "plugin-diag-hdr");
+  const titleGroup = el("div", "plugin-diag-title-group");
+  titleGroup.append(
+    el("strong", "plugin-diag-title", "Plugin Doctor"),
+    buildSecurityBadgeEl(computeDoctorEffectiveSeverity(report)),
+    el(
+      "span",
+      "mono-muted",
+      `${report.checked_plugins} plugins · ${healthyCount} healthy · ${report.issues.length} issues`
+    )
+  );
+
+  const actions = el("div", "btn-row");
+  const rescanBtn = el("button", "btn btn-secondary btn-xs", "Rescan");
+  rescanBtn.type = "button";
+  rescanBtn.dataset.doctorAction = "rescan";
+  rescanBtn.addEventListener("click", handlers.onRescan);
+  const closeBtn = el("button", "btn btn-secondary btn-xs", "Close");
+  closeBtn.type = "button";
+  closeBtn.dataset.doctorAction = "close";
+  closeBtn.addEventListener("click", handlers.onClose);
+  actions.append(rescanBtn, closeBtn);
+  hdr.append(titleGroup, actions);
+  card.appendChild(hdr);
+
+  const counts = new Map<string, number>();
+  for (const issue of report.issues) {
+    const key = normalizeDoctorCategory(issue.category);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const checklist = el("div", "plugin-diag-checklist");
+  for (const item of DOCTOR_CHECKLIST) {
+    const row = el("div", "plugin-diag-check-item");
+    row.dataset.doctorCheck = item.category;
+    const count = counts.get(item.category) ?? 0;
+    row.append(
+      el("span", undefined, item.label),
+      el(
+        "span",
+        `badge ${count === 0 ? "badge-ok" : "badge-warn"}`,
+        count === 0 ? "OK" : `${count} issue${count === 1 ? "" : "s"}`
+      )
+    );
+    checklist.appendChild(row);
+  }
+  card.appendChild(checklist);
+
+  const sorted = [...report.issues].sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
+  if (sorted.length === 0) {
+    card.appendChild(el("div", "plugin-diag-empty", "All installed plugins passed doctor checks."));
+  } else {
+    const list = el("ul", "plugin-diag-issues");
+    for (const issue of sorted) {
+      const sev = normalizeSeverity(issue.severity);
+      const li = el("li", "plugin-diag-issue-item");
+      li.dataset.doctorIssue = issue.plugin_id ?? "global";
+      li.dataset.doctorCategory = issue.category;
+
+      const top = el("div", "plugin-diag-hdr");
+      const meta = el("div", "plugin-diag-title-group");
+      meta.append(
+        el("span", `badge ${severityBadgeClass(sev)}`, severityLabel(sev)),
+        el("strong", undefined, issue.plugin_id ?? "global"),
+        el("span", "badge badge-muted", categoryDisplayName(issue.category))
+      );
+      top.appendChild(meta);
+      if (issue.path) {
+        top.appendChild(el("span", "plugin-sec-loc mono-muted", issue.path));
+      }
+      li.append(top, el("div", "plugin-sec-summary", issue.message));
+
+      if (issue.category === "missing_secret" && issue.plugin_id && handlers.onConfigureSecrets) {
+        const pid = issue.plugin_id;
+        const fixBtn = el("button", "btn btn-secondary btn-xs", "Configure Secrets");
+        fixBtn.type = "button";
+        fixBtn.addEventListener("click", () => handlers.onConfigureSecrets?.(pid));
+        li.appendChild(fixBtn);
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  const rescanned = report.rescanned_reports ?? report.security_reports ?? [];
+  if (rescanned.length > 0) {
+    card.appendChild(
+      el(
+        "div",
+        "mono-muted",
+        `Checked at ${report.checked_at} · ${rescanned.length} target security report(s) refreshed.`
+      )
+    );
+  }
+
+  return card;
+}
+
+export function buildSecurityScanResultsEl(
+  reports: SecurityScanReport[],
+  onClose: () => void
+): HTMLElement {
+  const card = el("aside", "plugin-diag-card");
+  card.setAttribute("role", "region");
+  card.setAttribute("aria-label", "Security Scan Results");
+
+  const totalFindings = reports.reduce((sum, r) => sum + r.findings.length, 0);
+  const hdr = el("div", "plugin-diag-hdr");
+  const titleGroup = el("div", "plugin-diag-title-group");
+  titleGroup.append(
+    el("strong", "plugin-diag-title", "Security Scan Results"),
+    el("span", "mono-muted", `${reports.length} targets · ${totalFindings} findings`)
+  );
+  const closeBtn = el("button", "btn btn-secondary btn-xs", "Close");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", onClose);
+  hdr.append(titleGroup, closeBtn);
+  card.appendChild(hdr);
+
+  if (reports.length === 0) {
+    card.appendChild(el("div", "plugin-diag-empty", "No installed plugins or skills to scan."));
+    return card;
+  }
+
+  const list = el("div", "plugin-diag-issues");
+  for (const rep of reports) {
+    const item = el("div", "plugin-diag-issue-item");
+    const rowHdr = el("div", "plugin-diag-hdr");
+    const left = el("div", "plugin-diag-title-group");
+    left.append(
+      buildSecurityBadgeEl(resolveEffectiveSeverity(rep)),
+      el("strong", undefined, rep.target_id)
+    );
+    rowHdr.append(
+      left,
+      el("span", "mono-muted", `${rep.scanned_files} files · ${rep.findings.length} findings`)
+    );
+    item.appendChild(rowHdr);
+    if (rep.findings.length > 0) {
+      item.appendChild(buildFindingListEl(rep.findings));
+    }
+    list.appendChild(item);
+  }
+  card.appendChild(list);
+  return card;
+}
+
+export function buildUpdatePreviewEl(
+  preview: PluginUpdatePreview,
+  handlers: { onClose: () => void }
+): HTMLElement {
+  const card = el("aside", "plugin-diag-card");
+  card.setAttribute("role", "region");
+  card.setAttribute("aria-label", "Plugin Update Preview");
+
+  const hdr = el("div", "plugin-diag-hdr");
+  const titleGroup = el("div", "plugin-diag-title-group");
+  const curRef = preview.current_ref ? ` (${preview.current_ref.slice(0, 7)})` : "";
+  const nextRef = preview.next_ref ? ` (${preview.next_ref.slice(0, 7)})` : "";
+  titleGroup.append(
+    el("strong", "plugin-diag-title", `Update Preview: ${preview.plugin_id}`),
+    el(
+      "span",
+      "badge badge-muted",
+      `v${preview.current_version}${curRef} → v${preview.next_version}${nextRef}`
+    )
+  );
+  if (preview.security_scan) {
+    titleGroup.appendChild(buildSecurityBadgeEl(resolveEffectiveSeverity(preview.security_scan)));
+  }
+
+  const closeBtn = el("button", "btn btn-secondary btn-xs", "Close");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", handlers.onClose);
+  hdr.append(titleGroup, closeBtn);
+  card.appendChild(hdr);
+
+  const summaryRow = el("div", "plugin-diag-title-group");
+  summaryRow.append(
+    el("span", "badge badge-ok", `+${preview.added_files.length} added`),
+    el("span", "badge badge-warn", `~${preview.modified_files.length} modified`),
+    el("span", "badge badge-danger", `-${preview.removed_files.length} removed`)
+  );
+  card.appendChild(summaryRow);
+
+  const diffEntries = [
+    ...preview.added_files.map((p) => `+ ${p}`),
+    ...preview.modified_files.map((p) => `~ ${p}`),
+    ...preview.removed_files.map((p) => `- ${p}`),
+  ];
+  if (diffEntries.length === 0) {
+    card.appendChild(el("div", "plugin-diag-empty", "Plugin files are already up to date with upstream."));
+  } else {
+    const pre = el("pre", "plugin-sec-snippet");
+    const shown = diffEntries.slice(0, 15);
+    const suffix = diffEntries.length > 15 ? `\n... +${diffEntries.length - 15} more file(s)` : "";
+    pre.textContent = `${shown.join("\n")}${suffix}`;
+    card.appendChild(pre);
+  }
+
+  if (preview.warnings && preview.warnings.length > 0) {
+    for (const w of preview.warnings) {
+      card.appendChild(el("div", "plugin-sec-summary", w));
+    }
+  }
+  if (preview.security_scan && preview.security_scan.findings.length > 0) {
+    card.appendChild(buildFindingListEl(preview.security_scan.findings));
+  }
+
+  return card;
 }

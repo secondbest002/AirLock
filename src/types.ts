@@ -218,6 +218,13 @@ export interface HttpTrafficEntry {
   response_preview?: string | null;
 }
 
+export interface ClientScopePolicy {
+  allowed_workspaces: string[];
+  force_read_only: boolean;
+  tool_allowlist: string[];
+  tool_denylist: string[];
+}
+
 export interface OAuthClientSummary {
   client_id: string;
   client_name: string | null;
@@ -227,6 +234,7 @@ export interface OAuthClientSummary {
   active_refresh_tokens: number;
   created_at_epoch: number;
   last_used_epoch: number | null;
+  policy?: ClientScopePolicy;
 }
 
 export interface PendingOAuthInfo {
@@ -407,6 +415,9 @@ export interface PluginSummary {
   missing_secrets: string[];
   configured_secrets: string[];
   installed_at: string;
+  source_kind?: string;
+  last_scan_severity?: ScanSeverity | null;
+  owned_files_count?: number;
   pack_id?: string | null;
   pack_display_name?: string | null;
   runtime_kind?: string | null;
@@ -463,6 +474,7 @@ export interface PluginInstallPreview {
   skills: SkillSummary[];
   required_secrets: string[];
   warnings: string[];
+  security_scan?: SecurityScanReport | null;
 }
 
 export interface DownstreamMcpConfigInput {
@@ -913,36 +925,55 @@ export interface SecurityScanReport {
   scanned_at: string;
 }
 
+export interface SkillDraftRecord {
+  id: string;
+  workspace_id: string;
+  slug: string;
+  title: string;
+  source_memory_ids: string[];
+  verification_ids: string[];
+  content_hash: string;
+  scan_severity: string;
+  scan_report_json: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export type PluginDoctorCategory =
   | "file_drift"
   | "missing_binary"
   | "missing_secret"
   | "name_collision"
+  | "security_scan"
   | "security_rescan"
   | (string & {});
 
 export interface PluginDoctorIssue {
-  plugin_id: string;
+  plugin_id: string | null;
   category: PluginDoctorCategory;
   severity: ScanSeverity;
   path?: string | null;
   message: string;
-  repairable: boolean;
+  repairable?: boolean;
   recommended_action?: "repair" | "update" | "rescan" | "configure_secret" | null;
 }
 
 export interface PluginDoctorReport {
   checked_plugins: number;
-  checked_skills: number;
-  healthy: boolean;
-  max_severity: ScanSeverity;
+  healthy_plugins?: number;
+  checked_skills?: number;
+  healthy?: boolean;
+  max_severity?: ScanSeverity;
   issues: PluginDoctorIssue[];
+  rescanned_reports?: SecurityScanReport[];
   security_reports?: SecurityScanReport[];
   checked_at: string;
 }
 
 export interface PluginUpdatePreview {
   plugin_id: string;
+  staging_id?: string;
   current_version: string;
   next_version: string;
   current_ref: string | null;
@@ -950,8 +981,9 @@ export interface PluginUpdatePreview {
   added_files: string[];
   modified_files: string[];
   removed_files: string[];
-  security_scan: SecurityScanReport;
-  has_updates: boolean;
+  security_scan: SecurityScanReport | null;
+  warnings?: string[];
+  has_updates?: boolean;
 }
 
 export type HandoffPayloadType =

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   $,
+  closeTopLayer,
   copyToClipboard,
   initSubTabs,
   maskToken,
@@ -27,6 +28,7 @@ import {
   readStorage,
 } from "../storage";
 import type {
+  ClientScopePolicy,
   DashboardSnapshot,
   DiagnosticReport,
   HttpTrafficEntry,
@@ -260,6 +262,51 @@ let cachedOAuthClients: OAuthClientSummary[] = [];
 let oauthSearchQuery = "";
 let oauthFilterMode: "all" | "active" | "idle" = "all";
 let lastOAuthOnSnapshot: ((snap: DashboardSnapshot) => void) | null = null;
+let editingOAuthPolicyClientId: string | null = null;
+
+export function parsePolicyListInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of raw.split(/[\r\n,]+/)) {
+    const clean = token.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function hasCustomOAuthPolicy(policy?: ClientScopePolicy | null): boolean {
+  if (!policy) return false;
+  return (
+    policy.force_read_only ||
+    policy.allowed_workspaces.length > 0 ||
+    policy.tool_allowlist.length > 0 ||
+    policy.tool_denylist.length > 0
+  );
+}
+
+function openOAuthPolicyModal(client: OAuthClientSummary): void {
+  const dialog = $("oauth-policy-dialog") as HTMLDialogElement;
+  editingOAuthPolicyClientId = client.client_id;
+  $("oauth-policy-client-meta").textContent =
+    `${client.client_name || client.client_id} (${shortClientId(client.client_id)})`;
+  ($("oauth-policy-readonly") as HTMLInputElement).checked = Boolean(
+    client.policy?.force_read_only
+  );
+  ($("oauth-policy-workspaces") as HTMLInputElement).value = (
+    client.policy?.allowed_workspaces ?? []
+  ).join(", ");
+  ($("oauth-policy-allowlist") as HTMLTextAreaElement).value = (
+    client.policy?.tool_allowlist ?? []
+  ).join("\n");
+  ($("oauth-policy-denylist") as HTMLTextAreaElement).value = (
+    client.policy?.tool_denylist ?? []
+  ).join("\n");
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
 
 function shortClientId(id: string): string {
   if (id.length <= 16) return id;
@@ -280,7 +327,7 @@ function isOAuthClientActive(client: OAuthClientSummary): boolean {
 
 function renderOAuthClientsView(): void {
   const tbody = $("oauth-clients-body");
-  tbody.innerHTML = "";
+  tbody.replaceChildren();
 
   const clients = cachedOAuthClients;
   const onSnapshot = lastOAuthOnSnapshot;
@@ -401,6 +448,23 @@ function renderOAuthClientsView(): void {
     pill.className = `oauth-trust-pill ${client.trusted ? "is-trusted" : "is-once"}`;
     pill.textContent = client.trusted ? "TRUSTED" : "ONCE";
     tdTrust.appendChild(pill);
+    if (hasCustomOAuthPolicy(client.policy)) {
+      const policy = client.policy!;
+      const scopePill = document.createElement("span");
+      scopePill.className = "oauth-scope-pill";
+      scopePill.textContent = policy.force_read_only ? "READ-ONLY" : "SCOPED";
+      scopePill.title = [
+        policy.force_read_only ? "Read-only enforced" : null,
+        policy.allowed_workspaces.length
+          ? `Workspaces: ${policy.allowed_workspaces.join(", ")}`
+          : null,
+        policy.tool_allowlist.length ? `Allowlist: ${policy.tool_allowlist.length}` : null,
+        policy.tool_denylist.length ? `Denylist: ${policy.tool_denylist.length}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      tdTrust.appendChild(scopePill);
+    }
 
     const tdTokens = document.createElement("td");
     const tokenSpan = document.createElement("span");
@@ -418,6 +482,21 @@ function renderOAuthClientsView(): void {
 
     const tdAction = document.createElement("td");
     tdAction.className = "oauth-col-right";
+    const actionWrap = document.createElement("div");
+    actionWrap.className = "oauth-actions-row";
+
+    const policyBtn = document.createElement("button");
+    policyBtn.type = "button";
+    policyBtn.className = "btn btn-secondary btn-xs oauth-policy-btn";
+    policyBtn.textContent = "Policy";
+    policyBtn.setAttribute(
+      "aria-label",
+      `Configure scope policy for ${client.client_name || client.client_id}`
+    );
+    policyBtn.addEventListener("click", () => {
+      openOAuthPolicyModal(client);
+    });
+
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
     revokeBtn.className = "btn btn-secondary btn-xs oauth-revoke-btn";
@@ -433,7 +512,8 @@ function renderOAuthClientsView(): void {
         setToast(`Failed to revoke client: ${String(err)}`);
       }
     });
-    tdAction.appendChild(revokeBtn);
+    actionWrap.append(policyBtn, revokeBtn);
+    tdAction.appendChild(actionWrap);
 
     tr.append(tdClient, tdTrust, tdTokens, tdRedirect, tdAction);
     tbody.appendChild(tr);
@@ -1129,6 +1209,60 @@ export function initBridgeView(
       setToast("All OAuth clients and tokens revoked.");
     } catch (err) {
       setToast(`Failed to revoke all OAuth clients: ${String(err)}`);
+    }
+  });
+
+  const oauthPolicyDialog = document.getElementById("oauth-policy-dialog") as HTMLDialogElement | null;
+  oauthPolicyDialog?.addEventListener("close", () => {
+    oauthPolicyDialog.returnValue = "";
+    editingOAuthPolicyClientId = null;
+  });
+
+  document.getElementById("btn-cancel-oauth-policy")?.addEventListener("click", () => {
+    if (oauthPolicyDialog) {
+      void closeTopLayer(oauthPolicyDialog);
+    }
+  });
+
+  document.getElementById("btn-reset-oauth-policy")?.addEventListener("click", () => {
+    ($("oauth-policy-readonly") as HTMLInputElement).checked = false;
+    ($("oauth-policy-workspaces") as HTMLInputElement).value = "";
+    ($("oauth-policy-allowlist") as HTMLTextAreaElement).value = "";
+    ($("oauth-policy-denylist") as HTMLTextAreaElement).value = "";
+  });
+
+  document.getElementById("oauth-policy-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const targetClientId = editingOAuthPolicyClientId;
+    if (!targetClientId) return;
+    const policy: ClientScopePolicy = {
+      force_read_only: ($("oauth-policy-readonly") as HTMLInputElement).checked,
+      allowed_workspaces: parsePolicyListInput(
+        ($("oauth-policy-workspaces") as HTMLInputElement).value
+      ),
+      tool_allowlist: parsePolicyListInput(
+        ($("oauth-policy-allowlist") as HTMLTextAreaElement).value
+      ),
+      tool_denylist: parsePolicyListInput(
+        ($("oauth-policy-denylist") as HTMLTextAreaElement).value
+      ),
+    };
+    const saveBtn = $("btn-save-oauth-policy") as HTMLButtonElement;
+    saveBtn.disabled = true;
+    try {
+      const snap = await invoke<DashboardSnapshot>("update_oauth_client_policy", {
+        clientId: targetClientId,
+        policy,
+      });
+      if (oauthPolicyDialog) {
+        await closeTopLayer(oauthPolicyDialog);
+      }
+      onSnapshot(snap);
+      setToast("OAuth client scope policy updated.");
+    } catch (err) {
+      setToast(`Failed to update OAuth client policy: ${String(err)}`, "warn");
+    } finally {
+      saveBtn.disabled = false;
     }
   });
 

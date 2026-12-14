@@ -836,9 +836,9 @@
                         <colgroup>
                           <col style="width: 24%" />
                           <col style="width: 13%" />
-                          <col style="width: 19%" />
-                          <col style="width: 31%" />
-                          <col style="width: 13%" />
+                          <col style="width: 18%" />
+                          <col style="width: 27%" />
+                          <col style="width: 18%" />
                         </colgroup>
                         <thead>
                           <tr>
@@ -1122,6 +1122,16 @@
                     <div class="skills-empty-state">No Agent Skills (<code class="md-inline-code">SKILL.md</code>) discovered yet.</div>
                   </div>
                 </div>
+                <div id="skill-drafts-section" class="subpanel-section skill-drafts-section" hidden>
+                  <div class="section-hdr-row">
+                    <div>
+                      <h3 class="card-heading">Staged Skill Drafts <span id="skill-drafts-count" class="badge badge-muted">0</span></h3>
+                      <p class="card-desc">Auto-synthesized <code class="md-inline-code">SKILL.md</code> candidates awaiting review before activation.</p>
+                    </div>
+                    <button id="btn-refresh-skill-drafts" type="button" class="btn btn-secondary btn-xs">Refresh Drafts</button>
+                  </div>
+                  <div id="skill-drafts-list" class="skill-drafts-list" role="list" aria-label="Staged skill drafts"></div>
+                </div>
                 <details class="subpanel-section skills-trust-details">
                   <summary class="skills-trust-summary">
                     <div class="skills-trust-summary-text">
@@ -1160,8 +1170,13 @@
                       <h2 class="card-heading">Installed Plugins (Agent Plugins 1.0.0)</h2>
                       <p class="card-desc">Integrated plugin bundles (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) with 2-step Security Review &amp; DPAPI secrets.</p>
                     </div>
+                    <div class="btn-row">
+                      <button id="btn-scan-plugins-security" type="button" class="btn btn-secondary btn-xs">Security Scan</button>
+                      <button id="btn-run-plugin-doctor" type="button" class="btn btn-secondary btn-xs">Plugin Doctor</button>
+                    </div>
                   </div>
                   <div id="bundled-packs-strip" class="bundled-packs-strip" hidden></div>
+                  <div id="plugin-diagnostics-drawer" class="plugin-diagnostics-drawer" hidden></div>
                   <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
                     <table class="traffic-table hub-table hub-table-plugins">
                       <colgroup>
@@ -1477,6 +1492,18 @@
               <div class="btn-row pack-unified-actions">
                 <button id="btn-refresh-automations" type="button" class="btn btn-secondary btn-xs">Refresh</button>
                 <button id="btn-new-automation" type="button" class="btn btn-primary btn-xs">+ New Automation</button>
+              </div>
+            </div>
+
+            <div id="agy-cli-strip" class="agy-cli-strip" role="region" aria-label="Antigravity CLI status">
+              <div class="agy-cli-strip-meta">
+                <span id="agy-cli-status-pill" class="badge badge-muted">CLI: Idle</span>
+                <span id="agy-cli-version-text" class="mono-muted">agy</span>
+                <span id="agy-cli-mcp-pill" class="badge badge-muted">MCP: Unknown</span>
+              </div>
+              <div class="btn-row">
+                <button id="btn-check-agy-status" type="button" class="btn btn-secondary btn-xs">Check CLI</button>
+                <button id="btn-register-agy-mcp" type="button" class="btn btn-secondary btn-xs" disabled>Register Airlock MCP</button>
               </div>
             </div>
 
@@ -2011,10 +2038,12 @@
           <div class="bar-label">Security Review Gate</div>
           <ul id="plugin-prev-warnings" class="plugin-warning-list"></ul>
         </div>
+        <div id="plugin-prev-security-scan" class="plugin-prev-security-wrap" hidden></div>
         <div class="insp-section">
           <div class="bar-label">Bundled MCP Servers &amp; Skills</div>
           <ul id="plugin-prev-assets" class="diag-notes"></ul>
         </div>
+        <div id="plugin-prev-selective" class="plugin-prev-selective-wrap" hidden></div>
         <div id="plugin-prev-secrets-wrap" class="insp-section" hidden>
           <div class="bar-label">Required Secrets (<code class="md-inline-code">DPAPI Vault</code>)</div>
           <div id="plugin-prev-secrets-inputs" class="plugin-secrets-grid"></div>
@@ -2068,6 +2097,39 @@
         <div class="modal-footer">
           <button id="btn-cancel-plugin-extras" type="button" class="btn btn-secondary" autofocus>Cancel</button>
           <button id="btn-apply-plugin-extras" type="submit" class="btn btn-primary">Sync Runtime</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- OAuth Client Scope Policy Modal -->
+    <dialog id="oauth-policy-dialog" closedby="closerequest" class="modal-dialog" aria-labelledby="oauth-policy-title">
+      <form id="oauth-policy-form">
+        <div class="modal-header">
+          <h2 id="oauth-policy-title" class="card-heading">OAuth Client Scope Policy</h2>
+          <p id="oauth-policy-client-meta" class="card-desc">-</p>
+        </div>
+        <div class="modal-body">
+          <label for="oauth-policy-readonly" class="inline-check">
+            <input id="oauth-policy-readonly" type="checkbox" autofocus />
+            <span>Force Read-Only mode (blocks all mutating tools for this client)</span>
+          </label>
+          <div class="form-group">
+            <label for="oauth-policy-workspaces">Allowed Workspaces (comma-separated aliases; empty = all)</label>
+            <input id="oauth-policy-workspaces" type="text" class="mono-input" placeholder="main, api" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="oauth-policy-allowlist">Tool Allowlist (comma or newline separated; empty = all tools)</label>
+            <textarea id="oauth-policy-allowlist" class="mono-textarea" rows="3" placeholder="project_overview, smart_search, read_file_range" spellcheck="false"></textarea>
+          </div>
+          <div class="form-group form-group-last">
+            <label for="oauth-policy-denylist">Tool Denylist (always blocked for this client)</label>
+            <textarea id="oauth-policy-denylist" class="mono-textarea" rows="3" placeholder="run_command_compressed, write_file_jailed" spellcheck="false"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-reset-oauth-policy" type="button" class="btn btn-secondary">Reset Defaults</button>
+          <button id="btn-cancel-oauth-policy" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="btn-save-oauth-policy" type="submit" class="btn btn-primary">Save Policy</button>
         </div>
       </form>
     </dialog>

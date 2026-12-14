@@ -6,6 +6,13 @@ import type {
   SecurityScanReport,
 } from "../types";
 import {
+  buildDoctorDrawerEl,
+  buildSecurityBadgeEl,
+  buildSecurityFindingsEl,
+  buildSecurityScanResultsEl,
+  buildSelectiveInstallEl,
+  buildUpdatePreviewEl,
+  isInstallBlockedBySecurityGate,
   renderDoctorDrawer,
   renderSecurityBadge,
   renderSecurityFindings,
@@ -312,6 +319,137 @@ describe("Blueprint 19 Phase 4 — Plugin Security Badges, Findings, Selective I
         expect(html).not.toContain("<img ");
         expect(html).toContain("&lt;script&gt;");
       }
+    });
+  });
+
+  describe("Pure-DOM builders & install security gate", () => {
+    it("renders badges, selective controls, security findings, and gates critical/high/medium risk accurately", () => {
+      const cleanHost = document.createElement("div");
+      const cleanReport = makeReport({ max_severity: "info", findings: [] });
+      cleanHost.appendChild(buildSecurityFindingsEl(cleanReport));
+      expect(cleanHost.querySelector('[data-security-severity="info"]')?.textContent).toBe("Clean");
+      expect(isInstallBlockedBySecurityGate(cleanReport, cleanHost)).toEqual({
+        blocked: false,
+        allowCriticalOverride: false,
+      });
+
+      const warnHost = document.createElement("div");
+      const warnReport = makeReport({
+        max_severity: "high",
+        findings: [makeFinding({ severity: "high", rule_id: "PI-002" })],
+      });
+      warnHost.appendChild(buildSecurityFindingsEl(warnReport));
+      expect(isInstallBlockedBySecurityGate(warnReport, warnHost)).toEqual({
+        blocked: true,
+        allowCriticalOverride: false,
+      });
+      const confirmChk = warnHost.querySelector<HTMLInputElement>(
+        'input[data-security-confirm="medium-high"]'
+      )!;
+      confirmChk.checked = true;
+      expect(isInstallBlockedBySecurityGate(warnReport, warnHost)).toEqual({
+        blocked: false,
+        allowCriticalOverride: false,
+      });
+
+      const critHost = document.createElement("div");
+      const critReport = makeReport({
+        max_severity: "critical",
+        findings: [makeFinding({ severity: "critical", rule_id: "EX-001" })],
+      });
+      critHost.appendChild(buildSecurityFindingsEl(critReport));
+      expect(isInstallBlockedBySecurityGate(critReport, critHost)).toEqual({
+        blocked: true,
+        allowCriticalOverride: false,
+      });
+      const overrideChk = critHost.querySelector<HTMLInputElement>(
+        'input[data-security-override="critical"]'
+      )!;
+      overrideChk.checked = true;
+      expect(isInstallBlockedBySecurityGate(critReport, critHost)).toEqual({
+        blocked: false,
+        allowCriticalOverride: true,
+      });
+
+      const selEl = buildSelectiveInstallEl(["skill-a"], ["mcp-b"]);
+      expect(selEl.querySelectorAll('input[data-select-skill="skill-a"]').length).toBe(1);
+      expect(selEl.querySelectorAll('input[data-select-mcp="mcp-b"]').length).toBe(1);
+    });
+
+    it("renders real Rust PluginDoctorReport shape, SecurityScanResults, UpdatePreview, and neutralizes HTML strings via DOM APIs", () => {
+      const xss = `<script>alert(1)</script><img src=x onerror=alert(1)>`;
+      let configuredPluginId = "";
+
+      const rustDoctorReport: PluginDoctorReport = {
+        checked_plugins: 2,
+        healthy_plugins: 1,
+        issues: [
+          {
+            plugin_id: "plg_alpha",
+            category: "missing_secret",
+            severity: "medium",
+            path: null,
+            message: "Secret missing",
+          },
+          {
+            plugin_id: null,
+            category: "security_scan",
+            severity: "high",
+            path: xss,
+            message: xss,
+          },
+        ],
+        rescanned_reports: [makeReport({ target_id: "plg_alpha", max_severity: "high" })],
+        checked_at: "2026-12-14 14:00:00",
+      };
+
+      const doctorEl = buildDoctorDrawerEl(rustDoctorReport, {
+        onRescan: () => {},
+        onClose: () => {},
+        onConfigureSecrets: (pid) => {
+          configuredPluginId = pid;
+        },
+      });
+      expect(doctorEl.querySelector("script")).toBeNull();
+      expect(doctorEl.querySelector("img")).toBeNull();
+      expect(
+        doctorEl.querySelector('[data-doctor-check="security_rescan"] .badge-warn')?.textContent
+      ).toBe("1 issue");
+      expect(doctorEl.textContent).toContain("2 plugins · 1 healthy · 2 issues");
+
+      const configBtn = Array.from(doctorEl.querySelectorAll("button")).find(
+        (b) => b.textContent === "Configure Secrets"
+      );
+      configBtn?.click();
+      expect(configuredPluginId).toBe("plg_alpha");
+
+      const scanEl = buildSecurityScanResultsEl(
+        [makeReport({ target_id: xss, max_severity: "low" })],
+        () => {}
+      );
+      expect(scanEl.querySelector("script")).toBeNull();
+      expect(scanEl.textContent).toContain(xss);
+
+      const updEl = buildUpdatePreviewEl(
+        {
+          plugin_id: "plg_git",
+          staging_id: "stg_9",
+          current_version: "0.1.0",
+          next_version: "0.2.0",
+          current_ref: "abc1234567",
+          next_ref: "def8901234",
+          added_files: ["skills/new/SKILL.md"],
+          modified_files: ["plugin.json"],
+          removed_files: [],
+          security_scan: makeReport({ target_id: "plg_git", max_severity: "info" }),
+          warnings: [],
+        },
+        { onClose: () => {} }
+      );
+      expect(updEl.textContent).toContain("v0.1.0 (abc1234) → v0.2.0 (def8901)");
+      expect(updEl.textContent).toContain("+1 added");
+      expect(updEl.textContent).toContain("~1 modified");
+      expect(buildSecurityBadgeEl("critical").textContent).toBe("Critical");
     });
   });
 });

@@ -228,30 +228,6 @@ summary:focus-visible,
   background: var(--bg-elevated);
 }
 
-.titlebar-guardrail-pill {
-  font-family: var(--font-ui);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in oklab, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.titlebar-guardrail-pill[data-mode="read_only"] {
-  background: color-mix(in oklab, #10b981 16%, transparent);
-  border-color: color-mix(in oklab, #10b981 36%, transparent);
-  color: #34d399;
-}
-
-.titlebar-guardrail-pill[data-mode="safe_edit"] {
-  background: color-mix(in oklab, #f59e0b 16%, transparent);
-  border-color: color-mix(in oklab, #f59e0b 36%, transparent);
-  color: #fbbf24;
-}
-
 .ws-alias-pill {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -330,23 +306,6 @@ summary:focus-visible,
   gap: 8px;
   flex-shrink: 0;
   height: 100%;
-}
-
-.airlock-seal-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  background: var(--seal-bg);
-  border: 1px solid var(--seal-border);
-  color: var(--seal-color);
-  font-family: var(--font-ui);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .window-controls {
@@ -599,32 +558,6 @@ summary:focus-visible,
   color: var(--status-ok);
 }
 
-.palette-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) ease,
-    color var(--dur-fast) ease,
-    background-color var(--dur-fast) ease;
-}
-
-.palette-trigger:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-  background: var(--bg-elevated);
-}
-
 kbd {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -721,33 +654,6 @@ kbd {
 .rail-guardrail-track {
   width: 100%;
   margin-bottom: 0;
-}
-
-.rail-new-chat-btn {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  width: 100%;
-  height: 34px;
-  padding: 0 11px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-soft);
-  background: var(--surface-bento);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
-  color: var(--text-primary);
-  font-family: var(--font-ui);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) ease,
-    background-color var(--dur-fast) ease;
-}
-
-.rail-new-chat-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-elevated);
 }
 
 .rail-nav {
@@ -860,17 +766,6 @@ kbd {
   background: var(--accent);
 }
 
-/* Integrated Recent Sessions in Rail */
-.rail-sessions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 0;
-  flex: 1 1 auto;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-}
-
 .rail-section-hdr-row {
   display: flex;
   align-items: center;
@@ -887,78 +782,7 @@ kbd {
   color: var(--text-muted);
 }
 
-.rail-new-chat-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-}
-
-.rail-sessions-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.rail-session-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-left: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    color var(--dur-fast) ease,
-    border-color var(--dur-fast) ease;
-}
-
-.rail-session-btn:hover {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-}
-
-.rail-session-btn.active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border-left-color: var(--accent);
-  font-weight: 500;
-}
-
-.rail-session-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rail-session-count {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.rail-session-empty {
-  padding: 6px 8px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.app-shell.rail-collapsed .rail-btn,
-.app-shell.rail-collapsed .rail-new-chat-btn {
+.app-shell.rail-collapsed .rail-btn {
   justify-content: center;
   padding: 0;
 }
@@ -1157,30 +981,6 @@ kbd {
   background: var(--status-warn);
 }
 
-.telemetry-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  padding: 1px 8px;
-}
-
-.telemetry-key {
-  color: var(--text-muted);
-}
-
-.telemetry-val {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.telemetry-val.accent {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
 /* =================================================================
    MAIN VIEW CANVAS (Calm Solid Workspace Surface, Zero Dot Noise)
    ================================================================= */
@@ -1319,14 +1119,6 @@ kbd {
   white-space: nowrap;
 }
 
-.statusbar-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
 #statusbar-meta {
   white-space: nowrap;
   overflow: hidden;
@@ -1364,14 +1156,6 @@ kbd {
   outline-offset: -1px;
 }
 
-.theme-pill-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
 /* --- Focus Mode Gating --- */
 html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
   display: none !important;
@@ -1407,20 +1191,6 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
   gap: 10px;
 }
 
-.gemini-connect-code {
-  display: block;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-code);
-  border: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .hub-memory-ledger-body {
   display: flex;
   flex-direction: column;
@@ -1438,8 +1208,7 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
   .workspace-body {
     grid-template-columns: 58px 1fr;
   }
-  .rail-btn,
-  .rail-new-chat-btn {
+  .rail-btn {
     justify-content: center;
     padding: 0;
   }

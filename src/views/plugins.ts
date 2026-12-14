@@ -2,15 +2,29 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { $, closeTopLayer, setToast, setupDialogLightDismiss } from "../dom";
 import { renderMarkdownInto } from "../markdown";
+import {
+  buildDoctorDrawerEl,
+  buildSecurityBadgeEl,
+  buildSecurityFindingsEl,
+  buildSecurityScanResultsEl,
+  buildSelectiveInstallEl,
+  buildUpdatePreviewEl,
+  isInstallBlockedBySecurityGate,
+} from "./plugin-security";
 import type {
   BundledPluginCandidate,
   DashboardSnapshot,
   PluginDiskUsage,
+  PluginDoctorReport,
   PluginInstallPreview,
   PluginRuntimeExtra,
   PluginRuntimeSyncResult,
   PluginSummary,
+  PluginUpdatePreview,
+  ScanSeverity,
+  SecurityScanReport,
   SkillDetail,
+  SkillDraftRecord,
   SkillScope,
   SkillSummary,
 } from "../types";
@@ -31,6 +45,9 @@ function formatPluginSourceTag(source: string): string {
   return trimmed.split(":")[0] || "local";
 }
 let activePreview: PluginInstallPreview | null = null;
+let activeUpdateStagingId: string | null = null;
+let cachedGetSnap: (() => DashboardSnapshot | null) | null = null;
+let cachedOnSnapshot: ((snap: DashboardSnapshot) => void) | null = null;
 let editingSecretsPluginId: string | null = null;
 let editingExtrasPlugin: PluginSummary | null = null;
 let armedUninstallId: string | null = null;
@@ -40,6 +57,105 @@ let armedPurgeTimer: number | null = null;
 let cachedBundledPlugins: BundledPluginCandidate[] = [];
 const diskUsageCache = new Map<string, PluginDiskUsage>();
 const diskUsagePending = new Set<string>();
+
+export function closeDiagnosticsDrawer(): void {
+  const drawer = document.getElementById("plugin-diagnostics-drawer");
+  if (drawer) {
+    drawer.hidden = true;
+    drawer.replaceChildren();
+  }
+  if (activeUpdateStagingId) {
+    const stagingId = activeUpdateStagingId;
+    activeUpdateStagingId = null;
+    void invoke("cancel_plugin_staging", { stagingId }).catch(() => {});
+  }
+}
+
+export async function runPluginDoctorUi(
+  pluginId: string | null,
+  getSnap?: () => DashboardSnapshot | null
+): Promise<void> {
+  try {
+    const report = await invoke<PluginDoctorReport>("run_plugin_doctor", { pluginId });
+    closeDiagnosticsDrawer();
+    const drawer = document.getElementById("plugin-diagnostics-drawer");
+    if (drawer) {
+      drawer.replaceChildren(
+        buildDoctorDrawerEl(report, {
+          onRescan: () => {
+            void runPluginDoctorUi(pluginId, getSnap ?? cachedGetSnap ?? undefined);
+          },
+          onClose: () => {
+            closeDiagnosticsDrawer();
+          },
+          onConfigureSecrets: (pid) => {
+            const snap = (getSnap ?? cachedGetSnap)?.();
+            const found = snap?.plugins.find((p) => p.id === pid);
+            if (found) {
+              openPluginSecretsModal(found);
+            } else {
+              setToast(`Open Installed Plugins to configure secrets for '${pid}'.`);
+            }
+          },
+        })
+      );
+      drawer.hidden = false;
+    }
+    setToast(
+      `Plugin Doctor: ${report.checked_plugins} plugin(s) checked · ${report.issues.length} issue(s).`,
+      report.issues.length > 0 ? "warn" : "info"
+    );
+  } catch (err) {
+    setToast(`Plugin Doctor failed: ${String(err)}`, "warn");
+  }
+}
+
+export async function runSecurityScanUi(target: string | null): Promise<void> {
+  try {
+    const reports = await invoke<SecurityScanReport[]>("scan_plugin_or_skills", { target });
+    closeDiagnosticsDrawer();
+    const drawer = document.getElementById("plugin-diagnostics-drawer");
+    if (drawer) {
+      drawer.replaceChildren(buildSecurityScanResultsEl(reports, closeDiagnosticsDrawer));
+      drawer.hidden = false;
+    }
+    const findingsCount = reports.reduce((sum, r) => sum + r.findings.length, 0);
+    setToast(
+      `Security scan complete: ${reports.length} target(s), ${findingsCount} finding(s).`,
+      findingsCount > 0 ? "warn" : "info"
+    );
+  } catch (err) {
+    setToast(`Security scan failed: ${String(err)}`, "warn");
+  }
+}
+
+export async function runPluginUpdatePreviewUi(pluginId: string): Promise<void> {
+  try {
+    const preview = await invoke<PluginUpdatePreview>("update_plugin_preview", { pluginId });
+    closeDiagnosticsDrawer();
+    activeUpdateStagingId = preview.staging_id ?? null;
+    const drawer = document.getElementById("plugin-diagnostics-drawer");
+    if (drawer) {
+      drawer.replaceChildren(
+        buildUpdatePreviewEl(preview, {
+          onClose: () => {
+            closeDiagnosticsDrawer();
+          },
+        })
+      );
+      drawer.hidden = false;
+    }
+    const changed =
+      preview.added_files.length + preview.modified_files.length + preview.removed_files.length;
+    setToast(
+      changed === 0
+        ? `Plugin '${pluginId}' is up to date (v${preview.next_version}).`
+        : `Update preview ready: v${preview.current_version} → v${preview.next_version} (${changed} changed files).`
+    );
+  } catch (err) {
+    setToast(`Update preview failed: ${String(err)}`, "warn");
+  }
+}
 
 export async function startPluginRuntimeSetup(
   pluginId: string,
@@ -117,6 +233,7 @@ function setInstallStep(step: 1 | 2): void {
     backBtn.hidden = true;
     inspectBtn.hidden = false;
     confirmBtn.hidden = true;
+    (confirmBtn as HTMLButtonElement).disabled = false;
   } else {
     step1.hidden = true;
     step2.hidden = false;
@@ -341,6 +458,14 @@ export function openCreateSkillModal(): void {
   }
 }
 
+function syncInstallConfirmGate(): void {
+  const secHost = document.getElementById("plugin-prev-security-scan");
+  const confirmBtn = document.getElementById("btn-plg-confirm") as HTMLButtonElement | null;
+  if (!confirmBtn || !secHost) return;
+  const { blocked } = isInstallBlockedBySecurityGate(activePreview?.security_scan, secHost);
+  confirmBtn.disabled = blocked;
+}
+
 function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
   const metaGrid = $("plugin-prev-meta");
   metaGrid.replaceChildren();
@@ -435,6 +560,37 @@ function renderPluginPreviewStep2(preview: PluginInstallPreview): void {
   if (autoSyncChk) {
     autoSyncChk.checked = hasRuntime;
   }
+
+  const scanHost = document.getElementById("plugin-prev-security-scan");
+  if (scanHost) {
+    if (preview.security_scan) {
+      scanHost.hidden = false;
+      scanHost.replaceChildren(
+        buildSecurityFindingsEl(preview.security_scan, syncInstallConfirmGate)
+      );
+    } else {
+      scanHost.hidden = true;
+      scanHost.replaceChildren();
+    }
+  }
+
+  const selHost = document.getElementById("plugin-prev-selective");
+  if (selHost) {
+    if (preview.skills.length > 0 || preview.mcp_servers.length > 0) {
+      selHost.hidden = false;
+      selHost.replaceChildren(
+        buildSelectiveInstallEl(
+          preview.skills.map((s) => s.name),
+          preview.mcp_servers.map((m) => m.server_key)
+        )
+      );
+    } else {
+      selHost.hidden = true;
+      selHost.replaceChildren();
+    }
+  }
+
+  syncInstallConfirmGate();
 }
 
 function openPluginSecretsModal(plugin: PluginSummary): void {
@@ -762,10 +918,21 @@ function renderPluginsTable(
 
     const tdStatus = document.createElement("td");
     tdStatus.dataset.label = "Status";
+    const statusWrap = document.createElement("div");
+    statusWrap.className = "plugin-status-stack";
     const stDot = document.createElement("span");
     stDot.className = `hub-status-pill ${plg.enabled ? "is-online" : "is-idle"}`;
     stDot.textContent = plg.enabled ? "Enabled" : "Disabled";
-    tdStatus.appendChild(stDot);
+    statusWrap.appendChild(stDot);
+    if (
+      plg.last_scan_severity &&
+      (plg.last_scan_severity === "medium" ||
+        plg.last_scan_severity === "high" ||
+        plg.last_scan_severity === "critical")
+    ) {
+      statusWrap.appendChild(buildSecurityBadgeEl(plg.last_scan_severity));
+    }
+    tdStatus.appendChild(statusWrap);
 
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Action";
@@ -958,6 +1125,41 @@ function renderPluginsTable(
       overflowPopover.appendChild(purgeBtn);
     }
 
+    const docBtn = document.createElement("button");
+    docBtn.type = "button";
+    docBtn.className = "plugin-overflow-item";
+    docBtn.textContent = "Run Doctor";
+    docBtn.setAttribute("aria-label", `Run doctor diagnostics for plugin ${plg.name}`);
+    docBtn.addEventListener("click", () => {
+      overflowDetails.open = false;
+      void runPluginDoctorUi(plg.id, cachedGetSnap ?? undefined);
+    });
+    overflowPopover.appendChild(docBtn);
+
+    const secScanBtn = document.createElement("button");
+    secScanBtn.type = "button";
+    secScanBtn.className = "plugin-overflow-item";
+    secScanBtn.textContent = "Security Scan";
+    secScanBtn.setAttribute("aria-label", `Run security scan for plugin ${plg.name}`);
+    secScanBtn.addEventListener("click", () => {
+      overflowDetails.open = false;
+      void runSecurityScanUi(plg.id);
+    });
+    overflowPopover.appendChild(secScanBtn);
+
+    if (formatPluginSourceTag(plg.source) === "git") {
+      const updBtn = document.createElement("button");
+      updBtn.type = "button";
+      updBtn.className = "plugin-overflow-item";
+      updBtn.textContent = "Check Updates";
+      updBtn.setAttribute("aria-label", `Check upstream updates for plugin ${plg.name}`);
+      updBtn.addEventListener("click", () => {
+        overflowDetails.open = false;
+        void runPluginUpdatePreviewUi(plg.id);
+      });
+      overflowPopover.appendChild(updBtn);
+    }
+
     const uninstBtn = document.createElement("button");
     uninstBtn.type = "button";
     uninstBtn.className = "plugin-overflow-item is-danger";
@@ -1135,10 +1337,134 @@ function renderSkillsTable(
   }
 }
 
+export async function refreshSkillDrafts(
+  onSnapshot?: (snap: DashboardSnapshot) => void
+): Promise<void> {
+  const section = document.getElementById("skill-drafts-section");
+  const list = document.getElementById("skill-drafts-list");
+  const countEl = document.getElementById("skill-drafts-count");
+  if (!section || !list || !countEl) return;
+
+  try {
+    const drafts = await invoke<SkillDraftRecord[]>("list_skill_drafts", {
+      workspaceId: null,
+      status: null,
+    });
+    const pending = drafts.filter((d) => d.status !== "approved" && d.status !== "rejected");
+    countEl.textContent = String(pending.length);
+    list.replaceChildren();
+    if (pending.length === 0) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+
+    const applySnapshot = onSnapshot ?? cachedOnSnapshot;
+    const handleApprove = async (
+      draft: SkillDraftRecord,
+      targetScope: "workspace" | "global",
+      btn: HTMLButtonElement
+    ): Promise<void> => {
+      btn.disabled = true;
+      try {
+        const path = await invoke<string>("approve_skill_draft", {
+          id: draft.id,
+          targetScope,
+        });
+        setToast(`Skill draft '${draft.slug}' approved (${path}).`);
+        const snap = await invoke<DashboardSnapshot>("get_dashboard_state").catch(() => null);
+        if (snap && applySnapshot) applySnapshot(snap);
+        await refreshSkillDrafts(applySnapshot ?? undefined);
+      } catch (err) {
+        btn.disabled = false;
+        setToast(`Failed to approve skill draft: ${String(err)}`, "warn");
+      }
+    };
+
+    for (const draft of pending) {
+      const card = document.createElement("article");
+      card.className = "skill-draft-card";
+      card.setAttribute("role", "listitem");
+      card.dataset.draftId = draft.id;
+
+      const top = document.createElement("div");
+      top.className = "skill-draft-top";
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "plugin-diag-title-group";
+      const title = document.createElement("strong");
+      title.textContent = draft.title || draft.slug;
+      const slugCode = document.createElement("code");
+      slugCode.className = "mono-inline";
+      slugCode.textContent = draft.slug;
+      const statusBadge = document.createElement("span");
+      statusBadge.className = "badge badge-muted";
+      statusBadge.textContent = draft.status;
+      titleGroup.append(
+        title,
+        slugCode,
+        buildSecurityBadgeEl((draft.scan_severity || "info") as ScanSeverity),
+        statusBadge
+      );
+      top.appendChild(titleGroup);
+
+      const meta = document.createElement("div");
+      meta.className = "skill-draft-meta mono-muted";
+      meta.textContent = `${draft.source_memory_ids.length} memories · ${draft.verification_ids.length} checks · ${draft.created_at}`;
+
+      const actions = document.createElement("div");
+      actions.className = "skill-draft-actions btn-row";
+      const isBlocked =
+        draft.status.toLowerCase() === "quarantined" ||
+        draft.scan_severity.toLowerCase() === "critical";
+
+      const approveWsBtn = document.createElement("button");
+      approveWsBtn.type = "button";
+      approveWsBtn.className = "btn btn-primary btn-xs";
+      approveWsBtn.textContent = "Approve (Workspace)";
+      approveWsBtn.disabled = isBlocked;
+      approveWsBtn.addEventListener("click", () => {
+        void handleApprove(draft, "workspace", approveWsBtn);
+      });
+
+      const approveGlobalBtn = document.createElement("button");
+      approveGlobalBtn.type = "button";
+      approveGlobalBtn.className = "btn btn-secondary btn-xs";
+      approveGlobalBtn.textContent = "Approve (Global)";
+      approveGlobalBtn.disabled = isBlocked;
+      approveGlobalBtn.addEventListener("click", () => {
+        void handleApprove(draft, "global", approveGlobalBtn);
+      });
+
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn btn-secondary btn-xs";
+      rejectBtn.textContent = "Reject";
+      rejectBtn.addEventListener("click", async () => {
+        rejectBtn.disabled = true;
+        try {
+          await invoke<SkillDraftRecord>("reject_skill_draft", { id: draft.id });
+          setToast(`Skill draft '${draft.slug}' rejected.`);
+          await refreshSkillDrafts(applySnapshot ?? undefined);
+        } catch (err) {
+          rejectBtn.disabled = false;
+          setToast(`Failed to reject skill draft: ${String(err)}`, "warn");
+        }
+      });
+
+      actions.append(approveWsBtn, approveGlobalBtn, rejectBtn);
+      card.append(top, meta, actions);
+      list.appendChild(card);
+    }
+  } catch {
+    // non-fatal if skill drafts DB is unavailable in partial environments
+  }
+}
+
 export function renderPluginsView(
   snap: DashboardSnapshot,
   onSnapshot: (snap: DashboardSnapshot) => void
 ): void {
+  cachedOnSnapshot = onSnapshot;
   const pluginsCount = document.getElementById("hub-plugins-count");
   if (pluginsCount) pluginsCount.textContent = String((snap.plugins ?? []).length);
   const skillsCount = document.getElementById("hub-skills-count");
@@ -1162,6 +1488,8 @@ export function initPluginsView(
   getSnap: () => DashboardSnapshot | null,
   onSnapshot: (snap: DashboardSnapshot) => void
 ): void {
+  cachedGetSnap = getSnap;
+  cachedOnSnapshot = onSnapshot;
   const installDialog = $("install-plugin-dialog") as HTMLDialogElement;
   const secretsDialog = $("plugin-secrets-dialog") as HTMLDialogElement;
   const extrasDialog = $("plugin-extras-dialog") as HTMLDialogElement;
@@ -1225,6 +1553,13 @@ export function initPluginsView(
   $("btn-plg-confirm").addEventListener("click", async () => {
     if (!activePreview) return;
     const previewSnapshot = activePreview;
+    const secHost = $("plugin-prev-security-scan");
+    const gateState = isInstallBlockedBySecurityGate(previewSnapshot.security_scan, secHost);
+    if (gateState.blocked) {
+      setToast("Review and confirm the security findings gate before installing.", "warn");
+      return;
+    }
+
     const stagingId = previewSnapshot.staging_id;
     const enableImmediately = ($("plugin-enable-immediately") as HTMLInputElement).checked;
     const autoSyncChk = document.getElementById("plugin-auto-sync-runtime") as HTMLInputElement | null;
@@ -1239,6 +1574,27 @@ export function initPluginsView(
         }
       });
 
+    const selectedSkills =
+      previewSnapshot.skills.length > 0
+        ? Array.from(
+            document.querySelectorAll<HTMLInputElement>(
+              '#plugin-prev-selective input[type="checkbox"][data-select-skill]'
+            )
+          )
+            .filter((chk) => chk.checked)
+            .map((chk) => chk.dataset.selectSkill!)
+        : null;
+    const selectedMcpServers =
+      previewSnapshot.mcp_servers.length > 0
+        ? Array.from(
+            document.querySelectorAll<HTMLInputElement>(
+              '#plugin-prev-selective input[type="checkbox"][data-select-mcp]'
+            )
+          )
+            .filter((chk) => chk.checked)
+            .map((chk) => chk.dataset.selectMcp!)
+        : null;
+
     const confirmBtn = $("btn-plg-confirm") as HTMLButtonElement;
     confirmBtn.disabled = true;
     confirmBtn.textContent = "Installing...";
@@ -1247,6 +1603,9 @@ export function initPluginsView(
         stagingId,
         enableImmediately,
         secrets,
+        selectedSkills,
+        selectedMcpServers,
+        allowCriticalOverride: gateState.allowCriticalOverride,
         autoSyncRuntime,
       });
       activePreview = null;
@@ -1369,10 +1728,23 @@ export function initPluginsView(
     });
   });
 
+  document.getElementById("btn-run-plugin-doctor")?.addEventListener("click", () => {
+    void runPluginDoctorUi(null, getSnap);
+  });
+
+  document.getElementById("btn-scan-plugins-security")?.addEventListener("click", () => {
+    void runSecurityScanUi(null);
+  });
+
+  document.getElementById("btn-refresh-skill-drafts")?.addEventListener("click", () => {
+    void refreshSkillDrafts(onSnapshot);
+  });
+
   $("btn-rescan-skills").addEventListener("click", async () => {
     try {
       const next = await invoke<DashboardSnapshot>("rescan_skills");
       onSnapshot(next);
+      void refreshSkillDrafts(onSnapshot);
       setToast(`Skills rescanned (${next.skills.length} skills detected).`);
     } catch (err) {
       setToast(`Skill rescan failed: ${String(err)}`, "warn");
@@ -1434,4 +1806,5 @@ export function initPluginsView(
   });
 
   void loadBundledPlugins();
+  void refreshSkillDrafts(onSnapshot);
 }
