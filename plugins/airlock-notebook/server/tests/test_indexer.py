@@ -260,3 +260,87 @@ def test_discover_and_sync_tracks_nested_subfolders_git_worktrees_and_submodules
     assert res["indexed"] == 4
     assert res["subdirectories"] == 4
     assert res["max_depth"] == 3
+
+
+def test_list_docs_pagination_and_large_corpus_json_never_truncates(tmp_path: Path) -> None:
+    import json
+    import notebook_mcp
+
+    ws = tmp_path / "large_research"
+    ws.mkdir()
+    # Create 36 nested markdown documents across 4 levels + 2 unsupported files
+    for i in range(36):
+        sub = ws / f"bab{(i % 3) + 1}" / f"topik_{i % 4}" / f"lit_{i % 2}"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / f"literatur_panjang_penelitian_{i:02d}.md").write_text(
+            f"# Literatur Penelitian {i:02d}\nIsi referensi untuk draf proposal nomor {i:02d}.\n",
+            encoding="utf-8",
+        )
+    (ws / "catatan_lama.rtf").write_text("unsupported rtf", encoding="utf-8")
+    (ws / "referensi.bib").write_text("@article{k,title={x}}", encoding="utf-8")
+
+    sync_res = sync_workspace(ws, mode="local_pdf")
+    assert sync_res["status"] == "completed"
+    assert sync_res["indexed"] == 36
+    assert sync_res["skipped_unsupported_ext"].get(".rtf") == 1
+    assert sync_res["skipped_unsupported_ext"].get(".bib") == 1
+
+    # Via MCP dispatch_jsonrpc: full list_docs must remain valid JSON even beyond 12,000 chars
+    resp = notebook_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "notebook_sync",
+                "arguments": {"mode": "list_docs", "workspace": str(ws), "limit": 20, "offset": 0, "compact": True},
+            },
+        }
+    )
+    assert resp is not None
+    assert resp["result"]["isError"] is False
+    page1 = json.loads(resp["result"]["content"][0]["text"])
+    assert page1["total"] == 36
+    assert page1["count"] == 20
+    assert page1["has_more"] is True
+    assert page1["next_offset"] == 20
+
+    resp2 = notebook_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "notebook_sync",
+                "arguments": {
+                    "mode": "list_docs",
+                    "workspace": str(ws),
+                    "limit": 20,
+                    "offset": page1["next_offset"],
+                    "compact": True,
+                },
+            },
+        }
+    )
+    assert resp2 is not None
+    page2 = json.loads(resp2["result"]["content"][0]["text"])
+    assert page2["count"] == 16
+    assert page2["has_more"] is False
+
+    # Even with tight max_chars=2500, structural budgeting must still emit valid JSON
+    resp_tight = notebook_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "notebook_sync",
+                "arguments": {"mode": "list_docs", "workspace": str(ws), "max_chars": 2500},
+            },
+        }
+    )
+    assert resp_tight is not None
+    tight_payload = json.loads(resp_tight["result"]["content"][0]["text"])
+    assert tight_payload["truncated"] is True
+    assert tight_payload["has_more"] is True
+    assert tight_payload["count"] == len(tight_payload["documents"])

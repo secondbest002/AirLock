@@ -58,6 +58,10 @@
     packWorkspaces: { pack_id: "image", active_id: null, workspaces: [] },
     activeTab: "tab-library",
     requestSeq: 0,
+    autoScanOnAdd: true,
+    scanInFlight: false,
+    activeScanJobId: null,
+    autoBootstrappedWorkspaces: new Set(),
     watcherRunning: false,
     inbox: [],
     assets: [],
@@ -155,7 +159,10 @@
     try {
       parsed = JSON.parse(rawText);
     } catch (_err) {
-      parsed = { raw: rawText };
+      if (result && result.is_error) {
+        throw new Error(rawText || "Tool call failed.");
+      }
+      throw new Error("Invalid or truncated JSON response from " + toolName + ".");
     }
     if (result && result.is_error) {
       throw new Error((parsed && parsed.error) || rawText || "Tool call failed.");
@@ -315,6 +322,9 @@
         applyPackWorkspaces(res.packWorkspaces);
         showToast("Studio Library folder bound.");
         await loadAllData();
+        if (state.autoScanOnAdd && state.workspace) {
+          await handleScanLibrary();
+        }
       }
     } catch (err) {
       showToast("Failed to add folder: " + String(err.message || err), true);
@@ -330,6 +340,7 @@
       if (res && res.packWorkspaces) {
         applyPackWorkspaces(res.packWorkspaces);
         await loadAllData();
+        await maybeAutoBootstrapWorkspaceScan();
       }
     } catch (err) {
       showToast("Failed to switch library: " + String(err.message || err), true);
@@ -471,17 +482,37 @@
     const q = (byId("library-search")?.value || "").trim();
     const fmt = byId("filter-format")?.value || "";
     const gen = byId("filter-generator")?.value || "";
-
-    const args = { op: q || fmt || gen ? "search" : "list", limit: 60 };
-    if (q) args.query = q;
-    if (fmt) args.format = fmt;
-    if (gen) args.generator_tag = gen;
+    const isSearch = Boolean(q || fmt || gen);
 
     try {
-      const res = await invokeTool("image_library", args);
-      state.assets = Array.isArray(res.assets) ? res.assets : Array.isArray(res.items) ? res.items : [];
-    } catch (_err) {
+      if (isSearch) {
+        const args = { op: "search", limit: 100 };
+        if (q) args.query = q;
+        if (fmt) args.format = fmt;
+        if (gen) args.generator_tag = gen;
+        const res = await invokeTool("image_library", args);
+        state.assets = Array.isArray(res.assets) ? res.assets : Array.isArray(res.items) ? res.items : [];
+      } else {
+        const allAssets = [];
+        let offset = 0;
+        const pageLimit = 100;
+        for (let guard = 0; guard < 10; guard += 1) {
+          const res = await invokeTool("image_library", {
+            op: "list",
+            limit: pageLimit,
+            offset,
+            compact: true,
+          });
+          const batch = Array.isArray(res.assets) ? res.assets : Array.isArray(res.items) ? res.items : [];
+          allAssets.push(...batch);
+          if (!res || !res.has_more || batch.length === 0) break;
+          offset = typeof res.next_offset === "number" ? res.next_offset : offset + batch.length;
+        }
+        state.assets = allAssets;
+      }
+    } catch (err) {
       state.assets = [];
+      showToast("Failed to load library: " + String(err && err.message ? err.message : err), true);
     }
     renderAssetGrid();
     if (state.selectedAssetId) {
@@ -716,13 +747,83 @@
     ol.replaceChildren(...items);
   }
 
+  function formatScanToastMessage(res) {
+    const indexedCount = Number(res && (res.indexed_count ?? res.scanned ?? 0));
+    const skippedCount = Number(res && res.skipped_count ? res.skipped_count : 0);
+    const errCount = Number(res && res.error_count ? res.error_count : 0);
+    const unsupObj = res && res.skipped_unsupported_ext && typeof res.skipped_unsupported_ext === "object"
+      ? res.skipped_unsupported_ext
+      : null;
+    const unsupTotal = unsupObj
+      ? Object.values(unsupObj).reduce((acc, v) => acc + Number(v || 0), 0)
+      : 0;
+    const parts = [String(indexedCount) + " indexed"];
+    if (skippedCount > 0) parts.push(String(skippedCount) + " already indexed");
+    if (errCount > 0) parts.push(String(errCount) + " failed hygiene");
+    if (unsupTotal > 0) parts.push(String(unsupTotal) + " unsupported format");
+    return "Library scanned: " + parts.join(", ") + ".";
+  }
+
+  async function pollBackgroundScan(jobId) {
+    if (!jobId) return;
+    state.activeScanJobId = jobId;
+    try {
+      const job = await invokeTool("image_library", { op: "scan_status", job_id: jobId });
+      if (job && job.status === "working") {
+        const pct = Math.round(Number(job.progress || 0) * 100);
+        showToast(job.message ? job.message + " (" + String(pct) + "%)" : "Scanning library (" + String(pct) + "%)...");
+        window.setTimeout(() => {
+          pollBackgroundScan(jobId);
+        }, 1400);
+        return;
+      }
+      state.activeScanJobId = null;
+      state.scanInFlight = false;
+      const jobRes = job && job.result && typeof job.result === "object" ? job.result : null;
+      if (job && job.status === "completed" && jobRes) {
+        showToast(formatScanToastMessage(jobRes), Number(jobRes.error_count || 0) > 0);
+      } else if (job && job.status === "failed") {
+        showToast("Scan failed: " + String(job.error || "Unknown error"), true);
+      } else {
+        showToast("Scan finished (" + String((job && job.status) || "done") + ").");
+      }
+      await loadAssets();
+    } catch (err) {
+      state.activeScanJobId = null;
+      state.scanInFlight = false;
+      showToast("Scan poll failed: " + String(err.message || err), true);
+    }
+  }
+
+  async function maybeAutoBootstrapWorkspaceScan() {
+    if (!state.autoScanOnAdd || !state.workspace || state.scanInFlight) return;
+    if (state.assets.length > 0) return;
+    if (state.autoBootstrappedWorkspaces.has(state.workspace)) return;
+    state.autoBootstrappedWorkspaces.add(state.workspace);
+    await handleScanLibrary();
+  }
+
   async function handleScanLibrary() {
+    if (!state.workspace || state.scanInFlight) return;
+    state.scanInFlight = true;
+    state.autoBootstrappedWorkspaces.add(state.workspace);
+    let handedOff = false;
     try {
       const res = await invokeTool("image_library", { op: "scan" });
-      showToast("Library scanned: " + String(res.indexed_count ?? res.scanned ?? 0) + " asset(s) indexed.");
+      if (res && res.status === "working" && res.job_id) {
+        handedOff = true;
+        showToast("Scanning large library in background...");
+        await pollBackgroundScan(res.job_id);
+        return;
+      }
+      showToast(formatScanToastMessage(res), Number(res && res.error_count ? res.error_count : 0) > 0);
       await loadAssets();
     } catch (err) {
       showToast("Scan failed: " + String(err.message || err), true);
+    } finally {
+      if (!handedOff) {
+        state.scanInFlight = false;
+      }
     }
   }
 
@@ -1472,7 +1573,9 @@
         state.namespace = meta.namespaces[0];
       }
       applyPackWorkspaces(meta.packWorkspaces);
-      if (!isSame) loadAllData();
+      if (!isSame) {
+        loadAllData().then(() => maybeAutoBootstrapWorkspaceScan());
+      }
       return;
     }
 
@@ -1480,7 +1583,7 @@
 
     if (data.type === "airlock:pack_workspaces") {
       applyPackWorkspaces(data.packWorkspaces);
-      loadAllData();
+      loadAllData().then(() => maybeAutoBootstrapWorkspaceScan());
       return;
     }
 

@@ -86,6 +86,11 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Zotero source ('local_api' or workspace-relative .bib/.csv path) when mode='zotero'.",
                 },
                 "force_async": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "description": "Optional page size for mode='list_docs' (1..500)."},
+                "offset": {"type": "integer", "default": 0, "description": "Optional pagination offset for mode='list_docs'."},
+                "query": {"type": "string", "description": "Optional filter query for mode='list_docs'."},
+                "folder": {"type": "string", "description": "Optional subfolder prefix filter for mode='list_docs'."},
+                "compact": {"type": "boolean", "default": False, "description": "Omit empty fields in mode='list_docs'."},
                 "max_chars": {"type": "integer", "default": DEFAULT_MAX_CHARS},
             },
         },
@@ -340,6 +345,48 @@ def _budget_text(text: str, max_chars: int) -> str:
     return text[:keep] + suffix
 
 
+def _budget_json_payload(payload: dict[str, Any], max_chars: int) -> str:
+    """Serialize structured JSON compactly and trim list keys structurally so output is always valid JSON."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(raw) <= max_chars:
+        return raw
+
+    trimmed = dict(payload)
+    omitted = 0
+    for key in ("documents", "errors", "skipped_os_errors"):
+        arr = trimmed.get(key)
+        if not isinstance(arr, list) or not arr:
+            continue
+        arr_copy = list(arr)
+        while arr_copy and len(json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))) > max_chars:
+            drop = max(1, len(arr_copy) // 4)
+            arr_copy = arr_copy[:-drop]
+            omitted += drop
+            trimmed[key] = arr_copy
+            trimmed["truncated"] = True
+            trimmed["omitted_count"] = omitted
+            if key == "documents":
+                trimmed["count"] = len(arr_copy)
+                trimmed["has_more"] = True
+                trimmed["next_offset"] = int(trimmed.get("offset") or 0) + len(arr_copy)
+
+    res_obj = trimmed.get("result")
+    if isinstance(res_obj, dict) and isinstance(res_obj.get("errors"), list):
+        res_copy = dict(res_obj)
+        err_list = list(res_copy["errors"])
+        while err_list and len(json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))) > max_chars:
+            drop = max(1, len(err_list) // 2)
+            err_list = err_list[:-drop]
+            omitted += drop
+            res_copy["errors"] = err_list
+            res_copy["errors_truncated"] = True
+            trimmed["result"] = res_copy
+            trimmed["truncated"] = True
+            trimmed["omitted_count"] = omitted
+
+    return json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+
+
 def _log_error(workspace_root: Path | None, message: str) -> None:
     try:
         base = ensure_airlock_dir(workspace_root) if workspace_root else (Path.cwd() / ".airlock")
@@ -375,6 +422,11 @@ def _handle_notebook_sync(args: dict[str, Any]) -> dict[str, Any]:
             file_path=file_path,
             ocr_fallback=ocr_fallback,
             parser_tier=parser_tier,
+            limit=args.get("limit"),
+            offset=int(args.get("offset") or 0),
+            query=args.get("query"),
+            folder=args.get("folder"),
+            compact=bool(args.get("compact", False)),
         )
         if mode == "reindex_file":
             build_research_state(root)
@@ -822,6 +874,11 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
             and str(arguments.get("view") or "").strip().lower() == "render_page"
             and bool(arguments.get("include_base64", False))
         )
+        is_structured_sync_or_job = tool_name in ("notebook_sync", "notebook_job")
+        is_list_docs = (
+            tool_name == "notebook_sync"
+            and str(arguments.get("mode") or "").strip().lower() == "list_docs"
+        )
         try:
             payload = handler(arguments)
             if is_inline_render:
@@ -829,6 +886,9 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                     max(max_chars, 512_000),
                 )
+            elif is_structured_sync_or_job:
+                effective_cap = max(max_chars, 200_000) if (is_list_docs and arguments.get("max_chars") is None) else max_chars
+                text_out = _budget_json_payload(payload, effective_cap)
             else:
                 text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
             return {

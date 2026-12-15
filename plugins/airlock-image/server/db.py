@@ -102,12 +102,25 @@ CREATE TABLE IF NOT EXISTS ingest_inbox (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS image_jobs (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress REAL NOT NULL DEFAULT 0.0,
+    message TEXT NOT NULL DEFAULT '',
+    result_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_phash ON assets(phash);
 CREATE INDEX IF NOT EXISTS idx_assets_bible ON assets(bible_id);
 CREATE INDEX IF NOT EXISTS idx_assets_trashed ON assets(trashed_at);
 CREATE INDEX IF NOT EXISTS idx_versions_asset ON versions(asset_id, version_num);
 CREATE INDEX IF NOT EXISTS idx_ingest_status ON ingest_inbox(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_prompts_active ON prompts(is_active, created_at);
+CREATE INDEX IF NOT EXISTS idx_image_jobs_updated ON image_jobs(updated_at DESC);
 """
 
 _FTS_TOKEN_RE = re.compile(r"[0-9A-Za-z_]+", re.UNICODE)

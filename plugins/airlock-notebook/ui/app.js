@@ -116,7 +116,10 @@
     try {
       parsed = JSON.parse(rawText);
     } catch (_err) {
-      parsed = { raw: rawText };
+      if (result && result.is_error) {
+        throw new Error(rawText || "Pack tool execution failed.");
+      }
+      throw new Error("Invalid or truncated JSON response from " + toolName + ".");
     }
     if (result && result.is_error) {
       const msg = parsed && parsed.error ? parsed.error : rawText;
@@ -620,7 +623,11 @@
       const metaDiv = document.createElement("div");
       metaDiv.className = "nb-doc-meta";
       const secondaryTitle = doc.filename && doc.title && doc.title !== doc.filename ? doc.title : "";
-      const metaParts = [secondaryTitle, doc.author || "", doc.year ? String(doc.year) : ""]
+      const relFolder =
+        doc.rel_path && doc.rel_path.includes("/")
+          ? doc.rel_path.slice(0, doc.rel_path.lastIndexOf("/"))
+          : "";
+      const metaParts = [secondaryTitle, doc.author || "", doc.year ? String(doc.year) : "", relFolder]
         .filter(Boolean);
       if (metaParts.length === 0 && doc.rel_path) {
         metaParts.push(doc.rel_path);
@@ -1033,6 +1040,44 @@
     }
   }
 
+  async function fetchAllIndexedDocuments() {
+    const allDocs = [];
+    let offset = 0;
+    const pageLimit = 200;
+    for (let guard = 0; guard < 50; guard += 1) {
+      const page = await invokeTool("notebook_sync", {
+        mode: "list_docs",
+        limit: pageLimit,
+        offset,
+        compact: true,
+      });
+      const docs = Array.isArray(page && page.documents) ? page.documents : [];
+      allDocs.push(...docs);
+      if (!page || !page.has_more || docs.length === 0) {
+        break;
+      }
+      offset = typeof page.next_offset === "number" ? page.next_offset : offset + docs.length;
+    }
+    return { mode: "list_docs", count: allDocs.length, documents: allDocs };
+  }
+
+  function formatSyncDiagnosticsSuffix(res) {
+    if (!res || typeof res !== "object") return "";
+    const notes = [];
+    const errCount = Array.isArray(res.errors) ? res.errors.length : 0;
+    if (errCount > 0) notes.push(String(errCount) + " error(s)");
+    const osErrCount = Array.isArray(res.skipped_os_errors) ? res.skipped_os_errors.length : 0;
+    if (osErrCount > 0) notes.push(String(osErrCount) + " OS/path error(s)");
+    const unsupObj = res.skipped_unsupported_ext && typeof res.skipped_unsupported_ext === "object"
+      ? res.skipped_unsupported_ext
+      : null;
+    if (unsupObj) {
+      const totalUnsup = Object.values(unsupObj).reduce((acc, v) => acc + Number(v || 0), 0);
+      if (totalUnsup > 0) notes.push(String(totalUnsup) + " unsupported file(s)");
+    }
+    return notes.length > 0 ? " · Warnings: " + notes.join(", ") : "";
+  }
+
   async function loadAllData() {
     if (!state.nonce) return;
     if (!state.workspace) {
@@ -1044,7 +1089,7 @@
 
     setStatus("Loading workspace corpus, state, ledger, and matrix...", false);
     const results = await Promise.allSettled([
-      invokeTool("notebook_sync", { mode: "list_docs" }),
+      fetchAllIndexedDocuments(),
       invokeTool("notebook_job", { action: "state" }),
       invokeTool("notebook_ledger", { action: "query", limit: 30 }),
       invokeTool("notebook_matrix", { action: "query_gaps" }),
@@ -1055,6 +1100,19 @@
     }
     if (results[1].status === "fulfilled") {
       renderStateSummary(results[1].value);
+      const stVal = results[1].value;
+      if (stVal && Number(stVal.working_jobs || 0) > 0 && !state.syncInFlight) {
+        try {
+          const latestJob = await invokeTool("notebook_job", { action: "status" });
+          if (latestJob && latestJob.status === "working" && latestJob.job_id) {
+            state.syncInFlight = true;
+            setSyncBanner(true, latestJob.message || "Resuming active background sync...", Math.round((Number(latestJob.progress || 0.1)) * 100));
+            pollBackgroundSync(latestJob.job_id, 0);
+          }
+        } catch (_err) {
+          // ignore resume failure
+        }
+      }
     }
     if (results[2].status === "fulfilled") {
       renderLedger(results[2].value);
@@ -1153,6 +1211,7 @@
         } else if (job.status === "completed" && jobRes) {
           const subCount = Number(jobRes.subdirectories || 0);
           const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
+          const diagSuffix = formatSyncDiagnosticsSuffix(jobRes);
           statusEl.textContent =
             "Indexed " +
             String(jobRes.indexed || 0) +
@@ -1161,6 +1220,7 @@
             ", removed " +
             String(jobRes.deleted || 0) +
             subSuffix +
+            diagSuffix +
             ".";
         } else {
           statusEl.textContent =
@@ -1237,6 +1297,7 @@
         }
         const subCount = Number(res.subdirectories || 0);
         const subSuffix = subCount > 0 ? " across " + String(subCount) + " subfolder(s)" : "";
+        const diagSuffix = formatSyncDiagnosticsSuffix(res);
         if (statusEl) {
           statusEl.textContent =
             "Indexed " +
@@ -1246,6 +1307,7 @@
             ", removed " +
             String(res.deleted || 0) +
             subSuffix +
+            diagSuffix +
             ".";
         }
         await loadAllData();

@@ -95,10 +95,11 @@ class ImageLibrary:
         notes: str = "",
         bible_id: str | None = None,
         generator_tag: str | None = None,
+        strict_ext: bool = True,
     ) -> dict[str, Any]:
         """Validate, index, and snapshot v0 immutable blob for an image file."""
         src = Path(path)
-        info = validate_and_inspect(src)
+        info = validate_and_inspect(src, strict_ext=strict_ext)
         lib_path, rel_path = self._ensure_in_library(src)
         phash = compute_phash(lib_path, info.format)
         now = utc_now()
@@ -171,45 +172,132 @@ class ImageLibrary:
 
         return _row_to_asset_dto(row, version_count=1)
 
-    def scan_library(self, subdir: str = "") -> dict[str, Any]:
+    def scan_library(
+        self,
+        subdir: str = "",
+        *,
+        allow_safe_mismatch: bool = True,
+        cancel_event: Any = None,
+        progress_cb: Any = None,
+    ) -> dict[str, Any]:
         """Recursively scan the library folder and index any newly discovered valid images."""
+        import time
+
+        known_unsupported_image_exts = frozenset(
+            {".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".ico", ".psd", ".raw", ".cr2", ".nef", ".dng"}
+        )
         root = (self.db.library_root / subdir).resolve() if subdir else self.db.library_root
         indexed: list[str] = []
         skipped: list[str] = []
         errors: list[dict[str, str]] = []
+        errors_by_code: dict[str, int] = {}
+        skipped_unsupported_ext: dict[str, int] = {}
 
+        with self.db.connect() as conn:
+            existing_rel_paths = {
+                str(r["rel_path"])
+                for r in conn.execute("SELECT rel_path FROM assets").fetchall()
+            }
+
+        candidates: list[tuple[Path, str]] = []
         for path in sorted(root.rglob("*")):
             if not path.is_file():
                 continue
-            rel_parts = path.relative_to(self.db.library_root).parts
+            try:
+                rel_parts = path.relative_to(self.db.library_root).parts
+            except ValueError:
+                continue
             if any(part.startswith(".") for part in rel_parts):
                 continue
-            if path.suffix.lower() not in EXT_TO_FORMAT:
+            ext = path.suffix.lower()
+            if ext not in EXT_TO_FORMAT:
+                if ext in known_unsupported_image_exts:
+                    skipped_unsupported_ext[ext] = skipped_unsupported_ext.get(ext, 0) + 1
                 continue
-
             rel_posix = path.relative_to(self.db.library_root).as_posix()
-            with self.db.connect() as conn:
-                exists = conn.execute(
-                    "SELECT 1 FROM assets WHERE rel_path = ?",
-                    (rel_posix,),
-                ).fetchone()
-            if exists:
+            if rel_posix in existing_rel_paths:
                 skipped.append(rel_posix)
                 continue
+            candidates.append((path, rel_posix))
 
+        total_candidates = len(candidates)
+        last_prog_ts = time.monotonic()
+        for idx, (path, rel_posix) in enumerate(candidates):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             try:
-                dto = self.index_file(path)
+                dto = self.index_file(path, strict_ext=not allow_safe_mismatch)
                 indexed.append(dto["asset_id"])
+                existing_rel_paths.add(rel_posix)
             except HygieneError as exc:
-                errors.append({"path": rel_posix, "code": exc.code, "message": exc.message})
+                errors_by_code[exc.code] = errors_by_code.get(exc.code, 0) + 1
+                if len(errors) < 30:
+                    errors.append({"path": rel_posix, "code": exc.code, "message": exc.message})
+            except Exception as exc:
+                errors_by_code["SCAN_ERROR"] = errors_by_code.get("SCAN_ERROR", 0) + 1
+                if len(errors) < 30:
+                    errors.append({"path": rel_posix, "code": "SCAN_ERROR", "message": str(exc)})
 
+            if progress_cb is not None and total_candidates > 0:
+                now_ts = time.monotonic()
+                is_final = (idx + 1) == total_candidates
+                step = 1 if total_candidates <= 20 else 5
+                if is_final or (idx + 1) % step == 0 or (now_ts - last_prog_ts) >= 0.35:
+                    last_prog_ts = now_ts
+                    progress_cb(
+                        (idx + 1) / total_candidates,
+                        f"Scanning {idx + 1}/{total_candidates}: {rel_posix}",
+                    )
+
+        total_errors = sum(errors_by_code.values())
         return {
             "indexed_count": len(indexed),
             "indexed_ids": indexed,
             "skipped_count": len(skipped),
-            "error_count": len(errors),
+            "error_count": total_errors,
+            "errors_by_code": errors_by_code,
             "errors": errors,
+            "skipped_unsupported_ext": skipped_unsupported_ext,
+            "total_candidates": total_candidates,
         }
+
+    def count_assets(
+        self,
+        *,
+        fmt: str | None = None,
+        generator_tag: str | None = None,
+        tag: str | None = None,
+        bible_id: str | None = None,
+        include_trashed: bool = False,
+    ) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_trashed:
+            clauses.append("trashed_at IS NULL")
+        if fmt:
+            clauses.append("format = ?")
+            params.append(fmt.upper())
+        if generator_tag:
+            clauses.append("generator_tag = ?")
+            params.append(generator_tag)
+        if bible_id:
+            clauses.append("bible_id = ?")
+            params.append(bible_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.db.connect() as conn:
+            if not tag:
+                return int(conn.execute(f"SELECT COUNT(*) FROM assets {where}", params).fetchone()[0])
+            rows = conn.execute(f"SELECT tags_json FROM assets {where}", params).fetchall()
+        tag_lower = tag.lower()
+        total = 0
+        for r in rows:
+            try:
+                tags_list = json.loads(r["tags_json"] or "[]")
+            except Exception:
+                tags_list = []
+            if any(str(t).lower() == tag_lower for t in tags_list):
+                total += 1
+        return total
 
     def list_assets(
         self,
@@ -221,6 +309,7 @@ class ImageLibrary:
         include_trashed: bool = False,
         limit: int = 50,
         offset: int = 0,
+        compact: bool = False,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -247,6 +336,22 @@ class ImageLibrary:
         if tag:
             tag_lower = tag.lower()
             results = [r for r in results if any(t.lower() == tag_lower for t in r["tags"])]
+        if compact:
+            compact_keys = (
+                "asset_id",
+                "title",
+                "rel_path",
+                "format",
+                "width",
+                "height",
+                "aspect_ratio",
+                "file_size",
+                "generator_tag",
+                "tags",
+                "bible_id",
+                "updated_at",
+            )
+            results = [{k: item[k] for k in compact_keys if k in item and item[k] not in ("", None)} for item in results]
         return results
 
     def search_assets(

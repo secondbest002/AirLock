@@ -35,11 +35,16 @@ class VersionStore:
         return self.db.blobs_dir / sha256[:2] / f"{sha256}{ext}"
 
     def store_blob(self, src_path: Path | str, fmt: str, sha256: str) -> Path:
-        """Store an immutable content-addressed blob. Never overwrites an existing blob."""
+        """Store an immutable content-addressed blob. Uses O(1) hardlink when possible."""
+        import os
+
         target = self.blob_path_for(sha256, fmt)
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            shutil.copy2(src_path, target)
+            try:
+                os.link(src_path, target)
+            except OSError:
+                shutil.copy2(src_path, target)
         return target
 
     def list_versions(self, asset_id: str) -> list[dict[str, Any]]:

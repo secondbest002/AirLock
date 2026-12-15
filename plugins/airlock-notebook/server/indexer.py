@@ -70,9 +70,33 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _win_long_path(path: Path | str) -> str:
+    """Apply Windows extended-length path prefix when needed to bypass 260-char MAX_PATH."""
+    raw = str(path)
+    if os.name != "nt":
+        return raw
+    if raw.startswith("\\\\?\\"):
+        return raw
+    if len(raw) < 240:
+        return raw
+    if raw.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + raw.lstrip("\\")
+    return "\\\\?\\" + raw
+
+
+def _norm_path_key(raw: str) -> str:
+    cleaned = raw
+    if os.name == "nt":
+        if cleaned.startswith("\\\\?\\UNC\\"):
+            cleaned = "\\\\" + cleaned[8:]
+        elif cleaned.startswith("\\\\?\\"):
+            cleaned = cleaned[4:]
+    return os.path.normcase(cleaned)
+
+
 def _streaming_sha256(path: Path, chunk_size: int = 65536) -> str:
     h = hashlib.sha256()
-    with path.open("rb") as f:
+    with open(_win_long_path(path), "rb") as f:
         while True:
             buf = f.read(chunk_size)
             if not buf:
@@ -186,21 +210,35 @@ def _discover_git_child_trees(dir_path: Path, workspace_root: Path) -> list[Path
     return discovered
 
 
-def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
-    """Walk workspace_root recursively, including jailed child trees, git worktrees, and submodules."""
+def discover_files_with_diagnostics(
+    workspace_root: Path,
+) -> tuple[list[tuple[Path, os.stat_result]], dict[str, Any]]:
+    """Walk workspace_root recursively and return (files, discovery_diagnostics)."""
     root = Path(workspace_root).resolve()
     found: list[tuple[Path, os.stat_result]] = []
     queue: deque[Path] = deque([root])
     visited_dirs: set[Path] = set()
     seen_files: set[Path] = set()
+    skipped_unsupported_ext: dict[str, int] = {}
+    skipped_os_errors: list[dict[str, str]] = []
+    skipped_outside_jail = 0
+    skipped_hidden_dirs = 0
+
+    def _record_os_error(target: Path | str, exc: OSError) -> None:
+        if len(skipped_os_errors) < 30:
+            skipped_os_errors.append({"path": str(target), "reason": str(exc)})
 
     while queue:
         current = queue.popleft()
         try:
             resolved_dir = current.resolve()
-        except OSError:
+        except OSError as exc:
+            _record_os_error(current, exc)
             continue
-        if not resolved_dir.is_dir() or not resolved_dir.is_relative_to(root):
+        if not resolved_dir.is_dir():
+            continue
+        if not resolved_dir.is_relative_to(root):
+            skipped_outside_jail += 1
             continue
         if resolved_dir != root and resolved_dir.name in SKIP_DIRS:
             continue
@@ -213,39 +251,55 @@ def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
                 queue.append(git_child)
 
         try:
-            with os.scandir(resolved_dir) as it:
+            with os.scandir(_win_long_path(resolved_dir)) as it:
                 entries = sorted(it, key=lambda e: e.name.lower())
-        except OSError:
+        except OSError as exc:
+            _record_os_error(resolved_dir, exc)
             continue
 
         for entry in entries:
+            entry_path = resolved_dir / entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=True)
-            except OSError:
+            except OSError as exc:
+                _record_os_error(entry_path, exc)
                 continue
             if is_dir:
                 if _should_skip_entry(entry.name, is_dir=True):
+                    if entry.name.startswith(".") and entry.name not in SKIP_DIRS:
+                        skipped_hidden_dirs += 1
                     continue
                 try:
-                    child_real = Path(entry.path).resolve()
-                except OSError:
+                    child_real = entry_path.resolve()
+                except OSError as exc:
+                    _record_os_error(entry_path, exc)
                     continue
-                if not child_real.is_relative_to(root) or child_real in visited_dirs:
+                if not child_real.is_relative_to(root):
+                    skipped_outside_jail += 1
+                    continue
+                if child_real in visited_dirs:
                     continue
                 queue.append(child_real)
                 continue
 
             if _should_skip_entry(entry.name, is_dir=False):
                 continue
-            fpath = Path(entry.path)
-            if fpath.suffix.lower() not in SUPPORTED_EXTS:
+            fpath = entry_path
+            ext = fpath.suffix.lower()
+            if ext not in SUPPORTED_EXTS:
+                if ext:
+                    skipped_unsupported_ext[ext] = skipped_unsupported_ext.get(ext, 0) + 1
                 continue
             try:
                 real_file = fpath.resolve()
-                if not real_file.is_relative_to(root) or real_file in seen_files:
+                if not real_file.is_relative_to(root):
+                    skipped_outside_jail += 1
                     continue
-                st = real_file.stat()
-            except OSError:
+                if real_file in seen_files:
+                    continue
+                st = os.stat(_win_long_path(real_file))
+            except OSError as exc:
+                _record_os_error(fpath, exc)
                 continue
             if st.st_size <= 0:
                 continue
@@ -253,7 +307,22 @@ def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
             found.append((real_file, st))
 
     found.sort(key=lambda item: (item[1].st_size, str(item[0])))
-    return found
+    top_unsupported = dict(
+        sorted(skipped_unsupported_ext.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    )
+    diagnostics = {
+        "skipped_unsupported_ext": top_unsupported,
+        "skipped_os_errors": skipped_os_errors,
+        "skipped_outside_jail": skipped_outside_jail,
+        "skipped_hidden_dirs": skipped_hidden_dirs,
+    }
+    return found, diagnostics
+
+
+def discover_files(workspace_root: Path) -> list[tuple[Path, os.stat_result]]:
+    """Walk workspace_root recursively, including jailed child trees, git worktrees, and submodules."""
+    files, _ = discover_files_with_diagnostics(workspace_root)
+    return files
 
 
 def _chunk_text_with_spans(
@@ -463,7 +532,7 @@ def _parse_pdf(
         except Exception:
             effective_tier = "lite"
 
-    with fitz.open(str(path)) as doc:
+    with fitz.open(_win_long_path(path)) as doc:
         meta = doc.metadata or {}
         title = str(meta.get("title") or "").strip()
         author = str(meta.get("author") or "").strip()
@@ -595,7 +664,7 @@ def _paginate_blocks(
 
 
 def _parse_docx(path: Path) -> dict[str, Any]:
-    d = docx.Document(str(path))
+    d = docx.Document(_win_long_path(path))
     blocks: list[tuple[str, str]] = []
     figures: list[tuple[int, str, str, str]] = []
 
@@ -1007,8 +1076,9 @@ def _index_single_file(
 
 
 def _prune_deleted(conn: sqlite3.Connection, live_paths: set[str]) -> int:
+    live_norm = {_norm_path_key(p) for p in live_paths}
     rows = conn.execute("SELECT id, file_path FROM documents").fetchall()
-    to_delete = [int(r["id"]) for r in rows if r["file_path"] not in live_paths]
+    to_delete = [int(r["id"]) for r in rows if _norm_path_key(str(r["file_path"])) not in live_norm]
     if not to_delete:
         return 0
     with conn:
@@ -1023,7 +1093,7 @@ def extract_pdf_annotations(pdf_path: Path) -> list[dict[str, Any]]:
     if not path.is_file() or path.suffix.lower() != ".pdf":
         return []
     out: list[dict[str, Any]] = []
-    with fitz.open(str(path)) as doc:
+    with fitz.open(_win_long_path(path)) as doc:
         for page_idx, page in enumerate(doc, start=1):
             pw = max(1.0, float(page.rect.width))
             ph = max(1.0, float(page.rect.height))
@@ -1081,6 +1151,77 @@ def list_indexed_documents(workspace_root: Path) -> list[dict[str, Any]]:
         conn.close()
 
 
+def list_indexed_documents_paginated(
+    workspace_root: Path,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    query: str | None = None,
+    folder: str | None = None,
+    compact: bool = False,
+) -> dict[str, Any]:
+    """Return paginated indexed documents with total count and optional compact projection."""
+    root = Path(workspace_root).resolve()
+    safe_offset = max(0, int(offset or 0))
+    safe_limit = max(1, min(500, int(limit))) if limit is not None and int(limit) > 0 else None
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if query and str(query).strip():
+        like_q = f"%{str(query).strip().lower()}%"
+        clauses.append(
+            "(LOWER(filename) LIKE ? OR LOWER(title) LIKE ? OR LOWER(author) LIKE ? "
+            "OR LOWER(rel_path) LIKE ? OR LOWER(citekey) LIKE ?)"
+        )
+        params.extend([like_q, like_q, like_q, like_q, like_q])
+    if folder and str(folder).strip():
+        clean_folder = str(folder).strip().replace("\\", "/").strip("/")
+        if clean_folder:
+            clauses.append("LOWER(rel_path) LIKE ?")
+            params.append(f"{clean_folder.lower()}/%")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    conn = connect_db(get_db_path(root))
+    try:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM documents {where_sql}", params).fetchone()[0])
+        sql = (
+            "SELECT id, filename, rel_path, title, author, year, doi, citekey, "
+            "page_count, word_count, parser_tier, retraction_status, "
+            f"retraction_note, indexed_at FROM documents {where_sql} ORDER BY id ASC"
+        )
+        query_params = list(params)
+        if safe_limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            query_params.extend([safe_limit, safe_offset])
+        elif safe_offset > 0:
+            sql += " LIMIT -1 OFFSET ?"
+            query_params.append(safe_offset)
+
+        rows = conn.execute(sql, query_params).fetchall()
+        docs: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            if compact:
+                item = {k: v for k, v in item.items() if v not in ("", None)}
+            docs.append(item)
+    finally:
+        conn.close()
+
+    next_offset = safe_offset + len(docs)
+    has_more = next_offset < total
+    return {
+        "mode": "list_docs",
+        "workspace_root": str(root),
+        "total": total,
+        "count": len(docs),
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "has_more": has_more,
+        "next_offset": next_offset if has_more else None,
+        "documents": docs,
+    }
+
+
 def get_sync_status(workspace_root: Path) -> dict[str, Any]:
     root = Path(workspace_root).resolve()
     db_path = get_db_path(root)
@@ -1134,6 +1275,11 @@ def sync_workspace(
     file_path: str | None = None,
     ocr_fallback: bool = False,
     parser_tier: str = "lite",
+    limit: int | None = None,
+    offset: int = 0,
+    query: str | None = None,
+    folder: str | None = None,
+    compact: bool = False,
     cancel_event: threading.Event | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -1144,13 +1290,14 @@ def sync_workspace(
         return get_sync_status(root)
 
     if mode == "list_docs":
-        docs = list_indexed_documents(root)
-        return {
-            "mode": "list_docs",
-            "workspace_root": str(root),
-            "count": len(docs),
-            "documents": docs,
-        }
+        return list_indexed_documents_paginated(
+            root,
+            limit=limit,
+            offset=offset,
+            query=query,
+            folder=folder,
+            compact=compact,
+        )
 
     if mode == "reindex_file":
         if not file_path:
@@ -1225,7 +1372,7 @@ def sync_workspace(
         raise ValueError(f"Unsupported sync mode: {mode}")
 
     t0 = time.monotonic()
-    files = discover_files(root)
+    files, discovery_diag = discover_files_with_diagnostics(root)
     live_paths = {str(p.resolve()) for p, _ in files}
 
     rel_parents: set[str] = set()
@@ -1313,5 +1460,9 @@ def sync_workspace(
         "remaining": remaining,
         "zotero_enriched": zotero_enriched_total,
         "errors": errors,
+        "skipped_unsupported_ext": discovery_diag["skipped_unsupported_ext"],
+        "skipped_os_errors": discovery_diag["skipped_os_errors"],
+        "skipped_outside_jail": discovery_diag["skipped_outside_jail"],
+        "skipped_hidden_dirs": discovery_diag["skipped_hidden_dirs"],
         "elapsed_secs": elapsed,
     }

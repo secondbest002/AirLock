@@ -380,3 +380,73 @@ def test_ui_aliases_workspace_injection_and_large_preview_json(tmp_path: Path) -
         if proc.stdin:
             proc.stdin.close()
         proc.wait(timeout=5)
+
+
+def test_image_scan_large_library_safe_mismatch_and_valid_json_budget(tmp_path: Path) -> None:
+    import image_mcp
+
+    # Create 28 PNG images in nested subfolders + 1 PNG saved with .jpg extension (web-download drift) + 1 unsupported .gif
+    for i in range(28):
+        sub = tmp_path / f"batch_{i % 3}" / f"set_{i % 2}"
+        sub.mkdir(parents=True, exist_ok=True)
+        img = Image.new("RGB", (32, 32), ((i * 17) % 255, (i * 31) % 255, (i * 47) % 255))
+        img.save(sub / f"render_asset_{i:02d}.png", format="PNG")
+
+    drift_path = tmp_path / "web_download_drift.jpg"
+    Image.new("RGB", (24, 24), (10, 200, 90)).save(drift_path, format="PNG")
+    (tmp_path / "legacy_anim.gif").write_bytes(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+
+    scan_resp = image_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "image_library",
+                "arguments": {"op": "scan", "library_root": str(tmp_path)},
+            },
+        }
+    )
+    assert scan_resp is not None
+    assert scan_resp["result"]["isError"] is False
+    scan_data = json.loads(scan_resp["result"]["content"][0]["text"])
+    assert scan_data["indexed_count"] == 29
+    assert scan_data["error_count"] == 0
+    assert scan_data["skipped_unsupported_ext"].get(".gif") == 1
+
+    # List all 29 assets: must return valid JSON (not truncated mid-object at 12,000 chars)
+    list_resp = image_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "image_library",
+                "arguments": {"op": "list", "library_root": str(tmp_path), "limit": 50, "compact": True},
+            },
+        }
+    )
+    assert list_resp is not None
+    assert list_resp["result"]["isError"] is False
+    list_data = json.loads(list_resp["result"]["content"][0]["text"])
+    assert list_data["total_count"] == 29
+    assert list_data["count"] == 29
+    assert list_data["has_more"] is False
+
+    # Even with a tight max_chars=2500, structural budgeting must emit valid JSON
+    tight_resp = image_mcp.dispatch_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "image_library",
+                "arguments": {"op": "list", "library_root": str(tmp_path), "limit": 50, "max_chars": 2500},
+            },
+        }
+    )
+    assert tight_resp is not None
+    tight_data = json.loads(tight_resp["result"]["content"][0]["text"])
+    assert tight_data["truncated"] is True
+    assert tight_data["has_more"] is True
+    assert tight_data["count"] == len(tight_data["assets"])

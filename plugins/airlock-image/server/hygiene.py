@@ -295,6 +295,7 @@ def validate_and_inspect(
     *,
     max_bytes: int = MAX_FILE_BYTES,
     max_pixels: int = MAX_IMAGE_PIXELS,
+    strict_ext: bool = True,
 ) -> ImageInspection:
     """Validate magic bytes, size, pixel budget, and extract sanitized image metadata."""
     p = Path(path)
@@ -318,7 +319,10 @@ def validate_and_inspect(
     if detected_fmt not in ALLOWED_IMAGE_FORMATS:
         raise HygieneError("DISALLOWED_FORMAT", f"Unsupported image format: {detected_fmt}")
 
-    # Reject fake/mismatched extensions when an explicit extension is present
+    # Reject fake/mismatched extensions when an explicit extension is present.
+    # When strict_ext=False (workspace scan mode), allow benign raster drift among PNG/JPG/WEBP
+    # (common for web-downloaded images) while still blocking disallowed or SVG mismatches.
+    _safe_raster_drift = frozenset({"PNG", "JPG", "WEBP"})
     ext_lower = p.suffix.lower()
     if ext_lower:
         expected_fmt = EXT_TO_FORMAT.get(ext_lower)
@@ -328,10 +332,11 @@ def validate_and_inspect(
                 f"Extension '{ext_lower}' is not in the allowed allowlist.",
             )
         if expected_fmt != detected_fmt:
-            raise HygieneError(
-                "MAGIC_MISMATCH",
-                f"Extension '{ext_lower}' expects {expected_fmt}, but magic bytes indicate {detected_fmt}.",
-            )
+            if strict_ext or expected_fmt not in _safe_raster_drift or detected_fmt not in _safe_raster_drift:
+                raise HygieneError(
+                    "MAGIC_MISMATCH",
+                    f"Extension '{ext_lower}' expects {expected_fmt}, but magic bytes indicate {detected_fmt}.",
+                )
 
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
 

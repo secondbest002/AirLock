@@ -18,6 +18,7 @@ from bible import BibleManager
 from db import ImageAirDB
 from hygiene import HygieneError
 from ingest import IngestManager
+from jobs_store import SOFT_CEILING_SECS, cancel_job, get_job_status, run_with_ceiling
 from library import ImageLibrary
 from prompt_studio import PromptStudio
 from versions import VersionStore
@@ -47,11 +48,12 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "op": {
                     "type": "string",
-                    "enum": ["list", "search", "inspect", "dedup", "preview", "scan", "index"],
+                    "enum": ["list", "search", "inspect", "dedup", "preview", "scan", "scan_status", "scan_cancel", "index"],
                     "default": "list",
                 },
                 "library_root": _LIB_PROP,
                 "asset_id": {"type": "string"},
+                "job_id": {"type": "string", "description": "Background scan job ID for op='scan_status' or 'scan_cancel'."},
                 "query": {"type": "string"},
                 "path": {"type": "string", "description": "File path for op='index' or subdir for op='scan'."},
                 "title": {"type": "string"},
@@ -62,6 +64,9 @@ TOOLS: list[dict[str, Any]] = [
                 "tag": {"type": "string"},
                 "bible_id": {"type": "string"},
                 "include_trashed": {"type": "boolean", "default": False},
+                "allow_safe_mismatch": {"type": "boolean", "default": True},
+                "force_async": {"type": "boolean", "default": False},
+                "compact": {"type": "boolean", "default": False},
                 "max_distance": {"type": "integer", "default": 8, "minimum": 0, "maximum": 32},
                 "max_px": {"type": "integer", "default": 512, "minimum": 64, "maximum": 512},
                 "include_base64": {"type": "boolean", "default": False},
@@ -323,22 +328,90 @@ def _budget_text(text: str, max_chars: int) -> str:
     return text[: max_chars - 40] + "\n... [truncated to MCP payload budget]"
 
 
+def _budget_json_payload(payload: dict[str, Any], max_chars: int) -> str:
+    """Serialize structured JSON compactly and trim list keys structurally so output is always valid JSON."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(raw) <= max_chars:
+        return raw
+
+    trimmed = dict(payload)
+    omitted = 0
+    for key in ("assets", "indexed_ids", "errors"):
+        arr = trimmed.get(key)
+        if not isinstance(arr, list) or not arr:
+            continue
+        arr_copy = list(arr)
+        while arr_copy and len(json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))) > max_chars:
+            drop = max(1, len(arr_copy) // 4)
+            arr_copy = arr_copy[:-drop]
+            omitted += drop
+            trimmed[key] = arr_copy
+            trimmed["truncated"] = True
+            trimmed["omitted_count"] = omitted
+            if key == "assets":
+                trimmed["count"] = len(arr_copy)
+                trimmed["has_more"] = True
+                trimmed["next_offset"] = int(trimmed.get("offset") or 0) + len(arr_copy)
+
+    res_obj = trimmed.get("result")
+    if isinstance(res_obj, dict):
+        res_copy = dict(res_obj)
+        for key in ("indexed_ids", "errors"):
+            arr = res_copy.get(key)
+            if not isinstance(arr, list) or not arr:
+                continue
+            arr_copy = list(arr)
+            while arr_copy and len(json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))) > max_chars:
+                drop = max(1, len(arr_copy) // 2)
+                arr_copy = arr_copy[:-drop]
+                omitted += drop
+                res_copy[key] = arr_copy
+                res_copy["truncated"] = True
+                trimmed["result"] = res_copy
+                trimmed["truncated"] = True
+                trimmed["omitted_count"] = omitted
+
+    return json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+
+
 def _handle_image_library(args: dict[str, Any]) -> dict[str, Any]:
     svc = _get_services(_arg_library_root(args))
     lib: ImageLibrary = svc["library"]
     op = args.get("op", "list")
 
     if op == "list":
+        limit = int(args.get("limit", 50))
+        offset = int(args.get("offset", 0))
+        compact = bool(args.get("compact", False))
+        total_count = lib.count_assets(
+            fmt=args.get("format"),
+            generator_tag=args.get("generator_tag"),
+            tag=args.get("tag"),
+            bible_id=args.get("bible_id"),
+            include_trashed=bool(args.get("include_trashed", False)),
+        )
         items = lib.list_assets(
             fmt=args.get("format"),
             generator_tag=args.get("generator_tag"),
             tag=args.get("tag"),
             bible_id=args.get("bible_id"),
             include_trashed=bool(args.get("include_trashed", False)),
-            limit=int(args.get("limit", 50)),
-            offset=int(args.get("offset", 0)),
+            limit=limit,
+            offset=offset,
+            compact=compact,
         )
-        return {"op": op, "count": len(items), "assets": items}
+        next_offset = offset + len(items)
+        has_more = next_offset < total_count
+        return {
+            "op": op,
+            "total_count": total_count,
+            "count": len(items),
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset if has_more else None,
+            "assets": items,
+        }
     if op == "search":
         items = lib.search_assets(
             str(args.get("query") or ""),
@@ -370,7 +443,36 @@ def _handle_image_library(args: dict[str, Any]) -> dict[str, Any]:
         )
         return {"op": op, "thumbnail": thumb}
     if op == "scan":
-        return {"op": op, **lib.scan_library(str(args.get("path") or ""))}
+        subdir = str(args.get("path") or "")
+        allow_safe_mismatch = bool(args.get("allow_safe_mismatch", True))
+        force_async = bool(args.get("force_async", False))
+        db: ImageAirDB = svc["db"]
+
+        def _worker(cancel_ev: Any, progress_cb: Any) -> dict[str, Any]:
+            return lib.scan_library(
+                subdir,
+                allow_safe_mismatch=allow_safe_mismatch,
+                cancel_event=cancel_ev,
+                progress_cb=progress_cb,
+            )
+
+        res = run_with_ceiling(
+            db,
+            "scan",
+            _worker,
+            ceiling_secs=SOFT_CEILING_SECS,
+            force_async=force_async,
+        )
+        return {"op": op, **res}
+    if op == "scan_status":
+        db = svc["db"]
+        return {"op": op, **get_job_status(db, args.get("job_id"))}
+    if op == "scan_cancel":
+        db = svc["db"]
+        jid = str(args.get("job_id") or "")
+        if not jid:
+            raise ValueError("job_id is required for op='scan_cancel'.")
+        return {"op": op, **cancel_job(db, jid)}
     if op == "index":
         p = str(args.get("path") or "")
         if not p:
@@ -674,6 +776,11 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
             and str(arguments.get("op") or "").strip().lower() == "preview"
             and bool(arguments.get("include_base64", False))
         )
+        is_structured_library_op = (
+            tool_name == "image_library"
+            and str(arguments.get("op") or "list").strip().lower()
+            in ("list", "search", "scan", "scan_status", "scan_cancel")
+        )
         try:
             payload = handler(arguments)
             if is_inline_preview:
@@ -681,6 +788,9 @@ def dispatch_jsonrpc(req: dict[str, Any]) -> dict[str, Any] | None:
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                     max(max_chars, 512_000),
                 )
+            elif is_structured_library_op:
+                effective_cap = max(max_chars, 200_000) if arguments.get("max_chars") is None else max_chars
+                text_out = _budget_json_payload(payload, effective_cap)
             else:
                 text_out = _budget_text(json.dumps(payload, ensure_ascii=False, indent=2), max_chars)
             return {
