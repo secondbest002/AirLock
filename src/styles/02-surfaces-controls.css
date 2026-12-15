@@ -292,14 +292,15 @@ textarea {
 }
 
 .btn-secondary {
-  background: var(--bg-elevated);
-  border-color: var(--border-default);
-  color: var(--text-primary);
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--bg-elevated-hover);
+  border-color: transparent;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 
 .btn-ghost {
@@ -314,13 +315,15 @@ textarea {
 }
 
 .btn-danger {
-  background: var(--status-danger-bg);
-  border-color: var(--status-danger-border);
-  color: var(--status-danger);
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--status-danger) 24%, transparent);
+  background: var(--status-danger-bg);
+  border-color: transparent;
+  color: var(--status-danger);
 }
 
 .btn-row {

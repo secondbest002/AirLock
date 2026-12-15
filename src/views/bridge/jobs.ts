@@ -24,7 +24,7 @@ export function renderStatusbarJobs(jobs: JobSummary[]): void {
   const countBadge = document.getElementById("jobs-running-count");
   if (countBadge) {
     countBadge.textContent = `${running.length} active`;
-    countBadge.className = `badge ${running.length > 0 ? "badge-warn" : "badge-muted"}`;
+    countBadge.className = `jobs-active-meta ${running.length > 0 ? "is-active" : ""}`.trim();
   }
 }
 
@@ -60,11 +60,23 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
       wsPill.textContent = `@${job.workspace_alias}`;
       cmdHeader.appendChild(wsPill);
     }
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "job-cmd-title";
-    titleSpan.textContent = cmdText;
-    titleSpan.title = cmdText;
-    cmdHeader.appendChild(titleSpan);
+    if (job.label) {
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "job-cmd-title";
+      titleSpan.textContent = job.label;
+      titleSpan.title = cmdText;
+      const argsSpan = document.createElement("span");
+      argsSpan.className = "job-cmd-args";
+      argsSpan.textContent = `(${job.command})`;
+      argsSpan.title = cmdText;
+      cmdHeader.append(titleSpan, argsSpan);
+    } else {
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "job-cmd-title";
+      titleSpan.textContent = cmdText;
+      titleSpan.title = cmdText;
+      cmdHeader.appendChild(titleSpan);
+    }
   }
   if (lastLineEl) {
     const preview = job.last_line?.trim();
@@ -89,7 +101,11 @@ function patchJobCard(card: HTMLElement, job: JobSummary): void {
         : "is-err";
     const statusWord = job.status.charAt(0).toUpperCase() + job.status.slice(1);
     badge.className = `job-status-pill ${statusCls}`;
-    badge.textContent = job.exit_code !== null ? `${statusWord} (${job.exit_code})` : statusWord;
+    badge.textContent = isRunning
+      ? "Running"
+      : job.exit_code !== null
+        ? `Exit ${job.exit_code}`
+        : statusWord;
   }
   if (idleHint) {
     if (isRunning) {
@@ -222,7 +238,7 @@ function buildJobCard(
 
   const stopBtn = document.createElement("button");
   stopBtn.type = "button";
-  stopBtn.className = "btn btn-danger btn-xs";
+  stopBtn.className = "btn btn-danger-subtle btn-xs";
   stopBtn.textContent = "Stop";
   stopBtn.dataset.role = "btn-job-stop";
   stopBtn.addEventListener("click", async (e) => {
@@ -355,19 +371,26 @@ export function renderActiveLspServers(
     const main = document.createElement("div");
     main.className = "lsp-chip-main";
 
-    const wsPill = document.createElement("span");
-    wsPill.className = "audit-ws-pill";
-    wsPill.textContent = `@${srv.workspace_alias}`;
+    const dot = document.createElement("span");
+    const dotCls =
+      srv.status === "indexing"
+        ? "is-warn"
+        : srv.status === "warm"
+          ? "is-warm"
+          : "is-running";
+    dot.className = `lsp-status-dot ${dotCls}`;
+    dot.setAttribute("aria-hidden", "true");
 
-    const langCode = document.createElement("code");
-    langCode.className = "md-inline-code";
-    langCode.textContent = `${srv.lang_id} (${srv.command})`;
+    const cmdEl = document.createElement("span");
+    cmdEl.className = "lsp-server-cmd";
+    cmdEl.textContent = srv.command;
 
-    const statusBadge = document.createElement("span");
-    statusBadge.className = `badge ${srv.status === "indexing" ? "badge-warn" : "badge-ok"}`;
-    statusBadge.textContent = srv.status;
+    const statusLabel = srv.status.charAt(0).toUpperCase() + srv.status.slice(1);
+    const subEl = document.createElement("span");
+    subEl.className = "lsp-server-sub";
+    subEl.textContent = `${srv.lang_id} · @${srv.workspace_alias} · ${statusLabel}`;
 
-    main.append(wsPill, langCode, statusBadge);
+    main.append(dot, cmdEl, subEl);
 
     const meta = document.createElement("div");
     meta.className = "lsp-chip-meta mono-muted";
@@ -375,8 +398,8 @@ export function renderActiveLspServers(
 
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
-    stopBtn.className = "btn btn-danger btn-xs";
-    stopBtn.textContent = "Stop LSP";
+    stopBtn.className = "btn btn-danger-subtle btn-xs";
+    stopBtn.textContent = "Stop";
     stopBtn.addEventListener("click", async () => {
       stopBtn.disabled = true;
       try {

@@ -2,106 +2,300 @@
    WORKSPACE POPOVER, DOCKED ZED INSPECTOR & TOP-LAYER <dialog> MODALS
    ================================================================= */
 .workspace-dropdown {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  min-width: 480px;
-  max-width: min(620px, calc(100vw - 48px));
-  max-height: 460px;
-  overflow-y: auto;
-  background: var(--bg-elevated);
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(6, 7, 9, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.ws-modal-surface {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(84vh, 660px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-xl);
-  padding: 10px;
-  z-index: 60;
-  box-shadow: var(--shadow-elevated), var(--rim-specular);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+  overflow: hidden;
+}
+
+.ws-modal-hdr {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 16px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ws-modal-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.015em;
+}
+
+.ws-modal-subtitle {
+  margin: 4px 0 0 0;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ws-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.ws-modal-close:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.ws-modal-body {
+  padding: 18px 22px 20px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .ws-dropdown-top {
-  padding-bottom: 8px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
 
 .ws-path-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
-.ws-path-bar .ws-input {
+.ws-path-well {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 8px;
-  font-size: 11.5px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding-right: 6px;
+  transition: border-color var(--dur-fast) ease;
+}
+
+.ws-path-well:focus-within {
+  border-color: var(--border-strong);
+}
+
+.ws-path-well .ws-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.ws-path-well .ws-input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.ws-well-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.ws-well-icon-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.ws-well-icon-btn[aria-pressed="true"] {
+  color: var(--text-primary);
+}
+
+.ws-mounted-list {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
 }
 
 .ws-mounted-card {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  margin-bottom: 6px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-rail);
-  border: 1px solid var(--border-soft);
-  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 16px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.ws-mounted-card + .ws-mounted-card {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .ws-mounted-card:hover {
-  border-color: var(--border-default);
-}
-
-.ws-mounted-card.is-default {
-  border-color: var(--accent-border);
+  background: color-mix(in oklab, var(--bg-elevated) 35%, transparent);
 }
 
 .ws-mounted-card.is-disabled {
-  opacity: 0.65;
+  opacity: 0.6;
 }
 
-.ws-mounted-meta {
+.ws-mounted-info {
   display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ws-mounted-title-line {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
+.ws-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ws-inline-status::before {
+  content: "·";
+  color: var(--text-muted);
+}
+
 .ws-mounted-path {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ws-mounted-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .ws-mounted-actions {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.ws-row-action {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.ws-row-action:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.ws-row-action:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ws-row-action-danger:hover:not(:disabled) {
+  color: var(--status-danger);
+  background: var(--status-danger-bg);
 }
 
 .ws-guard-select {
-  min-width: 118px;
-  padding: 3px 6px;
-  font-size: 11px;
+  width: auto;
+  min-width: 150px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.ws-add-section {
+  padding-top: 14px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .ws-add-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 2px 6px 2px;
+  gap: 8px;
+  padding: 0;
 }
 
 .ws-add-row .mono-input {
-  flex: 1;
-  padding: 5px 8px;
-  font-size: 11.5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
 }
 
 .workspace-dropdown[hidden] {
@@ -109,11 +303,12 @@
 }
 
 .ws-dropdown-hdr {
-  font-family: var(--font-mono);
-  font-size: 10px;
+  display: block;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
-  padding: 6px 8px 4px 8px;
+  padding: 0 0 8px 0;
   letter-spacing: 0.05em;
 }
 
@@ -1054,6 +1249,38 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* --- Native [popover] Smart Tool Simulator Modal (Hub & Smart Tools) --- */
+.hub-sim-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hub-sim-modal {
+  margin: auto;
+  width: min(860px, calc(100vw - 48px));
+  max-height: min(82vh, 720px);
+  overflow: auto;
+  padding: 18px 20px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  color: var(--text-primary);
+}
+
+.hub-sim-modal::backdrop {
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(2px);
+}
+
+.hub-sim-modal-hdr {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 /* =================================================================

@@ -18,7 +18,6 @@ import {
 import { isFullMode, loadAppearance, onUiModeChange, syncAppearanceUI } from "../effects";
 import {
   computeActiveWebMcpCount,
-  getCoreBuiltinTools,
   renderHubBuiltinTools,
 } from "./bridge/tools-catalog";
 import {
@@ -200,23 +199,44 @@ function buildTrafficRow(item: HttpTrafficEntry): HTMLTableRowElement {
   });
 
   const tdTime = document.createElement("td");
+  tdTime.className = "traffic-time-cell";
   tdTime.textContent = item.timestamp;
 
   const tdMethod = document.createElement("td");
+  tdMethod.className = `traffic-method-cell ${item.method === "GET" ? "is-get" : "is-post"}`;
   tdMethod.textContent = item.method;
 
   const tdRpc = document.createElement("td");
-  tdRpc.textContent = item.rpc_method ? `${item.path} · ${item.rpc_method}` : item.path;
+  tdRpc.className = "traffic-rpc-cell";
+  if (item.rpc_method) {
+    const prefix = document.createElement("span");
+    prefix.className = "traffic-rpc-prefix";
+    prefix.textContent = `${item.path} · `;
+    const methodSpan = document.createElement("span");
+    methodSpan.className = "traffic-rpc-method";
+    methodSpan.textContent = item.rpc_method;
+    tdRpc.append(prefix, methodSpan);
+  } else {
+    const pathSpan = document.createElement("span");
+    pathSpan.className = "traffic-rpc-method";
+    pathSpan.textContent = item.path;
+    tdRpc.appendChild(pathSpan);
+  }
 
   const tdStatus = document.createElement("td");
-  tdStatus.textContent = String(item.status);
-  tdStatus.className =
+  tdStatus.className = "traffic-status-cell";
+  const statusSpan = document.createElement("span");
+  statusSpan.textContent = String(item.status);
+  statusSpan.className =
     item.status < 300 ? "http-ok" : item.status < 400 ? "http-warn" : "http-err";
+  tdStatus.appendChild(statusSpan);
 
   const tdDur = document.createElement("td");
+  tdDur.className = "traffic-dur-cell";
   tdDur.textContent = `${item.duration_ms}ms`;
 
   const tdNote = document.createElement("td");
+  tdNote.className = "traffic-note-cell";
   const noteSpan = document.createElement("span");
   noteSpan.textContent = item.note;
   tdNote.appendChild(noteSpan);
@@ -433,7 +453,7 @@ function renderOAuthClientsView(): void {
     copyBtn.className = "oauth-copy-id-btn";
     copyBtn.title = `Copy Client ID (${client.client_id})`;
     copyBtn.setAttribute("aria-label", `Copy client ID ${client.client_id}`);
-    copyBtn.textContent = "Copy";
+    copyBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
     copyBtn.addEventListener("click", () => {
       void copyToClipboard(client.client_id, "OAuth Client ID");
     });
@@ -446,13 +466,13 @@ function renderOAuthClientsView(): void {
     const tdTrust = document.createElement("td");
     const pill = document.createElement("span");
     pill.className = `oauth-trust-pill ${client.trusted ? "is-trusted" : "is-once"}`;
-    pill.textContent = client.trusted ? "TRUSTED" : "ONCE";
+    pill.textContent = client.trusted ? "Trusted" : "Once";
     tdTrust.appendChild(pill);
     if (hasCustomOAuthPolicy(client.policy)) {
       const policy = client.policy!;
       const scopePill = document.createElement("span");
       scopePill.className = "oauth-scope-pill";
-      scopePill.textContent = policy.force_read_only ? "READ-ONLY" : "SCOPED";
+      scopePill.textContent = policy.force_read_only ? "Read-only" : "Scoped";
       scopePill.title = [
         policy.force_read_only ? "Read-only enforced" : null,
         policy.allowed_workspaces.length
@@ -621,23 +641,6 @@ export function renderBridgeView(
   snap: DashboardSnapshot,
   onSnapshot: (snap: DashboardSnapshot) => void
 ): void {
-  const hubSub = document.getElementById("hub-tools-subtitle");
-  if (hubSub) {
-    const nsCode = document.createElement("code");
-    nsCode.className = "md-inline-code";
-    nsCode.textContent = "namespace__tool";
-    const coreCount = getCoreBuiltinTools(snap).length;
-    const totalCount = snap.builtin_tools?.length ?? snap.builtin_tools_count ?? 0;
-    const toolsSummary =
-      coreCount > 0
-        ? `${coreCount} Core tools (${totalCount} total across packs)`
-        : `${totalCount} token-saving tools`;
-    hubSub.replaceChildren(
-      document.createTextNode("Merge downstream MCP servers ("),
-      nsCode,
-      document.createTextNode(`), manage Agent Plugins & Skills, and inspect ${toolsSummary}.`)
-    );
-  }
   renderHubBuiltinTools(snap);
   $("local-mcp-url").textContent = `http://127.0.0.1:${snap.server_port}/mcp`;
 
@@ -649,7 +652,7 @@ export function renderBridgeView(
   renderSecrets(snap);
   renderGeminiDirectConnect(snap);
 
-  const webmcpBadge = $("bridge-webmcp-profile-badge");
+  const webmcpBadge = document.getElementById("bridge-webmcp-profile-badge");
   const isCompact = (snap.webmcp_default_profile ?? "compact") === "compact";
   const rawExecMode = snap.webmcp_execution_mode ?? "chat";
   const execMode = (["chat", "task", "efficiency", "accuracy", "hardcore"] as const).includes(
@@ -663,12 +666,14 @@ export function renderBridgeView(
   )
     ? rawSurface
     : "implement";
-  const compactCount = computeActiveWebMcpCount(snap);
-  const modeLabel = execMode.charAt(0).toUpperCase() + execMode.slice(1);
-  webmcpBadge.textContent = isCompact
-    ? `Compact · ${modeLabel} (${compactCount} tools)`
-    : `Full · ${modeLabel}`;
-  webmcpBadge.className = "bridge-meta-text";
+  if (webmcpBadge) {
+    const compactCount = computeActiveWebMcpCount(snap);
+    const modeLabel = execMode.charAt(0).toUpperCase() + execMode.slice(1);
+    webmcpBadge.textContent = isCompact
+      ? `Compact · ${modeLabel} (${compactCount} tools)`
+      : `Full · ${modeLabel}`;
+    webmcpBadge.className = "bridge-meta-text";
+  }
 
   const webmcpProfileSel = $("webmcp-profile-select") as HTMLSelectElement;
   if (document.activeElement !== webmcpProfileSel) {
@@ -787,7 +792,7 @@ function renderGeminiDirectConnect(snap: DashboardSnapshot): void {
     if (tunnelBase) {
       const isQuick = tunnelBase.includes(".trycloudflare.com");
       webBadge.textContent = isQuick ? "Quick Tunnel" : "OAuth 2.1";
-      webBadge.className = `badge ${isQuick ? "badge-warn" : "badge-neutral"}`;
+      webBadge.className = "badge badge-neutral";
     } else {
       webBadge.textContent = "Tunnel Needed";
       webBadge.className = "badge badge-neutral";
@@ -1093,14 +1098,14 @@ export function initBridgeView(
     );
   });
 
-  $("btn-copy-antigravity-handoff").addEventListener("click", async () => {
-    try {
-      const prompt = await invoke<string>("get_antigravity_handoff_prompt", {});
-      await copyToClipboard(prompt, "Antigravity Handoff Prompt");
-      setToast("Antigravity handoff prompt copied & .airlock/HANDOFF.md synced.", "info");
-    } catch (err) {
-      setToast(`Failed to copy Antigravity handoff: ${String(err)}`, "warn");
+  document.getElementById("btn-copy-public-url")?.addEventListener("click", async () => {
+    const snap = getSnap();
+    const url = snap?.tunnel_url?.trim();
+    if (!url) {
+      setToast("Remote Tunnel is not active yet.", "warn");
+      return;
     }
+    await copyToClipboard(url, "Public HTTPS URL");
   });
 
   $("toggle-webmcp-sse").addEventListener("change", async (e) => {

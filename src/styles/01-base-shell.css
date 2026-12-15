@@ -616,7 +616,9 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   width: 100%;
+  max-width: 100%;
   height: auto;
   min-height: 44px;
   padding: 7px 10px;
@@ -624,6 +626,7 @@ kbd {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   text-align: left;
+  overflow: hidden;
 }
 
 .rail-ws-main {
@@ -632,11 +635,15 @@ kbd {
   gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .rail-ws-main .ws-alias-pill {
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rail-ws-meta {
@@ -644,6 +651,22 @@ kbd {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.rail-ws-meta .git-branch-pill {
+  display: inline-block;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-ws-meta .ws-mounted-badge {
+  flex-shrink: 0;
 }
 
 .rail-ws-chevron {
@@ -732,11 +755,7 @@ kbd {
 }
 
 .rail-pill {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  flex-shrink: 0;
+  display: none !important;
 }
 
 /* Installed Pack Apps in Rail */

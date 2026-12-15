@@ -26,7 +26,7 @@ function renderWorkspaceDropdown(
   const mounted = snap.workspaces ?? [];
   const enabledCount = mounted.filter((w) => w.enabled).length;
 
-  dropdown.appendChild(buildSectionHeader(`MOUNTED WORKSPACES (${mounted.length})`));
+  dropdown.appendChild(buildSectionHeader("MOUNTED WORKSPACES"));
 
   if (mounted.length === 0) {
     const empty = document.createElement("div");
@@ -34,51 +34,61 @@ function renderWorkspaceDropdown(
     empty.textContent = "No workspaces registered yet.";
     dropdown.appendChild(empty);
   } else {
+    const listWrap = document.createElement("div");
+    listWrap.className = "ws-mounted-list";
+
     for (const ws of mounted) {
       const card = document.createElement("div");
       card.className = `ws-mounted-card ${ws.is_default ? "is-default" : ""} ${
         ws.enabled ? "" : "is-disabled"
       }`.trim();
 
-      const meta = document.createElement("div");
-      meta.className = "ws-mounted-meta";
+      const info = document.createElement("div");
+      info.className = "ws-mounted-info";
+
+      const titleLine = document.createElement("div");
+      titleLine.className = "ws-mounted-title-line";
 
       const aliasPill = document.createElement("span");
       aliasPill.className = "ws-alias-pill";
       aliasPill.textContent = `@${ws.alias}`;
+      titleLine.appendChild(aliasPill);
+
+      if (ws.is_default) {
+        const defText = document.createElement("span");
+        defText.className = "ws-inline-status";
+        defText.textContent = "Default";
+        titleLine.appendChild(defText);
+      } else if (!ws.exists) {
+        const missText = document.createElement("span");
+        missText.className = "ws-inline-status";
+        missText.textContent = "Missing";
+        titleLine.appendChild(missText);
+      } else if (!ws.enabled) {
+        const disText = document.createElement("span");
+        disText.className = "ws-inline-status";
+        disText.textContent = "Disabled";
+        titleLine.appendChild(disText);
+      }
 
       const pathSpan = document.createElement("span");
       pathSpan.className = "ws-mounted-path";
       pathSpan.textContent = ws.path;
       pathSpan.title = ws.path;
 
-      meta.append(aliasPill, pathSpan);
+      info.append(titleLine, pathSpan);
 
-      if (ws.is_default) {
-        const defBadge = document.createElement("span");
-        defBadge.className = "badge badge-ok";
-        defBadge.textContent = "default";
-        meta.appendChild(defBadge);
-      } else if (!ws.exists) {
-        const missBadge = document.createElement("span");
-        missBadge.className = "badge badge-muted";
-        missBadge.textContent = "missing";
-        meta.appendChild(missBadge);
-      } else if (!ws.enabled) {
-        const disBadge = document.createElement("span");
-        disBadge.className = "badge badge-muted";
-        disBadge.textContent = "disabled";
-        meta.appendChild(disBadge);
-      }
+      const rightCol = document.createElement("div");
+      rightCol.className = "ws-mounted-right";
 
       const actions = document.createElement("div");
       actions.className = "ws-mounted-actions";
 
       const defBtn = document.createElement("button");
       defBtn.type = "button";
-      defBtn.className = "btn btn-secondary btn-xs";
-      defBtn.textContent = ws.is_default ? "Default" : "Set Default";
-      defBtn.disabled = ws.is_default;
+      defBtn.className = "ws-row-action";
+      defBtn.textContent = "Set default";
+      defBtn.hidden = ws.is_default;
       defBtn.setAttribute("aria-label", `Set @${ws.alias} as default workspace`);
       defBtn.addEventListener("click", async () => {
         try {
@@ -126,7 +136,7 @@ function renderWorkspaceDropdown(
 
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
-      toggleBtn.className = "btn btn-secondary btn-xs";
+      toggleBtn.className = "ws-row-action";
       toggleBtn.textContent = ws.enabled ? "Disable" : "Enable";
       toggleBtn.disabled = ws.enabled && enabledCount <= 1;
       toggleBtn.setAttribute(
@@ -152,7 +162,7 @@ function renderWorkspaceDropdown(
 
       const copyUrlBtn = document.createElement("button");
       copyUrlBtn.type = "button";
-      copyUrlBtn.className = "btn btn-secondary btn-xs";
+      copyUrlBtn.className = "ws-row-action";
       copyUrlBtn.textContent = "Copy URL";
       copyUrlBtn.setAttribute("aria-label", `Copy scoped MCP URL for @${ws.alias}`);
       copyUrlBtn.title = `Copy MCP URL locked to @${ws.alias} (?workspace=${ws.alias})`;
@@ -164,7 +174,7 @@ function renderWorkspaceDropdown(
 
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
-      rmBtn.className = "btn btn-danger btn-xs";
+      rmBtn.className = "ws-row-action ws-row-action-danger";
       rmBtn.textContent = "Remove";
       rmBtn.disabled = mounted.length <= 1;
       rmBtn.setAttribute("aria-label", `Remove workspace @${ws.alias}`);
@@ -178,14 +188,19 @@ function renderWorkspaceDropdown(
         }
       });
 
-      actions.append(defBtn, guardSel, toggleBtn, copyUrlBtn, rmBtn);
-      card.append(meta, actions);
-      dropdown.appendChild(card);
+      actions.append(defBtn, copyUrlBtn, toggleBtn, rmBtn);
+      rightCol.append(guardSel, actions);
+      card.append(info, rightCol);
+      listWrap.appendChild(card);
     }
+
+    dropdown.appendChild(listWrap);
   }
 
   // Mount new workspace section
-  dropdown.appendChild(buildSectionHeader("MOUNT NEW WORKSPACE"));
+  const addSection = document.createElement("div");
+  addSection.className = "ws-add-section";
+  addSection.appendChild(buildSectionHeader("MOUNT NEW WORKSPACE"));
   const addRow = document.createElement("div");
   addRow.className = "ws-add-row";
 
@@ -198,7 +213,7 @@ function renderWorkspaceDropdown(
   aliasInput.id = "ws-add-alias-input";
   aliasInput.type = "text";
   aliasInput.className = "mono-input";
-  aliasInput.placeholder = "optional alias (e.g. api, web)";
+  aliasInput.placeholder = "Optional alias (e.g. api, web)";
   aliasInput.setAttribute("autocomplete", "off");
   aliasInput.setAttribute("autocorrect", "off");
   aliasInput.setAttribute("autocapitalize", "none");
@@ -210,7 +225,7 @@ function renderWorkspaceDropdown(
 
   const addBtn = document.createElement("button");
   addBtn.type = "button";
-  addBtn.className = "btn btn-primary btn-xs";
+  addBtn.className = "btn btn-mono-primary btn-xs";
   addBtn.textContent = "+ Add Folder...";
   addBtn.addEventListener("click", async () => {
     try {
@@ -237,7 +252,8 @@ function renderWorkspaceDropdown(
   });
 
   addRow.append(aliasLabel, aliasInput, addBtn);
-  dropdown.appendChild(addRow);
+  addSection.appendChild(addRow);
+  dropdown.appendChild(addSection);
 
   // Quick-mount suggestions for pinned/recent paths not yet mounted
   const unmountedPinned = (snap.pinned_workspaces ?? []).filter(
@@ -443,8 +459,27 @@ export function initWorkspaceView(
   });
 
   const dropdown = $("workspace-dropdown");
+  const toggleBtn = $("btn-recent-workspaces");
+  const closeModal = () => {
+    dropdown.hidden = true;
+    toggleBtn.setAttribute("aria-expanded", "false");
+  };
+
   dropdown.addEventListener("click", (e) => {
+    if (e.target === dropdown) {
+      closeModal();
+    } else {
+      e.stopPropagation();
+    }
+  });
+  document.getElementById("btn-close-workspace-modal")?.addEventListener("click", (e) => {
     e.stopPropagation();
+    closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !dropdown.hidden) {
+      closeModal();
+    }
   });
   dropdown.addEventListener("focusout", (e) => {
     const nextTarget = e.relatedTarget as Node | null;
@@ -461,7 +496,6 @@ export function initWorkspaceView(
     }
   });
 
-  const toggleBtn = $("btn-recent-workspaces");
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     const snap = getSnap();
@@ -480,8 +514,7 @@ export function initWorkspaceView(
       !dropdown.contains(e.target as Node) &&
       e.target !== toggleBtn
     ) {
-      dropdown.hidden = true;
-      toggleBtn.setAttribute("aria-expanded", "false");
+      closeModal();
     }
   });
 }

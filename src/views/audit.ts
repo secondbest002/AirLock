@@ -459,7 +459,7 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
     groupBtn.hidden = false;
     groupBtn.disabled = revertableCount === 0;
     groupBtn.textContent =
-      revertableCount > 0 ? `Revert Turn Group (${revertableCount})` : "Group Reverted";
+      revertableCount > 0 ? `Revert Group (${revertableCount})` : "Group Reverted";
   } else {
     groupBtn.hidden = true;
     groupBtn.disabled = true;

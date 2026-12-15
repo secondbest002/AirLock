@@ -110,15 +110,17 @@ function renderSnapshot(snap: DashboardSnapshot): void {
   $("status-server-badge").textContent = snap.server_running ? `:${snap.server_port}` : "OFF";
   $("rail-port-pill").textContent = `:${snap.server_port}`;
 
-  const bridgePill = $("bridge-server-pill");
-  const bridgeStatusText = document.getElementById("bridge-server-status-text");
-  bridgePill.classList.toggle("is-online", snap.server_running);
-  if (bridgeStatusText) {
-    bridgeStatusText.textContent = snap.server_running
-      ? `Running · :${snap.server_port}`
-      : "Offline";
-  } else {
-    bridgePill.textContent = snap.server_running ? `Running · :${snap.server_port}` : "Offline";
+  const bridgePill = document.getElementById("bridge-server-pill");
+  if (bridgePill) {
+    const bridgeStatusText = document.getElementById("bridge-server-status-text");
+    bridgePill.classList.toggle("is-online", snap.server_running);
+    if (bridgeStatusText) {
+      bridgeStatusText.textContent = snap.server_running
+        ? `Running · :${snap.server_port}`
+        : "Offline";
+    } else {
+      bridgePill.textContent = snap.server_running ? `Running · :${snap.server_port}` : "Offline";
+    }
   }
 
   const tunnelBadge = $("status-tunnel-badge");
@@ -240,7 +242,7 @@ function buildPaletteActions(): CommandPaletteAction[] {
     },
     {
       id: "tab-hub",
-      label: "Open View: Hub & Smart Tools",
+      label: "Open View: Hub & Tools",
       hint: "Ctrl+2",
       run: () => switchTab("hub"),
     },
