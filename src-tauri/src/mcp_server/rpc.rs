@@ -72,7 +72,7 @@ fn emit_trace_span_nonblocking(
         tool_name: tool_name.to_string(),
         status: if is_error { "error" } else { "ok" },
         duration_ms: elapsed.as_millis().min(i64::MAX as u128) as i64,
-        tokens_est: ((output_text.len() + 3) / 4) as i64,
+        tokens_est: output_text.len().div_ceil(4) as i64,
         input_summary: format!("tool={tool_name} ws={workspace_id}"),
         output_summary: output_text.chars().take(256).collect(),
     };

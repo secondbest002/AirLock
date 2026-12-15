@@ -601,7 +601,8 @@ impl McpHubManager {
     /// Cached `tools/list` schemas are preserved so evicted servers transparently respawn on next call.
     async fn evict_lru_heavy_servers(&self, incoming_id: &str) -> usize {
         let cap = SystemProfile::current().max_resident_heavy_mcps();
-        let candidates: Vec<(String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>)> = {
+        type StdioCandidate = (String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>);
+        let candidates: Vec<StdioCandidate> = {
             let rt_map = self.runtimes.read().await;
             rt_map
                 .iter()
@@ -610,8 +611,7 @@ impl McpHubManager {
                 .collect()
         };
 
-        let mut resident: Vec<(String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>)> =
-            Vec::new();
+        let mut resident: Vec<StdioCandidate> = Vec::new();
         for (id, last_used, stdio_arc) in candidates {
             let is_resident = stdio_arc.try_lock().map(|g| g.is_some()).unwrap_or(false);
             if is_resident {

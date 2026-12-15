@@ -171,8 +171,9 @@ pub struct MemoryStore {
     conn: Mutex<Connection>,
 }
 
-static SHARED_DEFAULT_STORE: OnceLock<Mutex<Option<(PathBuf, Arc<MemoryStore>)>>> =
-    OnceLock::new();
+type SharedDefaultStoreSlot = Mutex<Option<(PathBuf, Arc<MemoryStore>)>>;
+
+static SHARED_DEFAULT_STORE: OnceLock<SharedDefaultStoreSlot> = OnceLock::new();
 
 impl MemoryStore {
     /// Returns `<data_dir>/memory.db` (portable `airlock-data/memory.db` or `~/.smart-tauri-hub/memory.db`).

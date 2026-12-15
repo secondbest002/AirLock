@@ -443,7 +443,7 @@ fn build_entry(file: &ScannedFile) -> RepoMapEntry {
 fn extract_symbol_ident(label: &str) -> Option<&str> {
     let raw = label.split_whitespace().last()?;
     let ident = raw
-        .rsplit(|c| c == ':' || c == '.')
+        .rsplit([':', '.'])
         .next()
         .unwrap_or(raw)
         .trim();

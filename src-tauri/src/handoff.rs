@@ -2646,9 +2646,9 @@ mod tests {
             ledger
                 .record_verification(
                     &dir,
-                    &format!("check-{i:02}"),
-                    &format!("Claim {i} {}", "detail ".repeat(40)),
-                    &format!("cargo test --test suite_{i} {}", "--flag ".repeat(30)),
+                    format!("check-{i:02}"),
+                    format!("Claim {i} {}", "detail ".repeat(40)),
+                    format!("cargo test --test suite_{i} {}", "--flag ".repeat(30)),
                     &["a.rs".to_string()],
                     exit,
                     &"failure output line ".repeat(40),
