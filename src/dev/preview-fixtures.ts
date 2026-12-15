@@ -1452,7 +1452,7 @@ export function createPreviewState(preset: PreviewPreset = "populated"): Preview
       {
         pack_id: "code",
         display_name: "CodeAir",
-        version: "0.16.0",
+        version: "0.16.1",
         runtime_kind: "first_party_native",
         ui_kind: "native_shell_view",
         nav_group: "apps",
