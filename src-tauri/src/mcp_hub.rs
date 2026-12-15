@@ -613,11 +613,9 @@ impl McpHubManager {
         let mut resident: Vec<(String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>)> =
             Vec::new();
         for (id, last_used, stdio_arc) in candidates {
-            if let Ok(guard) = stdio_arc.try_lock() {
-                if guard.is_some() {
-                    drop(guard);
-                    resident.push((id, last_used, stdio_arc));
-                }
+            let is_resident = stdio_arc.try_lock().map(|g| g.is_some()).unwrap_or(false);
+            if is_resident {
+                resident.push((id, last_used, stdio_arc));
             }
         }
 
@@ -1833,6 +1831,7 @@ rl.on("line", (line) => {
             stderr_tail: Arc::new(Mutex::new(Vec::new())),
             next_id: 1,
             stream_dirty: false,
+            _containment: None,
         };
 
         let hub = McpHubManager::default();
@@ -2100,6 +2099,7 @@ rl.on("line", (line) => {
             stderr_tail: Arc::new(Mutex::new(Vec::new())),
             next_id: 1,
             stream_dirty: false,
+            _containment: None,
         };
 
         let temp_dir = std::env::temp_dir().join("airlock_stdio_overall_deadline_test");
