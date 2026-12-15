@@ -483,7 +483,7 @@ describe("Wave 2 Rewired Features", () => {
 
     expect(dialog.hasAttribute("open")).toBe(false);
     renderBridgeView(snap, onSnapshot);
-    expect(document.querySelector(".oauth-scope-pill")?.textContent).toBe("READ-ONLY");
+    expect(document.querySelector(".oauth-scope-pill")?.textContent).toBe("Read-only");
   });
 
   it("renders Staged Skill Drafts, blocks critical approve, and invokes approve/reject", async () => {
