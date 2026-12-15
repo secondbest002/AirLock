@@ -995,7 +995,15 @@ async fn execute_tool_core(
 ) -> ToolOutput {
     let effective_source: &str = source;
     let is_webmcp_origin = crate::handoff::is_webmcp_source(effective_source);
-    let args_snapshot = if (source == "WebMCP" && session_id.is_some()) || is_webmcp_origin {
+    let track_harness = is_webmcp_origin
+        || source == "WebMCP"
+        || source == "Stdio"
+        || matches!(
+            execution_mode,
+            crate::config::WebMcpExecutionMode::Accuracy
+                | crate::config::WebMcpExecutionMode::Hardcore
+        );
+    let args_snapshot = if track_harness {
         Some(args.clone())
     } else {
         None
@@ -1004,6 +1012,7 @@ async fn execute_tool_core(
     let mut out = execute_tool_core_inner(
         state,
         effective_source,
+        session_id,
         tool_name,
         args,
         pinned_ws,
@@ -1037,7 +1046,14 @@ async fn execute_tool_core(
         }
     }
 
-    if source == "WebMCP" {
+    if source == "WebMCP"
+        || source == "Stdio"
+        || matches!(
+            execution_mode,
+            crate::config::WebMcpExecutionMode::Accuracy
+                | crate::config::WebMcpExecutionMode::Hardcore
+        )
+    {
         if let Some(ref args_ref) = args_snapshot {
             let req_ws = args_ref.get("workspace").and_then(|v| v.as_str());
             let is_multi_ws = state
@@ -1069,8 +1085,9 @@ async fn execute_tool_core(
             };
             state
                 .webmcp_harness
-                .after_tool_call_with_context(
+                .after_tool_call_for_source(
                     state,
+                    source,
                     session_id,
                     ws_opt.as_ref(),
                     tool_name,
@@ -1089,6 +1106,7 @@ async fn execute_tool_core(
 async fn execute_tool_core_inner(
     state: &AppState,
     source: &str,
+    session_id: Option<&str>,
     tool_name: &str,
     args: Value,
     pinned_ws: Option<&str>,
@@ -1289,106 +1307,127 @@ async fn execute_tool_core_inner(
     {
         Err(err) => Err(err),
         Ok(()) => {
-            // Command tools and verify-capable edits manage locking narrowly or run async background jobs;
-            // holding workspace_write_lock across 18s auto-promote waits would starve concurrent sessions into 32s timeouts.
-            let _ws_write_guard = if !is_ro
-                && !matches!(
+            if let Err(err) = state
+                .webmcp_harness
+                .before_tool_call(
+                    state,
+                    source,
+                    session_id,
+                    Some(&ws),
                     tool_name,
-                    "upsert_artifact"
-                        | "request_plan_approval"
-                        | "run_command"
-                        | "run_command_compressed"
-                        | "start_command_job"
-                        | "multi_surgical_edit"
-                        | "patch_and_verify"
-                        | "dap_debug"
-                        | "pty_session"
-                ) {
-                Some(
-                    state
-                        .workspace_write_lock(&ws.id)
-                        .await
-                        .lock_owned()
-                        .await,
+                    &args,
+                    execution_mode,
+                    tool_pack,
                 )
+                .await
+            {
+                Err(err)
             } else {
-                None
-            };
-            match tool_name {
-                "project_overview" => {
-                    fs_tools::exec_project_overview(state, source, &ws, &args).await
-                }
-                "smart_search" => fs_tools::exec_smart_search(state, source, &ws, &args).await,
-                "read_file_range" => {
-                    fs_tools::exec_read_file_range(state, source, &ws, req_ws, pinned_ws, &args)
+                // Command tools and verify-capable edits manage locking narrowly or run async background jobs;
+                // holding workspace_write_lock across 18s auto-promote waits would starve concurrent sessions into 32s timeouts.
+                let _ws_write_guard = if !is_ro
+                    && !matches!(
+                        tool_name,
+                        "upsert_artifact"
+                            | "request_plan_approval"
+                            | "run_command"
+                            | "run_command_compressed"
+                            | "start_command_job"
+                            | "multi_surgical_edit"
+                            | "patch_and_verify"
+                            | "dap_debug"
+                            | "pty_session"
+                    )
+                {
+                    Some(
+                        state
+                            .workspace_write_lock(&ws.id)
+                            .await
+                            .lock_owned()
+                            .await,
+                    )
+                } else {
+                    None
+                };
+                match tool_name {
+                    "project_overview" => {
+                        fs_tools::exec_project_overview(state, source, &ws, &args).await
+                    }
+                    "smart_search" => fs_tools::exec_smart_search(state, source, &ws, &args).await,
+                    "read_file_range" => {
+                        fs_tools::exec_read_file_range(state, source, &ws, req_ws, pinned_ws, &args)
+                            .await
+                    }
+                    "batch_inspect" => {
+                        fs_tools::exec_batch_inspect_with_mode(
+                            state,
+                            source,
+                            &ws,
+                            req_ws,
+                            pinned_ws,
+                            &args,
+                            execution_mode,
+                        )
                         .await
+                    }
+                    "surgical_edit" => fs_tools::exec_surgical_edit(state, source, &ws, &args).await,
+                    "multi_surgical_edit" => {
+                        fs_tools::exec_multi_surgical_edit(state, source, &ws, &args).await
+                    }
+                    "patch_and_verify" => {
+                        fs_tools::exec_patch_and_verify(state, source, &ws, &args).await
+                    }
+                    "run_command_compressed" => shell::exec_run_command(state, source, &ws, &args).await,
+                    "run_command" => shell::exec_run_command_unified(state, source, &ws, &args).await,
+                    "write_file_jailed" => fs_tools::exec_write_file(state, source, &ws, &args).await,
+                    "find_files" => tools_extra::exec_find_files(state, source, &ws, &args).await,
+                    "code_outline" => tools_extra::exec_code_outline(state, source, &ws, &args).await,
+                    "read_symbol" => tools_extra::exec_read_symbol(state, source, &ws, &args).await,
+                    "lsp_diagnostics" => {
+                        crate::lsp_bridge::exec_lsp_diagnostics(state, source, &ws, &args).await
+                    }
+                    "lsp_definition" => {
+                        crate::lsp_bridge::exec_lsp_definition(state, source, &ws, &args).await
+                    }
+                    "lsp_references" => {
+                        crate::lsp_bridge::exec_lsp_references(state, source, &ws, &args).await
+                    }
+                    "lsp_hover" => crate::lsp_bridge::exec_lsp_hover(state, source, &ws, &args).await,
+                    "lsp_query" => {
+                        crate::lsp_bridge::exec_lsp_query(state, source, &ws, &args).await
+                    }
+                    "session_checkpoint" => {
+                        crate::checkpoints::exec_session_checkpoint_with_mode(
+                            state,
+                            source,
+                            &ws,
+                            &args,
+                            execution_mode,
+                        )
+                        .await
+                    }
+                    "memory_ops" => exec_memory_ops(state, &ws, &args).await,
+                    "git_ops" => {
+                        tools_extra::exec_git_ops_with_mode(state, source, &ws, &args, execution_mode)
+                            .await
+                    }
+                    "file_ops" => tools_extra::exec_file_ops(state, source, &ws, &args).await,
+                    "start_command_job" => {
+                        tools_extra::exec_start_command_job(state, source, &ws, &args).await
+                    }
+                    "upsert_artifact" => {
+                        fs_tools::exec_upsert_artifact(state, source, &ws, &args).await
+                    }
+                    "request_plan_approval" => {
+                        fs_tools::exec_request_plan_approval(state, source, &ws, &args).await
+                    }
+                    "code_exec" => crate::code_mode::exec_code_exec(state, source, &ws, &args).await,
+                    "dap_debug" => crate::dap_bridge::exec_dap_debug(state, source, &ws, &args).await,
+                    "pty_session" => {
+                        crate::pty_session::exec_pty_session(state, source, &ws, &args).await
+                    }
+                    other => Err(format!("Tool tidak dikenal: {other}")),
                 }
-                "batch_inspect" => {
-                    fs_tools::exec_batch_inspect_with_mode(
-                        state,
-                        source,
-                        &ws,
-                        req_ws,
-                        pinned_ws,
-                        &args,
-                        execution_mode,
-                    )
-                    .await
-                }
-                "surgical_edit" => fs_tools::exec_surgical_edit(state, source, &ws, &args).await,
-                "multi_surgical_edit" => {
-                    fs_tools::exec_multi_surgical_edit(state, source, &ws, &args).await
-                }
-                "patch_and_verify" => {
-                    fs_tools::exec_patch_and_verify(state, source, &ws, &args).await
-                }
-                "run_command_compressed" => shell::exec_run_command(state, source, &ws, &args).await,
-                "run_command" => shell::exec_run_command_unified(state, source, &ws, &args).await,
-                "write_file_jailed" => fs_tools::exec_write_file(state, source, &ws, &args).await,
-                "find_files" => tools_extra::exec_find_files(state, source, &ws, &args).await,
-                "code_outline" => tools_extra::exec_code_outline(state, source, &ws, &args).await,
-                "read_symbol" => tools_extra::exec_read_symbol(state, source, &ws, &args).await,
-                "lsp_diagnostics" => {
-                    crate::lsp_bridge::exec_lsp_diagnostics(state, source, &ws, &args).await
-                }
-                "lsp_definition" => {
-                    crate::lsp_bridge::exec_lsp_definition(state, source, &ws, &args).await
-                }
-                "lsp_references" => {
-                    crate::lsp_bridge::exec_lsp_references(state, source, &ws, &args).await
-                }
-                "lsp_hover" => crate::lsp_bridge::exec_lsp_hover(state, source, &ws, &args).await,
-                "lsp_query" => {
-                    crate::lsp_bridge::exec_lsp_query(state, source, &ws, &args).await
-                }
-                "session_checkpoint" => {
-                    crate::checkpoints::exec_session_checkpoint_with_mode(
-                        state,
-                        source,
-                        &ws,
-                        &args,
-                        execution_mode,
-                    )
-                    .await
-                }
-                "memory_ops" => exec_memory_ops(&ws, &args).await,
-                "git_ops" => tools_extra::exec_git_ops(state, source, &ws, &args).await,
-                "file_ops" => tools_extra::exec_file_ops(state, source, &ws, &args).await,
-                "start_command_job" => {
-                    tools_extra::exec_start_command_job(state, source, &ws, &args).await
-                }
-                "upsert_artifact" => {
-                    fs_tools::exec_upsert_artifact(state, source, &ws, &args).await
-                }
-                "request_plan_approval" => {
-                    fs_tools::exec_request_plan_approval(state, source, &ws, &args).await
-                }
-                "code_exec" => crate::code_mode::exec_code_exec(state, source, &ws, &args).await,
-                "dap_debug" => crate::dap_bridge::exec_dap_debug(state, source, &ws, &args).await,
-                "pty_session" => {
-                    crate::pty_session::exec_pty_session(state, source, &ws, &args).await
-                }
-                other => Err(format!("Tool tidak dikenal: {other}")),
             }
         }
     };
@@ -1409,14 +1448,18 @@ async fn execute_tool_core_inner(
     }
 }
 
-async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String, String> {
+async fn exec_memory_ops(
+    state: &AppState,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+) -> Result<String, String> {
     let op = args
         .get("op")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "Parameter 'op' wajib diisi untuk memory_ops (search | record | reinforce | deprecate | reflect | ledger_status | query_traces | profile_get | profile_set)."
+            "Parameter 'op' wajib diisi untuk memory_ops (search | record | reinforce | deprecate | reflect | ledger_status | ledger_waive | query_traces | profile_get | profile_set)."
                 .to_string()
         })?;
 
@@ -1424,6 +1467,7 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
     let ws_alias = ws.alias.clone();
     let ws_root = ws.canon_root.clone();
     let args_cloned = args.clone();
+    let tracker = state.verification_tracker.clone();
 
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         match op.as_str() {
@@ -1652,16 +1696,55 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
                 )?;
                 let newly_staled = ledger.refresh_stale_entries(&ws_root);
                 let summary = ledger.summarize();
+                let dirty_code_files = tracker.dirty_code_paths(&ws_root, &ws_id);
                 let payload = serde_json::json!({
                     "op": "ledger_status",
                     "workspace": ws_alias,
                     "workspace_id": ws_id,
                     "newly_staled": newly_staled,
+                    "dirty_code_files": dirty_code_files,
                     "summary": summary,
                     "entries": ledger.entries(),
                 });
                 serde_json::to_string_pretty(&payload)
                     .map_err(|e| format!("Gagal serialisasi hasil memory_ops ledger_status: {e}"))
+            }
+            "ledger_waive" => {
+                let id = args_cloned
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Parameter 'id' wajib diisi untuk op='ledger_waive'.".to_string())?;
+                let reason = args_cloned
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Parameter 'reason' wajib diisi untuk op='ledger_waive'.".to_string()
+                    })?;
+                let covered_paths: Vec<String> = args_cloned
+                    .get("covered_paths")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let entry =
+                    tracker.waive_check_entry(&ws_root, &ws_id, id, reason, &covered_paths)?;
+                let payload = serde_json::json!({
+                    "op": "ledger_waive",
+                    "workspace": ws_alias,
+                    "waived_by": "hitl_user",
+                    "entry": entry,
+                });
+                serde_json::to_string_pretty(&payload)
+                    .map_err(|e| format!("Gagal serialisasi hasil memory_ops ledger_waive: {e}"))
             }
             "query_traces" => {
                 let limit = args_cloned
@@ -1803,7 +1886,7 @@ async fn exec_memory_ops(ws: &ResolvedWorkspace, args: &Value) -> Result<String,
                     .map_err(|e| format!("Gagal serialisasi hasil memory_ops profile_set: {e}"))
             }
             other => Err(format!(
-                "Operasi memory_ops tidak dikenal: '{other}'. Gunakan: search | record | reinforce | deprecate | reflect | ledger_status | query_traces | profile_get | profile_set"
+                "Operasi memory_ops tidak dikenal: '{other}'. Gunakan: search | record | reinforce | deprecate | reflect | ledger_status | ledger_waive | query_traces | profile_get | profile_set"
             )),
         }
     })

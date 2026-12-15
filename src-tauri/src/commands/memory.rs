@@ -710,6 +710,32 @@ pub async fn memory_delete(
     .map_err(|e| format!("Task memory_delete gagal: {e}"))?
 }
 
+#[tauri::command]
+pub async fn get_circuit_breaker_status(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: Option<String>,
+) -> Result<Vec<crate::webmcp_harness::CircuitBreakerSnapshot>, String> {
+    Ok(state
+        .webmcp_harness
+        .list_breaker_snapshots(workspace_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn reset_circuit_breaker(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: Option<String>,
+) -> Result<usize, String> {
+    let trimmed = workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let count = match trimmed {
+        Some(ws_id) => state.webmcp_harness.reset_breaker_for_workspace(ws_id),
+        None => state.webmcp_harness.reset_all_breakers(),
+    };
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

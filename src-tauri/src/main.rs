@@ -351,6 +351,8 @@ fn main() {
             commands::bridge::export_settings_json,
             commands::bridge::import_settings_json,
             commands::memory::verification_ledger_list,
+            commands::memory::get_circuit_breaker_status,
+            commands::memory::reset_circuit_breaker,
             commands::memory::memory_list,
             commands::memory::memory_set_trust,
             commands::memory::memory_promote_to_skill,

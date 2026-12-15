@@ -914,13 +914,13 @@ pub fn mcp_tools_list() -> Value {
         },
         {
             "name": "memory_ops",
-            "description": "Unified procedural memory, verification ledger, and trace span operations: search, record, reinforce, deprecate, reflect (tool-less prompt or JSON ingest), ledger_status, and query_traces.",
+            "description": "Unified procedural memory, verification ledger, and trace span operations: search, record, reinforce, deprecate, reflect (tool-less prompt or JSON ingest), ledger_status, ledger_waive (Always HITL), and query_traces.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "op": {
                         "type": "string",
-                        "enum": ["search", "record", "reinforce", "deprecate", "reflect", "ledger_status", "query_traces"],
+                        "enum": ["search", "record", "reinforce", "deprecate", "reflect", "ledger_status", "ledger_waive", "query_traces"],
                         "description": "Memory, verification ledger, or trace operation to perform"
                     },
                     "workspace": { "type": "string", "description": "Optional mounted workspace alias or ID" },
@@ -933,8 +933,9 @@ pub fn mcp_tools_list() -> Value {
                     "covered_paths": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Relative workspace file paths covered by this memory (op='record')"
+                        "description": "Relative workspace file paths covered by this memory or waiver (op='record' | 'ledger_waive')"
                     },
+                    "reason": { "type": "string", "description": "Explicit justification for op='ledger_waive' (Always HITL)" },
                     "status": { "type": "string", "description": "Optional trace status filter ('ok' | 'error' | 'reverted' | 'blocked') for op='query_traces'" },
                     "limit": { "type": "integer", "description": "Max items/rows to return (default 5 for search, 20 for query_traces/reflect)" },
                     "max_chars": { "type": "integer", "description": "Max rendered character budget for op='search' (default 600, hard-capped at 600)" },
@@ -1323,6 +1324,7 @@ pub(crate) fn requires_hitl_in_safe_edit(tool_name: &str, args: &Value, is_read_
             normalized_arg_str(args, "op", "").as_str(),
             "commit" | "worktree_remove" | "shadow_rollback"
         ),
+        "memory_ops" => normalized_arg_str(args, "op", "") == "ledger_waive",
         "dap_debug" => matches!(
             normalized_arg_str(args, "op", "").as_str(),
             "launch" | "attach"

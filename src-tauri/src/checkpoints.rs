@@ -951,65 +951,84 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
                 .map(|j| j.job_id)
                 .collect();
 
-            let strict_evidence_gate = args
+            let explicit_strict = args
                 .get("strict_evidence_gate")
-                .and_then(|v| v.as_bool())
+                .and_then(|v| v.as_bool());
+            let is_completed = status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("completed"))
                 .unwrap_or(false);
+            let mode_strict_default = matches!(
+                mode,
+                WebMcpExecutionMode::Accuracy | WebMcpExecutionMode::Hardcore
+            );
+            let enforce_strict = is_completed && explicit_strict.unwrap_or(mode_strict_default);
+            let require_coverage = is_completed && mode == WebMcpExecutionMode::Hardcore;
+            let dirty_code_paths = state
+                .verification_tracker
+                .dirty_code_paths(&ws.canon_root, &ws.id);
             let ledger_path = crate::verification_ledger::VerificationLedger::ledger_json_path(
                 &ws.canon_root,
             );
             let mut evidence_warning_line = String::new();
-            let evidence_summary = if ledger_path.is_file() {
-                match crate::verification_ledger::VerificationLedger::load_for_workspace(
-                    &ws.canon_root,
-                    &ws.id,
-                ) {
-                    Ok(mut ledger) => {
-                        let staled = ledger.refresh_stale_entries(&ws.canon_root);
-                        if !staled.is_empty() {
-                            let _ = ledger.save_to_json(&ledger_path);
-                        }
-                        let enforce_strict = strict_evidence_gate
-                            && status
-                                .as_deref()
-                                .map(|s| s.eq_ignore_ascii_case("completed"))
-                                .unwrap_or(false);
-                        match ledger.evaluate_evidence_gate(enforce_strict) {
-                            crate::verification_ledger::EvidenceGateOutcome::Block {
-                                reason,
-                                ..
-                            } => {
-                                return Err(format!("EVIDENCE_GATE_BLOCKED: {reason}"));
+            let evidence_summary =
+                if ledger_path.is_file() || (require_coverage && !dirty_code_paths.is_empty()) {
+                    let loaded = if ledger_path.is_file() {
+                        crate::verification_ledger::VerificationLedger::load_for_workspace(
+                            &ws.canon_root,
+                            &ws.id,
+                        )
+                    } else {
+                        Ok(crate::verification_ledger::VerificationLedger::new(&ws.id))
+                    };
+                    match loaded {
+                        Ok(mut ledger) => {
+                            let staled = ledger.refresh_stale_entries(&ws.canon_root);
+                            if ledger_path.is_file() && !staled.is_empty() {
+                                let _ = ledger.save_to_json(&ledger_path);
                             }
-                            crate::verification_ledger::EvidenceGateOutcome::Warn {
-                                warning,
-                                summary,
-                            } => {
-                                evidence_warning_line = format!("\n{warning}");
-                                if summary.is_empty() {
-                                    None
-                                } else {
-                                    Some(summary)
+                            match ledger.evaluate_evidence_gate_for_paths(
+                                enforce_strict,
+                                &dirty_code_paths,
+                                require_coverage,
+                            ) {
+                                crate::verification_ledger::EvidenceGateOutcome::Block {
+                                    reason,
+                                    ..
+                                } => {
+                                    return Err(format!("EVIDENCE_GATE_BLOCKED: {reason}"));
+                                }
+                                crate::verification_ledger::EvidenceGateOutcome::Warn {
+                                    warning,
+                                    summary,
+                                } => {
+                                    evidence_warning_line = format!("\n{warning}");
+                                    if summary.is_empty() {
+                                        None
+                                    } else {
+                                        Some(summary)
+                                    }
+                                }
+                                crate::verification_ledger::EvidenceGateOutcome::Allow {
+                                    summary,
+                                } => {
+                                    if summary.is_empty() {
+                                        None
+                                    } else {
+                                        Some(summary)
+                                    }
                                 }
                             }
-                            crate::verification_ledger::EvidenceGateOutcome::Allow { summary } => {
-                                if summary.is_empty() {
-                                    None
-                                } else {
-                                    Some(summary)
-                                }
-                            }
+                        }
+                        Err(e) => {
+                            evidence_warning_line =
+                                format!("\n[EVIDENCE_WARNING] Failed to load verification ledger: {e}");
+                            None
                         }
                     }
-                    Err(e) => {
-                        evidence_warning_line =
-                            format!("\n[EVIDENCE_WARNING] Failed to load verification ledger: {e}");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
 
             let updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
             let mut cp = SessionCheckpoint {

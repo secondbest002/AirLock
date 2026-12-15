@@ -120,6 +120,8 @@ pub(crate) fn is_handoff_ignored_rel(rel: &str) -> bool {
     norm == ".airlock/handoff.md"
         || norm == ".airlock/handoff"
         || norm.starts_with(".airlock/handoff/")
+        || norm == ".airlock/verification-ledger.json"
+        || norm == ".airlock/verification-ledger.json.tmp"
 }
 
 pub(crate) fn workspace_has_handoff(ws: &ResolvedWorkspace) -> bool {

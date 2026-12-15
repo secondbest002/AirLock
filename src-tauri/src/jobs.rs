@@ -518,6 +518,10 @@ async fn register_and_watch_managed_job(
         Arc<crate::handoff::HandoffCoordinator>,
         crate::workspace::ResolvedWorkspace,
     )>,
+    verification_ctx: Option<(
+        crate::verification_ledger::VerificationTracker,
+        crate::verification_ledger::VerificationRunSnapshot,
+    )>,
 ) -> (JobSummary, watch::Receiver<bool>) {
     let pid = child.id();
     let containment_guard = crate::os_sandbox::attach_child_containment(pid, Some(2048), Some(64));
@@ -620,6 +624,20 @@ async fn register_and_watch_managed_job(
         if let Some(sum) = updated_summary {
             emit_job_update(&app_handle, &sum);
         }
+        if let Some((tracker, snap)) = verification_ctx {
+            if matches!(
+                final_status,
+                JobStatus::Completed | JobStatus::Failed | JobStatus::TimedOut
+            ) {
+                let excerpt = capture_snapshot
+                    .as_ref()
+                    .map(|(_, _, lines)| lines.join("\n"))
+                    .unwrap_or_default();
+                tracker
+                    .record_run_outcome_async(snap, exit_code, excerpt)
+                    .await;
+            }
+        }
         if let Some(ws_id) = capture_workspace_id {
             if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
                 spawn_best_effort_job_capture(
@@ -680,6 +698,7 @@ pub async fn start_direct_command_job(
         effective_timeout,
         None,
         None,
+        None,
     )
     .await)
 }
@@ -693,6 +712,30 @@ pub async fn start_job_for_source(
     workspace_alias: Option<String>,
     source: Option<String>,
 ) -> Result<(JobSummary, watch::Receiver<bool>), String> {
+    start_job_for_source_with_verify(
+        state,
+        root,
+        command,
+        label,
+        timeout_secs,
+        workspace_alias,
+        source,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_job_for_source_with_verify(
+    state: &AppState,
+    root: &Path,
+    command: &str,
+    label: Option<String>,
+    timeout_secs: u64,
+    workspace_alias: Option<String>,
+    source: Option<String>,
+    explicit_verify_paths: Option<&[String]>,
+) -> Result<(JobSummary, watch::Receiver<bool>), String> {
     let (cmd_policy, cmd_allowlist) = state.command_policy_and_allowlist().await;
     validate_command_with_policy(command, &cmd_policy, &cmd_allowlist)?;
     crate::os_sandbox::validate_command_escape_targets(command)?;
@@ -704,6 +747,18 @@ pub async fn start_job_for_source(
         Some((_, ws)) => ws.id.clone(),
         None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
     };
+
+    let verification_ctx = state
+        .verification_tracker
+        .snapshot_for_command_async(
+            root.to_path_buf(),
+            capture_workspace_id.clone(),
+            command.to_string(),
+            explicit_verify_paths.map(|p| p.to_vec()),
+            explicit_verify_paths.is_some(),
+        )
+        .await
+        .map(|snap| (state.verification_tracker.clone(), snap));
 
     let mut cmd = build_shell_command(root, command);
 
@@ -721,6 +776,7 @@ pub async fn start_job_for_source(
         effective_timeout,
         Some(capture_workspace_id),
         handoff_ctx,
+        verification_ctx,
     )
     .await)
 }
@@ -757,6 +813,30 @@ pub async fn start_pipeline_job_for_source(
     workspace_alias: Option<String>,
     source: Option<String>,
 ) -> Result<(JobSummary, watch::Receiver<bool>), String> {
+    start_pipeline_job_for_source_with_verify(
+        state,
+        root,
+        commands,
+        label,
+        timeout_secs,
+        workspace_alias,
+        source,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_pipeline_job_for_source_with_verify(
+    state: &AppState,
+    root: &Path,
+    commands: &[String],
+    label: Option<String>,
+    timeout_secs: u64,
+    workspace_alias: Option<String>,
+    source: Option<String>,
+    explicit_verify_paths: Option<&[String]>,
+) -> Result<(JobSummary, watch::Receiver<bool>), String> {
     if commands.is_empty() {
         return Err("Pipeline 'commands' tidak boleh kosong.".to_string());
     }
@@ -780,7 +860,7 @@ pub async fn start_pipeline_job_for_source(
     }
 
     if validated_steps.len() == 1 {
-        return start_job_for_source(
+        return start_job_for_source_with_verify(
             state,
             root,
             &validated_steps[0],
@@ -788,6 +868,7 @@ pub async fn start_pipeline_job_for_source(
             timeout_secs,
             workspace_alias,
             source,
+            explicit_verify_paths,
         )
         .await;
     }
@@ -798,6 +879,19 @@ pub async fn start_pipeline_job_for_source(
         Some((_, ws)) => ws.id.clone(),
         None => resolve_job_workspace_id(state, workspace_alias.as_deref()).await,
     };
+
+    let full_cmd = validated_steps.join(" && ");
+    let verification_ctx = state
+        .verification_tracker
+        .snapshot_for_command_async(
+            root.to_path_buf(),
+            capture_workspace_id.clone(),
+            full_cmd.clone(),
+            explicit_verify_paths.map(|p| p.to_vec()),
+            explicit_verify_paths.is_some(),
+        )
+        .await
+        .map(|snap| (state.verification_tracker.clone(), snap));
 
     let effective_timeout = timeout_secs.clamp(5, 1800);
     let token = AppState::generate_token();
@@ -810,7 +904,7 @@ pub async fn start_pipeline_job_for_source(
 
     let managed = ManagedJob {
         job_id: job_id.clone(),
-        command: validated_steps.join(" && "),
+        command: full_cmd,
         label,
         workspace_alias,
         mcp_task_id,
@@ -1005,6 +1099,20 @@ pub async fn start_pipeline_job_for_source(
         };
         if let Some(sum) = updated_summary {
             emit_job_update(&app_handle, &sum);
+        }
+        if let Some((tracker, snap)) = verification_ctx {
+            if matches!(
+                final_status,
+                JobStatus::Completed | JobStatus::Failed | JobStatus::TimedOut
+            ) {
+                let excerpt = capture_snapshot
+                    .as_ref()
+                    .map(|(_, _, lines)| lines.join("\n"))
+                    .unwrap_or_default();
+                tracker
+                    .record_run_outcome_async(snap, final_exit_code, excerpt)
+                    .await;
+            }
         }
         if let Some((cmd_owned, duration_ms, tail_lines)) = capture_snapshot {
             spawn_best_effort_job_capture(

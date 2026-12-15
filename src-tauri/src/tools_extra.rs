@@ -458,11 +458,29 @@ fn sanitize_worktree_slug(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+#[allow(dead_code)]
 pub async fn exec_git_ops(
     state: &AppState,
     source: &str,
     ws: &ResolvedWorkspace,
     args: &Value,
+) -> Result<String, String> {
+    exec_git_ops_with_mode(
+        state,
+        source,
+        ws,
+        args,
+        crate::config::WebMcpExecutionMode::Chat,
+    )
+    .await
+}
+
+pub async fn exec_git_ops_with_mode(
+    state: &AppState,
+    source: &str,
+    ws: &ResolvedWorkspace,
+    args: &Value,
+    execution_mode: crate::config::WebMcpExecutionMode,
 ) -> Result<String, String> {
     let root = &ws.canon_root;
     let op = args
@@ -635,6 +653,54 @@ pub async fn exec_git_ops(
                 .filter(|s| !s.is_empty())
                 .ok_or("Argumen 'message' wajib diisi untuk git_ops commit.")?;
             let pre_diag = crate::hooks::run_pre_commit_hooks(state, ws).await?;
+            if matches!(
+                execution_mode,
+                crate::config::WebMcpExecutionMode::Accuracy
+                    | crate::config::WebMcpExecutionMode::Hardcore
+            ) {
+                let staged_code_files: Vec<String> =
+                    match crate::process_util::run_git_command_bounded(
+                        root,
+                        &["diff", "--cached", "--name-only"],
+                        true,
+                        5,
+                    )
+                    .await
+                    {
+                        Ok((0, stdout, _)) => stdout
+                            .lines()
+                            .map(crate::verification_ledger::normalize_rel_path)
+                            .filter(|p| crate::verification_ledger::is_verifiable_code_path(p))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                if !staged_code_files.is_empty() {
+                    let require_coverage =
+                        execution_mode == crate::config::WebMcpExecutionMode::Hardcore;
+                    let ledger_path =
+                        crate::verification_ledger::VerificationLedger::ledger_json_path(root);
+                    let mut ledger = if ledger_path.is_file() {
+                        crate::verification_ledger::VerificationLedger::load_for_workspace(
+                            root, &ws.id,
+                        )?
+                    } else {
+                        crate::verification_ledger::VerificationLedger::new(&ws.id)
+                    };
+                    let staled = ledger.refresh_stale_entries(root);
+                    if ledger_path.is_file() && !staled.is_empty() {
+                        let _ = ledger.save_to_json(&ledger_path);
+                    }
+                    if let crate::verification_ledger::EvidenceGateOutcome::Block { reason, .. } =
+                        ledger.evaluate_evidence_gate_for_paths(
+                            true,
+                            &staged_code_files,
+                            require_coverage,
+                        )
+                    {
+                        return Err(format!("EVIDENCE_GATE_BLOCKED (git_ops commit): {reason}"));
+                    }
+                }
+            }
             if let Some(diag) = pre_diag {
                 git_args.push("commit".to_string());
                 git_args.push("-m".to_string());
@@ -865,6 +931,11 @@ pub async fn exec_file_ops(
                     0,
                 )
                 .await;
+            state.verification_tracker.record_mutated_paths(
+                root,
+                &ws.id,
+                &[rel_path.to_string()],
+            );
             Ok(summary)
         }
         "move" => {
@@ -920,6 +991,11 @@ pub async fn exec_file_ops(
                     0,
                 )
                 .await;
+            state.verification_tracker.record_mutated_paths(
+                root,
+                &ws.id,
+                &[rel_path.to_string(), dest_rel.to_string()],
+            );
             Ok(summary)
         }
         other => Err(format!("Action file_ops tidak dikenal: {other}")),

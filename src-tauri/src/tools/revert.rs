@@ -131,6 +131,17 @@ impl PreparedRevert {
             | PreparedRevert::Noop { rel_path } => rel_path,
         }
     }
+
+    fn mutated_paths(&self) -> Vec<String> {
+        match self {
+            PreparedRevert::MoveBack {
+                rel_path, orig_rel, ..
+            } => vec![rel_path.clone(), orig_rel.clone()],
+            PreparedRevert::RestoreFile { rel_path, .. }
+            | PreparedRevert::RemoveNewFile { rel_path, .. } => vec![rel_path.clone()],
+            PreparedRevert::Noop { .. } => Vec::new(),
+        }
+    }
 }
 
 fn prepare_revert_entry(
@@ -327,10 +338,28 @@ async fn revert_audit_entry_inner(
     let prepared = prepare_revert_entry(state, entry, &root, force, &mut simulated_files)?;
     apply_prepared_revert(&prepared)?;
     let msg = format!("Berhasil revert perubahan pada {}.", prepared.rel_path());
+    let mutated_paths = prepared.mutated_paths();
 
     entry.reverted = true;
     state.snapshot_store.save_audit_entries(&logs);
     drop(logs);
+    if !mutated_paths.is_empty() {
+        let ws_id = match entry_ws_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => {
+                let def = state.default_workspace_id.read().await.clone();
+                if def.trim().is_empty() {
+                    "default".to_string()
+                } else {
+                    def
+                }
+            }
+        };
+        state
+            .verification_tracker
+            .record_mutated_paths(&root, &ws_id, &mutated_paths);
+        state.webmcp_harness.reset_breaker_for_workspace(&ws_id);
+    }
     state.emit_dashboard().await;
 
     if sync_handoff {
@@ -385,37 +414,65 @@ pub async fn revert_audit_group(
     }
 
     // Resolve all entry workspace roots before acquiring the write lock.
-    let mut resolved_roots: Vec<(String, PathBuf)> = Vec::with_capacity(targets.len());
+    let mut resolved_roots: Vec<(String, PathBuf, Option<String>)> = Vec::with_capacity(targets.len());
     for (id, ws_root, ws_id) in targets {
-        let root = resolve_entry_root(state, ws_root, ws_id).await?;
-        resolved_roots.push((id, root));
+        let root = resolve_entry_root(state, ws_root, ws_id.clone()).await?;
+        resolved_roots.push((id, root, ws_id));
     }
 
     let count = resolved_roots.len();
+    let mut mutated_batches: Vec<(PathBuf, Option<String>, Vec<String>)> = Vec::with_capacity(count);
     {
         let mut logs = state.audit_logs.write().await;
 
         // Phase 1 (Pre-flight): validate EVERY entry in the group before mutating disk or state,
         // simulating reverse-chronological file transitions for multi-edit entries on the same file.
         let mut simulated_files = std::collections::HashMap::new();
-        let mut prepared_batch: Vec<(String, PreparedRevert)> = Vec::with_capacity(count);
-        for (id, root) in &resolved_roots {
+        let mut prepared_batch: Vec<(String, PathBuf, Option<String>, PreparedRevert)> =
+            Vec::with_capacity(count);
+        for (id, root, ws_id) in &resolved_roots {
             let entry = logs
                 .iter()
                 .find(|e| e.id == *id)
                 .ok_or_else(|| format!("Entri audit '{id}' tidak ditemukan."))?;
             let prep = prepare_revert_entry(state, entry, root, force, &mut simulated_files)?;
-            prepared_batch.push((id.clone(), prep));
+            prepared_batch.push((id.clone(), root.clone(), ws_id.clone(), prep));
         }
 
         // Phase 2 (Apply): all entries validated cleanly; apply disk changes and mark reverted.
-        for (id, prep) in &prepared_batch {
+        for (id, root, ws_id, prep) in &prepared_batch {
             apply_prepared_revert(prep)?;
+            let paths = prep.mutated_paths();
+            if !paths.is_empty() {
+                mutated_batches.push((root.clone(), ws_id.clone(), paths));
+            }
             if let Some(entry) = logs.iter_mut().find(|e| e.id == *id) {
                 entry.reverted = true;
             }
         }
         state.snapshot_store.save_audit_entries(&logs);
+    }
+
+    if !mutated_batches.is_empty() {
+        let fallback_ws_id = {
+            let def = state.default_workspace_id.read().await.clone();
+            if def.trim().is_empty() {
+                "default".to_string()
+            } else {
+                def
+            }
+        };
+        for (root, ws_id_opt, paths) in mutated_batches {
+            let ws_id = ws_id_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&fallback_ws_id);
+            state
+                .verification_tracker
+                .record_mutated_paths(&root, ws_id, &paths);
+            state.webmcp_harness.reset_breaker_for_workspace(ws_id);
+        }
     }
 
     state.emit_dashboard().await;
@@ -632,27 +689,42 @@ pub async fn restore_workspace_to_point(
     }
 
     let count = resolved_roots.len();
+    let mut mutated_batches: Vec<(PathBuf, Vec<String>)> = Vec::with_capacity(count);
     {
         let mut logs = state.audit_logs.write().await;
         let mut simulated_files = std::collections::HashMap::new();
-        let mut prepared_batch: Vec<(String, PreparedRevert)> = Vec::with_capacity(count);
+        let mut prepared_batch: Vec<(String, PathBuf, PreparedRevert)> =
+            Vec::with_capacity(count);
         for (id, root) in &resolved_roots {
             let entry = logs
                 .iter()
                 .find(|e| e.id == *id)
                 .ok_or_else(|| format!("Entri audit '{id}' tidak ditemukan."))?;
             let prep = prepare_revert_entry(state, entry, root, force, &mut simulated_files)?;
-            prepared_batch.push((id.clone(), prep));
+            prepared_batch.push((id.clone(), root.clone(), prep));
         }
 
-        for (id, prep) in &prepared_batch {
+        for (id, root, prep) in &prepared_batch {
             apply_prepared_revert(prep)?;
+            let paths = prep.mutated_paths();
+            if !paths.is_empty() {
+                mutated_batches.push((root.clone(), paths));
+            }
             if let Some(entry) = logs.iter_mut().find(|e| e.id == *id) {
                 entry.reverted = true;
             }
         }
         state.snapshot_store.save_audit_entries(&logs);
     }
+
+    for (root, paths) in mutated_batches {
+        state
+            .verification_tracker
+            .record_mutated_paths(&root, &point.workspace_id, &paths);
+    }
+    state
+        .webmcp_harness
+        .reset_breaker_for_workspace(&point.workspace_id);
 
     state.emit_dashboard().await;
     Ok(format!(

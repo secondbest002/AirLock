@@ -1881,3 +1881,445 @@ async fn test_to_mcp_content_json_and_webmcp_image_guard() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_passive_verification_ledger_end_to_end_edit_verify_stale_reverify() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_passive_ledger_e2e_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(temp_dir.join("src")).unwrap();
+    let app_file = temp_dir.join("src").join("app.ts");
+    fs::write(&app_file, "export const version = 1;\n").unwrap();
+
+    let state = AppState::new(temp_dir.clone());
+    *state.guardrail_mode.write().await = "autonomous".to_string();
+    let ledger_path = crate::verification_ledger::VerificationLedger::ledger_json_path(&temp_dir);
+
+    // 1. Pure surgical_edit must NOT create .airlock/verification-ledger.json
+    let edit1 = execute_tool(
+        &state,
+        "Test",
+        "surgical_edit",
+        json!({
+            "path": "src/app.ts",
+            "edits": [{ "search": "version = 1", "replace": "version = 2" }]
+        }),
+    )
+    .await;
+    assert!(!edit1.is_error, "surgical_edit failed: {}", edit1.text);
+    assert!(
+        !ledger_path.exists(),
+        "Pure edit must not create verification-ledger.json prematurely"
+    );
+
+    // Non-verification run_command must also NOT create verification-ledger.json
+    let noop_cmd = execute_tool(
+        &state,
+        "Test",
+        "run_command_compressed",
+        json!({ "command": "echo noop_check" }),
+    )
+    .await;
+    assert!(!noop_cmd.is_error, "echo command failed: {}", noop_cmd.text);
+    assert!(
+        !ledger_path.exists(),
+        "Unclassified echo command must not create verification-ledger.json"
+    );
+
+    // 2. patch_and_verify records Pass entry covering src/app.ts
+    let verify1 = execute_tool(
+        &state,
+        "Test",
+        "patch_and_verify",
+        json!({
+            "path": "src/app.ts",
+            "edits": [{ "search": "version = 2", "replace": "version = 3" }],
+            "verify_command": "echo verify_ok"
+        }),
+    )
+    .await;
+    assert!(!verify1.is_error, "patch_and_verify failed: {}", verify1.text);
+    assert!(ledger_path.is_file(), "patch_and_verify should create ledger");
+
+    let ledger_after_verify1 =
+        crate::verification_ledger::VerificationLedger::load_for_workspace(&temp_dir, "default")
+            .unwrap();
+    assert_eq!(ledger_after_verify1.entries().len(), 1);
+    let (check_id, entry1) = ledger_after_verify1.entries().iter().next().unwrap();
+    assert_eq!(
+        entry1.status,
+        crate::verification_ledger::VerificationStatus::Pass
+    );
+    assert_eq!(entry1.covered_paths, vec!["src/app.ts".to_string()]);
+    let check_id = check_id.clone();
+
+    // 3. Subsequent surgical_edit marks the entry Stale automatically and surfaces in memory_ops
+    let edit2 = execute_tool(
+        &state,
+        "Test",
+        "surgical_edit",
+        json!({
+            "path": "src/app.ts",
+            "edits": [{ "search": "version = 3", "replace": "version = 4" }]
+        }),
+    )
+    .await;
+    assert!(!edit2.is_error, "second surgical_edit failed: {}", edit2.text);
+
+    let ledger_status_out = execute_tool(
+        &state,
+        "Test",
+        "memory_ops",
+        json!({ "op": "ledger_status" }),
+    )
+    .await;
+    assert!(
+        !ledger_status_out.is_error,
+        "ledger_status failed: {}",
+        ledger_status_out.text
+    );
+    let status_json: serde_json::Value = serde_json::from_str(&ledger_status_out.text).unwrap();
+    let stale_checks = status_json["summary"]["stale_checks"].as_array().unwrap();
+    assert_eq!(stale_checks.len(), 1);
+    assert_eq!(stale_checks[0].as_str(), Some(check_id.as_str()));
+
+    // 4. Re-running patch_and_verify with the same command updates the same deterministic check_id back to Pass
+    let verify2 = execute_tool(
+        &state,
+        "Test",
+        "patch_and_verify",
+        json!({
+            "path": "src/app.ts",
+            "edits": [{ "search": "version = 4", "replace": "version = 5" }],
+            "verify_command": "echo verify_ok"
+        }),
+    )
+    .await;
+    assert!(!verify2.is_error, "second patch_and_verify failed: {}", verify2.text);
+
+    let ledger_after_verify2 =
+        crate::verification_ledger::VerificationLedger::load_for_workspace(&temp_dir, "default")
+            .unwrap();
+    assert_eq!(
+        ledger_after_verify2.entries().len(),
+        1,
+        "Deterministic check_id should update in-place without duplicates"
+    );
+    assert_eq!(
+        ledger_after_verify2.get(&check_id).unwrap().status,
+        crate::verification_ledger::VerificationStatus::Pass
+    );
+
+    // 5. Reverting the patch_and_verify edit flips the entry back to Stale
+    let last_revertable_id = state
+        .audit_logs
+        .read()
+        .await
+        .iter()
+        .rev()
+        .find(|e| e.can_revert && !e.reverted)
+        .unwrap()
+        .id
+        .clone();
+    revert_audit_entry(&state, &last_revertable_id, false)
+        .await
+        .unwrap();
+
+    let ledger_after_revert =
+        crate::verification_ledger::VerificationLedger::load_for_workspace(&temp_dir, "default")
+            .unwrap();
+    assert_eq!(
+        ledger_after_revert.get(&check_id).unwrap().status,
+        crate::verification_ledger::VerificationStatus::Stale
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_phase2_hardcore_checkpoint_and_git_commit_evidence_gate_with_hitl_waiver() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_phase2_evidence_gate_e2e_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(temp_dir.join("src")).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(&temp_dir);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.output().expect("git command");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@airlock.local"]);
+    run_git(&["config", "user.name", "AirLock Test"]);
+    fs::write(temp_dir.join("README.md"), "init\n").unwrap();
+    fs::write(temp_dir.join("src").join("core.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+    run_git(&["add", "README.md", "src/core.rs"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    *state.guardrail_mode.write().await = "autonomous".to_string();
+
+    // 1. Edit verifiable code file src/core.rs in Hardcore mode
+    let edit = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "surgical_edit",
+        json!({
+            "path": "src/core.rs",
+            "edits": [{ "search": "{ 1 }", "replace": "{ 2 }" }]
+        }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(!edit.is_error, "surgical_edit failed: {}", edit.text);
+
+    // 2. Hardcore blocks session_checkpoint(status="completed") without verification/waiver
+    let blocked_cp = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "session_checkpoint",
+        json!({
+            "op": "save",
+            "status": "completed",
+            "goal": "Ship core change"
+        }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(blocked_cp.is_error);
+    assert!(
+        blocked_cp.text.contains("EVIDENCE_GATE_BLOCKED")
+            && blocked_cp.text.contains("src/core.rs"),
+        "got:\n{}",
+        blocked_cp.text
+    );
+
+    // 3. Stage src/core.rs and attempt git_ops commit in Hardcore mode -> blocked
+    let add_out = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "git_ops",
+        json!({ "op": "add", "path": "src/core.rs" }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(!add_out.is_error, "git add failed: {}", add_out.text);
+
+    let blocked_commit = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "git_ops",
+        json!({ "op": "commit", "message": "feat: update core" }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(blocked_commit.is_error);
+    assert!(
+        blocked_commit.text.contains("EVIDENCE_GATE_BLOCKED")
+            && blocked_commit.text.contains("src/core.rs"),
+        "got:\n{}",
+        blocked_commit.text
+    );
+
+    // 4. memory_ops(op="ledger_waive") enforces Always-HITL even in autonomous guardrail mode
+    let state_bg = Arc::clone(&state);
+    let waive_task = tokio::spawn(async move {
+        execute_tool_with_webmcp_context(
+            state_bg,
+            "WebMCP",
+            "memory_ops",
+            json!({
+                "op": "ledger_waive",
+                "id": "ci-rust",
+                "reason": "Deferred to GitHub Actions CI",
+                "covered_paths": ["src/core.rs"]
+            }),
+            None,
+            None,
+            Some("sess-phase2"),
+            crate::config::WebMcpExecutionMode::Hardcore,
+        )
+        .await
+    });
+
+    let mut saw_pending = false;
+    for _ in 0..40 {
+        let ids: Vec<String> = state
+            .pending_tool_approvals
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect();
+        if !ids.is_empty() {
+            saw_pending = true;
+            for id in ids {
+                let _ = resolve_tool_approval(&state, &id, ToolApprovalDecision::ApproveOnce).await;
+            }
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_pending, "ledger_waive must trigger HITL even in autonomous mode");
+
+    let waive_out = waive_task.await.unwrap();
+    assert!(!waive_out.is_error, "ledger_waive failed: {}", waive_out.text);
+    assert!(waive_out.text.contains("hitl_user"));
+
+    // 5. After HITL waiver, both session_checkpoint(completed) and git_ops commit succeed
+    let ok_cp = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "session_checkpoint",
+        json!({
+            "op": "save",
+            "status": "completed",
+            "goal": "Ship core change"
+        }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(!ok_cp.is_error, "checkpoint should pass after waiver: {}", ok_cp.text);
+
+    let ok_commit = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "WebMCP",
+        "git_ops",
+        json!({ "op": "commit", "message": "feat: update core" }),
+        None,
+        None,
+        Some("sess-phase2"),
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(!ok_commit.is_error, "commit should pass after waiver: {}", ok_commit.text);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_phase3_circuit_breaker_blocks_mutative_tools_on_stdio_and_unlocks_on_revert() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_phase3_stdio_breaker_e2e_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(temp_dir.join("src")).unwrap();
+    fs::write(temp_dir.join("src").join("loop.ts"), "export const step = 0;\n").unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    *state.guardrail_mode.write().await = "autonomous".to_string();
+
+    for i in 1..=3 {
+        let out = execute_tool_with_webmcp_context(
+            Arc::clone(&state),
+            "Stdio",
+            "surgical_edit",
+            json!({
+                "path": "src/loop.ts",
+                "edits": [{ "search": format!("step = {}", i - 1), "replace": format!("step = {i}") }]
+            }),
+            None,
+            None,
+            None,
+            crate::config::WebMcpExecutionMode::Hardcore,
+        )
+        .await;
+        assert!(!out.is_error, "edit #{i} failed: {}", out.text);
+        if i == 3 {
+            assert!(
+                out.text.contains("CIRCUIT_BREAKER_TRIPPED"),
+                "3rd edit on same file in Hardcore must trip breaker, got:\n{}",
+                out.text
+            );
+        }
+    }
+
+    // 4th edit is blocked before execution
+    let blocked_edit = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "Stdio",
+        "surgical_edit",
+        json!({
+            "path": "src/loop.ts",
+            "edits": [{ "search": "step = 3", "replace": "step = 4" }]
+        }),
+        None,
+        None,
+        None,
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(blocked_edit.is_error);
+    assert!(blocked_edit.text.contains("CIRCUIT_BREAKER_TRIPPED"));
+
+    // Read-only tools stay permitted while tripped
+    let inspect_ok = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "Stdio",
+        "batch_inspect",
+        json!({ "read_slices": [{ "path": "src/loop.ts", "start_line": 1, "end_line": 10 }] }),
+        None,
+        None,
+        None,
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(!inspect_ok.is_error, "batch_inspect should stay allowed: {}", inspect_ok.text);
+
+    // Reverting the latest edit unlocks the breaker cleanly
+    let last_id = state
+        .audit_logs
+        .read()
+        .await
+        .iter()
+        .rev()
+        .find(|e| e.can_revert && !e.reverted)
+        .unwrap()
+        .id
+        .clone();
+    revert_audit_entry(&state, &last_id, false).await.unwrap();
+
+    let unlocked_edit = execute_tool_with_webmcp_context(
+        Arc::clone(&state),
+        "Stdio",
+        "surgical_edit",
+        json!({
+            "path": "src/loop.ts",
+            "edits": [{ "search": "step = 2", "replace": "step = 10" }]
+        }),
+        None,
+        None,
+        None,
+        crate::config::WebMcpExecutionMode::Hardcore,
+    )
+    .await;
+    assert!(
+        !unlocked_edit.is_error,
+        "edit after revert should succeed: {}",
+        unlocked_edit.text
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

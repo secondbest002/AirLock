@@ -502,7 +502,30 @@ async fn run_command_with_tool_name(
         .unwrap_or(18)
         .clamp(1, max_timeout);
 
-    let (exit_code, stdout, stderr) = run_shell_raw(&ws.canon_root, command, timeout_secs).await?;
+    let ver_snap = state
+        .verification_tracker
+        .snapshot_for_command_async(
+            ws.canon_root.clone(),
+            ws.id.clone(),
+            command.to_string(),
+            None,
+            false,
+        )
+        .await;
+
+    let (exit_code, stdout, stderr) = match run_shell_raw(&ws.canon_root, command, timeout_secs).await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some(snap) = ver_snap {
+                state
+                    .verification_tracker
+                    .record_run_outcome_async(snap, None, err.clone())
+                    .await;
+            }
+            return Err(err);
+        }
+    };
     let combined_raw = if stderr.is_empty() {
         stdout.clone()
     } else if stdout.is_empty() {
@@ -515,6 +538,12 @@ async fn run_command_with_tool_name(
     } else {
         compress_output(&stdout, &stderr, max_lines)
     };
+    if let Some(snap) = ver_snap {
+        state
+            .verification_tracker
+            .record_run_outcome_async(snap, Some(exit_code), compressed.clone())
+            .await;
+    }
     if let Some(tee) = write_tee_recovery_log(&ws.canon_root, &combined_raw, compressed.len()) {
         compressed.push('\n');
         compressed.push_str(&tee);

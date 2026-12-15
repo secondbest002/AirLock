@@ -1108,6 +1108,12 @@ pub(crate) async fn exec_surgical_edit(
         )
         .await;
 
+    state.verification_tracker.record_mutated_paths(
+        &ws.canon_root,
+        &ws.id,
+        &[rel_path.to_string()],
+    );
+
     let mut text = format!("{} on {rel_path}\n\n{}", prep.summary, prep.diff_text);
     append_edit_post_checks(state, source, ws, args, &[rel_path.to_string()], &mut text).await;
     Ok(text)
@@ -1179,6 +1185,11 @@ pub(crate) async fn exec_patch_and_verify(
             2,
         )
         .await;
+    state.verification_tracker.record_mutated_paths(
+        &ws.canon_root,
+        &ws.id,
+        &[rel_path.to_string()],
+    );
     drop(write_guard);
 
     let (default_promote_secs, poll_wait_secs) = {
@@ -1196,7 +1207,8 @@ pub(crate) async fn exec_patch_and_verify(
         explicit_promote.or_else(|| if source == "WebMCP" { Some(default_promote_secs) } else { None });
 
     if let Some(p_secs) = promote_secs {
-        let (summary, mut done_rx) = jobs::start_job_for_source(
+        let verify_paths = vec![rel_path.to_string()];
+        let (summary, mut done_rx) = jobs::start_job_for_source_with_verify(
             state,
             &ws.canon_root,
             verify_cmd,
@@ -1204,6 +1216,7 @@ pub(crate) async fn exec_patch_and_verify(
             300,
             Some(ws.alias.clone()),
             Some(source.to_string()),
+            Some(&verify_paths),
         )
         .await?;
 
@@ -1253,18 +1266,43 @@ pub(crate) async fn exec_patch_and_verify(
         ));
     }
 
+    let ver_snap = state
+        .verification_tracker
+        .snapshot_for_command_async(
+            ws.canon_root.clone(),
+            ws.id.clone(),
+            verify_cmd.to_string(),
+            Some(vec![rel_path.to_string()]),
+            true,
+        )
+        .await;
+
     match run_shell_raw(&ws.canon_root, verify_cmd, 20).await {
         Ok((exit_code, stdout, stderr)) => {
             let (compressed, _) = compress_output(&stdout, &stderr, 60);
+            if let Some(snap) = ver_snap {
+                state
+                    .verification_tracker
+                    .record_run_outcome_async(snap, Some(exit_code), compressed.clone())
+                    .await;
+            }
             Ok(format!(
                 "PATCH DIFF ({rel_path}):\n{}\nVERIFY COMMAND: {verify_cmd}\nEXIT CODE: {exit_code}\nOUTPUT:\n{compressed}",
                 prep.diff_text
             ))
         }
-        Err(err) => Ok(format!(
-            "PATCH DIFF ({rel_path}):\n{}\nVERIFY COMMAND: {verify_cmd}\nVERIFY ERROR: {err}\n(Rollback snapshot for '{rel_path}' is safely recorded in audit log.)",
-            prep.diff_text
-        )),
+        Err(err) => {
+            if let Some(snap) = ver_snap {
+                state
+                    .verification_tracker
+                    .record_run_outcome_async(snap, None, err.clone())
+                    .await;
+            }
+            Ok(format!(
+                "PATCH DIFF ({rel_path}):\n{}\nVERIFY COMMAND: {verify_cmd}\nVERIFY ERROR: {err}\n(Rollback snapshot for '{rel_path}' is safely recorded in audit log.)",
+                prep.diff_text
+            ))
+        }
     }
 }
 
@@ -1343,6 +1381,12 @@ pub(crate) async fn exec_write_file(
             0,
         )
         .await;
+
+    state.verification_tracker.record_mutated_paths(
+        &ws.canon_root,
+        &ws.id,
+        &[rel_path.to_string()],
+    );
 
     let mut text = format!("Wrote {rel_path} ({} bytes)\n\n{diff_text}", content.len());
     append_edit_post_checks(state, source, ws, args, &[rel_path.to_string()], &mut text).await;
@@ -2476,6 +2520,10 @@ pub(crate) async fn exec_multi_surgical_edit(
             .await;
     }
 
+    state
+        .verification_tracker
+        .record_mutated_paths(&ws.canon_root, &ws.id, &edited_paths);
+
     let mut text = format!(
         "Applied atomic multi_surgical_edit across {files_count} file(s) in @{}\nGROUP_ID: {group_id}\n\n{}",
         ws.alias,
@@ -2507,7 +2555,7 @@ pub(crate) async fn exec_multi_surgical_edit(
 
         let verify_display = verify_cmds.join(" && ");
         if let Some(p_secs) = promote_secs {
-            let (summary, mut done_rx) = jobs::start_pipeline_job_for_source(
+            let (summary, mut done_rx) = jobs::start_pipeline_job_for_source_with_verify(
                 state,
                 &ws.canon_root,
                 &verify_cmds,
@@ -2515,6 +2563,7 @@ pub(crate) async fn exec_multi_surgical_edit(
                 300,
                 Some(ws.alias.clone()),
                 Some(source.to_string()),
+                Some(&edited_paths),
             )
             .await?;
 
@@ -2561,9 +2610,36 @@ pub(crate) async fn exec_multi_surgical_edit(
                 ));
             }
         } else {
+            let ver_snap = state
+                .verification_tracker
+                .snapshot_for_command_async(
+                    ws.canon_root.clone(),
+                    ws.id.clone(),
+                    verify_cmds[0].clone(),
+                    Some(edited_paths.clone()),
+                    true,
+                )
+                .await;
             let (code, stdout, stderr) =
-                run_shell_raw(&ws.canon_root, &verify_cmds[0], 30).await?;
+                match run_shell_raw(&ws.canon_root, &verify_cmds[0], 30).await {
+                    Ok(res) => res,
+                    Err(err) => {
+                        if let Some(snap) = ver_snap {
+                            state
+                                .verification_tracker
+                                .record_run_outcome_async(snap, None, err.clone())
+                                .await;
+                        }
+                        return Err(err);
+                    }
+                };
             let (compressed, _) = compress_output(&stdout, &stderr, 60);
+            if let Some(snap) = ver_snap {
+                state
+                    .verification_tracker
+                    .record_run_outcome_async(snap, Some(code), compressed.clone())
+                    .await;
+            }
             text.push_str(&format!(
                 "\n\nVERIFY COMMAND: {verify_display}\nEXIT CODE: {code}\nOUTPUT:\n{compressed}"
             ));
