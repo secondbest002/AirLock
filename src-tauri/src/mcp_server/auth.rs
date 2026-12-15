@@ -273,15 +273,25 @@ fn build_safe_resource_query(query: &TokenQuery) -> Option<String> {
     }
 }
 
-pub(super) fn unauthorized_response(base: &str, query: Option<&TokenQuery>) -> Response {
+pub(super) fn unauthorized_response(
+    base: &str,
+    resource_path: Option<&str>,
+    query: Option<&TokenQuery>,
+) -> Response {
     let mut resp = (
         StatusCode::UNAUTHORIZED,
         Json(json!({ "error": "unauthorized", "message": "Invalid or missing Bearer token" })),
     )
         .into_response();
-    let meta_url = match query.and_then(build_safe_resource_query) {
-        Some(qs) => format!("{base}/.well-known/oauth-protected-resource/mcp?{qs}"),
-        None => format!("{base}/.well-known/oauth-protected-resource"),
+    let clean_path = resource_path
+        .map(|p| p.trim_start_matches('/'))
+        .filter(|p| !p.is_empty());
+    let qs = query.and_then(build_safe_resource_query);
+    let meta_url = match (clean_path, qs) {
+        (Some(path), Some(qs)) => format!("{base}/.well-known/oauth-protected-resource/{path}?{qs}"),
+        (Some(path), None) => format!("{base}/.well-known/oauth-protected-resource/{path}"),
+        (None, Some(qs)) => format!("{base}/.well-known/oauth-protected-resource/mcp?{qs}"),
+        (None, None) => format!("{base}/.well-known/oauth-protected-resource"),
     };
     let header_val = format!("Bearer resource_metadata=\"{meta_url}\"");
     if let Ok(val) = HeaderValue::from_str(&header_val) {

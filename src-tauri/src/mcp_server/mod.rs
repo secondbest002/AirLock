@@ -23,7 +23,8 @@ use axum::{Json, Router};
 use base64::Engine;
 use http::{
     handle_mcp_delete, handle_mcp_delete_with_token, handle_mcp_get, handle_mcp_get_with_token,
-    handle_mcp_post, handle_mcp_post_with_token,
+    handle_mcp_post, handle_mcp_post_with_token, handle_pack_mcp_delete, handle_pack_mcp_get,
+    handle_pack_mcp_post,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -139,6 +140,7 @@ pub(crate) fn infer_pack_from_headers(headers: &HeaderMap) -> Option<&'static st
         match hdr.trim().to_ascii_lowercase().as_str() {
             "code" | "codeair" => return Some("code"),
             "notebook" | "notebookair" => return Some("notebook"),
+            "image" | "imageair" => return Some("image"),
             _ => {}
         }
     }
@@ -159,6 +161,7 @@ pub(crate) fn infer_pack_from_headers(headers: &HeaderMap) -> Option<&'static st
         match first_label.as_str() {
             "codeair" | "code-air" => return Some("code"),
             "notebookair" | "notebook-air" => return Some("notebook"),
+            "imageair" | "image-air" => return Some("image"),
             _ => {}
         }
     }
@@ -366,8 +369,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(oauth::handle_oauth_authorization_server),
         )
         .route(
+            "/.well-known/oauth-authorization-server/*suffix",
+            get(oauth::handle_oauth_authorization_server_suffix),
+        )
+        .route(
             "/.well-known/openid-configuration",
             get(oauth::handle_oauth_authorization_server),
+        )
+        .route(
+            "/.well-known/openid-configuration/*suffix",
+            get(oauth::handle_oauth_authorization_server_suffix),
         )
         .route(
             "/oauth/register",
@@ -405,6 +416,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(handle_mcp_get_with_token)
                 .post(handle_mcp_post_with_token)
                 .delete(handle_mcp_delete_with_token),
+        )
+        .route(
+            "/pack/:pack/mcp",
+            get(handle_pack_mcp_get)
+                .post(handle_pack_mcp_post)
+                .delete(handle_pack_mcp_delete),
         )
         .route(
             "/",

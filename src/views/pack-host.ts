@@ -236,7 +236,7 @@ export function buildPackWebMcpUrl(
   if (!snap || !cleanPack) return null;
   const tunnelBase = snap.tunnel_url?.trim().replace(/\/+$/, "");
   const base = tunnelBase || `http://127.0.0.1:${snap.server_port ?? 9494}`;
-  return `${base}/mcp?profile=compact&mode=task&pack=${encodeURIComponent(cleanPack)}`;
+  return `${base}/pack/${encodeURIComponent(cleanPack)}/mcp`;
 }
 
 function getUiCapablePlugins(snap: DashboardSnapshot | null): PluginSummary[] {

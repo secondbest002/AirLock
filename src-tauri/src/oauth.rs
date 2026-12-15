@@ -64,12 +64,25 @@ fn extract_pack_from_raw_query(raw_query: Option<&str>) -> Option<String> {
     None
 }
 
-fn oauth_pack_branding(raw_query: Option<&str>, headers: &HeaderMap) -> (&'static str, &'static str) {
-    let pack = extract_pack_from_raw_query(raw_query)
+fn extract_pack_from_suffix(suffix: Option<&str>) -> Option<String> {
+    let clean = suffix?.trim_start_matches('/');
+    let rest = clean.strip_prefix("pack/")?;
+    let pack_seg = rest.split('/').next()?;
+    crate::config::normalize_pack_id(pack_seg)
+}
+
+fn oauth_pack_branding(
+    suffix: Option<&str>,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> (&'static str, &'static str) {
+    let pack = extract_pack_from_suffix(suffix)
+        .or_else(|| extract_pack_from_raw_query(raw_query))
         .or_else(|| crate::mcp_server::infer_pack_from_headers(headers).map(String::from));
     match pack.as_deref() {
         Some("code") => ("CodeAir", "code"),
         Some("notebook") => ("NotebookAir", "notebook"),
+        Some("image") => ("ImageAir", "image"),
         _ => ("AirLock", "airlock"),
     }
 }
@@ -81,7 +94,7 @@ pub async fn handle_oauth_protected_resource(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, None, raw_query.as_deref());
-    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
+    let (resource_name, icon_stem) = oauth_pack_branding(None, raw_query.as_deref(), &headers);
     Json(json!({
         "resource": resource_url,
         "resource_name": resource_name,
@@ -100,7 +113,8 @@ pub async fn handle_oauth_protected_resource_suffix(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, Some(&suffix), raw_query.as_deref());
-    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
+    let (resource_name, icon_stem) =
+        oauth_pack_branding(Some(&suffix), raw_query.as_deref(), &headers);
     Json(json!({
         "resource": resource_url,
         "resource_name": resource_name,
@@ -111,14 +125,14 @@ pub async fn handle_oauth_protected_resource_suffix(
     }))
 }
 
-pub async fn handle_oauth_authorization_server(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    RawQuery(raw_query): RawQuery,
-) -> impl IntoResponse {
-    let base = compute_base_url(&state, &headers).await;
-    let (_, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
-    Json(json!({
+fn build_oauth_authorization_server_metadata(
+    base: &str,
+    suffix: Option<&str>,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Value {
+    let (_, icon_stem) = oauth_pack_branding(suffix, raw_query, headers);
+    json!({
         "issuer": base,
         "logo_uri": format!("{base}/icons/{icon_stem}.png"),
         "authorization_endpoint": format!("{base}/oauth/authorize"),
@@ -130,7 +144,36 @@ pub async fn handle_oauth_authorization_server(
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
         "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"]
-    }))
+    })
+}
+
+pub async fn handle_oauth_authorization_server(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+) -> impl IntoResponse {
+    let base = compute_base_url(&state, &headers).await;
+    Json(build_oauth_authorization_server_metadata(
+        &base,
+        None,
+        raw_query.as_deref(),
+        &headers,
+    ))
+}
+
+pub async fn handle_oauth_authorization_server_suffix(
+    State(state): State<Arc<AppState>>,
+    Path(suffix): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+) -> impl IntoResponse {
+    let base = compute_base_url(&state, &headers).await;
+    Json(build_oauth_authorization_server_metadata(
+        &base,
+        Some(&suffix),
+        raw_query.as_deref(),
+        &headers,
+    ))
 }
 
 pub fn valid_oauth_resource(raw: &str, expected_base: &str) -> bool {

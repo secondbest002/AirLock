@@ -7,6 +7,7 @@ use super::auth::{
 use super::rpc::{handle_single_rpc_with_request_context, RpcRequestContext};
 use super::total_tools_count;
 use crate::state::{AppState, HttpTrafficEntry};
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -152,21 +153,62 @@ fn attach_session_id_header(resp: &mut Response, session_id: Option<&str>) {
     }
 }
 
+fn resolve_pack_route_context(
+    query: TokenQuery,
+    path_pack: Option<String>,
+) -> (TokenQuery, Option<String>, TokenQuery) {
+    let Some(raw_pack) = path_pack else {
+        return (query.clone(), None, query);
+    };
+    let clean_pack = crate::config::normalize_pack_id(&raw_pack)
+        .unwrap_or_else(|| raw_pack.trim().to_ascii_lowercase());
+    let resource_path = format!("pack/{clean_pack}/mcp");
+    let mut effective = query.clone();
+    effective.pack = Some(clean_pack);
+    if effective
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        effective.profile = Some("compact".to_string());
+    }
+    if effective
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        effective.mode = Some("task".to_string());
+    }
+    (effective, Some(resource_path), query)
+}
+
 async fn process_mcp_get(
     state: Arc<AppState>,
     headers: HeaderMap,
     query: TokenQuery,
     path_token: Option<String>,
+    path_pack: Option<String>,
 ) -> Response {
     let started = Instant::now();
-    let req_path = if path_token.is_some() { "/mcp/<token>" } else { "/mcp" };
+    let (query, resource_path, raw_query) = resolve_pack_route_context(query, path_pack);
+    let req_path = if let Some(ref rp) = resource_path {
+        format!("/{rp}")
+    } else if path_token.is_some() {
+        "/mcp/<token>".to_string()
+    } else {
+        "/mcp".to_string()
+    };
     if !check_auth(&state, &headers, &query, path_token.as_deref()).await {
         let base = compute_base_url(&state, &headers).await;
         state
             .record_http_traffic(HttpTrafficEntry {
                 timestamp: AppState::now_timestamp(),
                 method: "GET".to_string(),
-                path: req_path.to_string(),
+                path: req_path.clone(),
                 rpc_method: None,
                 status: 401,
                 duration_ms: started.elapsed().as_millis() as u64,
@@ -175,7 +217,7 @@ async fn process_mcp_get(
                 response_preview: None,
             })
             .await;
-        return unauthorized_response(&base, Some(&query));
+        return unauthorized_response(&base, resource_path.as_deref(), Some(&raw_query));
     }
 
     let accept = headers
@@ -309,7 +351,7 @@ pub(super) async fn handle_mcp_get(
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
 ) -> Response {
-    process_mcp_get(state, headers, query, None).await
+    process_mcp_get(state, headers, query, None, None).await
 }
 
 pub(super) async fn handle_mcp_get_with_token(
@@ -318,7 +360,16 @@ pub(super) async fn handle_mcp_get_with_token(
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
 ) -> Response {
-    process_mcp_get(state, headers, query, Some(path_token)).await
+    process_mcp_get(state, headers, query, Some(path_token), None).await
+}
+
+pub(super) async fn handle_pack_mcp_get(
+    State(state): State<Arc<AppState>>,
+    Path(pack): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Response {
+    process_mcp_get(state, headers, query, None, Some(pack)).await
 }
 
 async fn process_mcp_post(
@@ -326,22 +377,32 @@ async fn process_mcp_post(
     headers: HeaderMap,
     query: TokenQuery,
     path_token: Option<String>,
-    payload: Value,
+    path_pack: Option<String>,
+    body: Bytes,
 ) -> Response {
     let started = Instant::now();
-    let req_path = if path_token.is_some() { "/mcp/<token>" } else { "/mcp" };
+    let (query, resource_path, raw_query) = resolve_pack_route_context(query, path_pack);
+    let req_path = if let Some(ref rp) = resource_path {
+        format!("/{rp}")
+    } else if path_token.is_some() {
+        "/mcp/<token>".to_string()
+    } else {
+        "/mcp".to_string()
+    };
     let auth_token = state.auth_token.read().await.clone();
-    let req_preview = serde_json::to_string_pretty(&payload)
-        .ok()
-        .map(|raw| sanitize_preview(&raw, &auth_token, 3000));
 
     let Some(principal) = authenticate_request(&state, &headers, &query, path_token.as_deref()).await else {
         let base = compute_base_url(&state, &headers).await;
+        let req_preview = std::str::from_utf8(&body)
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| sanitize_preview(raw, &auth_token, 3000));
         state
             .record_http_traffic(HttpTrafficEntry {
                 timestamp: AppState::now_timestamp(),
                 method: "POST".to_string(),
-                path: req_path.to_string(),
+                path: req_path.clone(),
                 rpc_method: None,
                 status: 401,
                 duration_ms: started.elapsed().as_millis() as u64,
@@ -350,8 +411,29 @@ async fn process_mcp_post(
                 response_preview: None,
             })
             .await;
-        return unauthorized_response(&base, Some(&query));
+        return unauthorized_response(&base, resource_path.as_deref(), Some(&raw_query));
     };
+
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Invalid JSON payload: {err}")
+                    }
+                })),
+            )
+                .into_response();
+        }
+    };
+    let req_preview = serde_json::to_string_pretty(&payload)
+        .ok()
+        .map(|raw| sanitize_preview(&raw, &auth_token, 3000));
 
     let is_batch = payload.is_array();
     let messages = match payload {
@@ -637,9 +719,9 @@ pub(super) async fn handle_mcp_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
-    Json(payload): Json<Value>,
+    body: Bytes,
 ) -> Response {
-    process_mcp_post(state, headers, query, None, payload).await
+    process_mcp_post(state, headers, query, None, None, body).await
 }
 
 pub(super) async fn handle_mcp_post_with_token(
@@ -647,9 +729,19 @@ pub(super) async fn handle_mcp_post_with_token(
     Path(path_token): Path<String>,
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
-    Json(payload): Json<Value>,
+    body: Bytes,
 ) -> Response {
-    process_mcp_post(state, headers, query, Some(path_token), payload).await
+    process_mcp_post(state, headers, query, Some(path_token), None, body).await
+}
+
+pub(super) async fn handle_pack_mcp_post(
+    State(state): State<Arc<AppState>>,
+    Path(pack): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    body: Bytes,
+) -> Response {
+    process_mcp_post(state, headers, query, None, Some(pack), body).await
 }
 
 async fn process_mcp_delete(
@@ -657,11 +749,19 @@ async fn process_mcp_delete(
     headers: HeaderMap,
     query: TokenQuery,
     path_token: Option<String>,
+    path_pack: Option<String>,
 ) -> Response {
-    let req_path = if path_token.is_some() { "/mcp/<token>" } else { "/mcp" };
+    let (query, resource_path, raw_query) = resolve_pack_route_context(query, path_pack);
+    let req_path = if let Some(ref rp) = resource_path {
+        format!("/{rp}")
+    } else if path_token.is_some() {
+        "/mcp/<token>".to_string()
+    } else {
+        "/mcp".to_string()
+    };
     if !check_auth(&state, &headers, &query, path_token.as_deref()).await {
         let base = compute_base_url(&state, &headers).await;
-        return unauthorized_response(&base, Some(&query));
+        return unauthorized_response(&base, resource_path.as_deref(), Some(&raw_query));
     }
     if let Some(sid) = headers
         .get("mcp-session-id")
@@ -675,7 +775,7 @@ async fn process_mcp_delete(
         .record_http_traffic(HttpTrafficEntry {
             timestamp: AppState::now_timestamp(),
             method: "DELETE".to_string(),
-            path: req_path.to_string(),
+            path: req_path,
             rpc_method: Some("session/close".to_string()),
             status: 200,
             duration_ms: 0,
@@ -692,7 +792,7 @@ pub(super) async fn handle_mcp_delete(
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
 ) -> Response {
-    process_mcp_delete(state, headers, query, None).await
+    process_mcp_delete(state, headers, query, None, None).await
 }
 
 pub(super) async fn handle_mcp_delete_with_token(
@@ -701,5 +801,14 @@ pub(super) async fn handle_mcp_delete_with_token(
     headers: HeaderMap,
     Query(query): Query<TokenQuery>,
 ) -> Response {
-    process_mcp_delete(state, headers, query, Some(path_token)).await
+    process_mcp_delete(state, headers, query, Some(path_token), None).await
+}
+
+pub(super) async fn handle_pack_mcp_delete(
+    State(state): State<Arc<AppState>>,
+    Path(pack): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Response {
+    process_mcp_delete(state, headers, query, None, Some(pack)).await
 }

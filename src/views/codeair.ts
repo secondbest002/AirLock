@@ -59,7 +59,7 @@ function buildCodeAirWebMcpUrl(snap: DashboardSnapshot): string {
     snap.tunnel_running && snap.tunnel_url
       ? snap.tunnel_url.replace(/\/+$/, "")
       : `http://127.0.0.1:${snap.server_port}`;
-  return `${base}/mcp?pack=code`;
+  return `${base}/pack/code/mcp`;
 }
 
 function isCodeAuditEntry(entry: AuditEntry): boolean {
@@ -1272,7 +1272,7 @@ export function initCodeAirView(
   document.getElementById("btn-codeair-copy-url")?.addEventListener("click", () => {
     const snap = getSnapRef?.();
     if (!snap) return;
-    void copyToClipboard(buildCodeAirWebMcpUrl(snap), "CodeAir WebMCP URL (?pack=code)");
+    void copyToClipboard(buildCodeAirWebMcpUrl(snap), "CodeAir WebMCP URL (/pack/code/mcp)");
   });
 
   document.getElementById("btn-codeair-refresh")?.addEventListener("click", () => {

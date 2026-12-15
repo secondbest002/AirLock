@@ -289,10 +289,10 @@ describe("BP-27 CodeAir Native Studio, Cross-Pack Handoff Modal & Audit Pack Fil
     lspTab.click();
     expect(body.textContent).toContain("rust-analyzer");
 
-    // Copy ?pack=code URL
+    // Copy /pack/code/mcp URL
     document.getElementById("btn-codeair-copy-url")!.click();
     await vi.waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalledWith("http://127.0.0.1:9494/mcp?pack=code");
+      expect(writeTextMock).toHaveBeenCalledWith("http://127.0.0.1:9494/pack/code/mcp");
     });
   });
 

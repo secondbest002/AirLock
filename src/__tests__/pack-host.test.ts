@@ -159,7 +159,7 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
     ).toBe("airlock-pack://localhost/plg_notebook_1/index.html");
 
     expect(buildPackWebMcpUrl(latestSnap, "notebook")).toBe(
-      "https://airlock.tailnet.ts.net/mcp?profile=compact&mode=task&pack=notebook"
+      "https://airlock.tailnet.ts.net/pack/notebook/mcp"
     );
   });
 

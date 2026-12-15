@@ -3299,3 +3299,123 @@ async fn test_mcp_http_pack_query_header_cors_and_oauth_metadata() {
     handle.abort();
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_path_based_pack_mcp_and_oauth_discovery() {
+    let temp_dir = std::env::temp_dir().join("smart_mcp_path_pack_oauth_test");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let state = Arc::new(AppState::new(temp_dir.clone()));
+    let token = state.auth_token.read().await.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let router = build_router(state);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+
+    // 1. Unauthenticated POST without JSON body or Content-Type must return 401 (not 415)
+    //    with a clean query-free RFC 9728 resource_metadata URL.
+    let probe = client
+        .post(format!("{base}/pack/notebook/mcp"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), StatusCode::UNAUTHORIZED);
+    let www_auth = probe
+        .headers()
+        .get("www-authenticate")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let expected_meta = format!("{base}/.well-known/oauth-protected-resource/pack/notebook/mcp");
+    assert!(
+        www_auth.contains(&expected_meta),
+        "Expected clean path-based resource_metadata URL, got: {www_auth}"
+    );
+    assert!(
+        !www_auth.contains('?'),
+        "Path-based pack route must not emit query string in resource_metadata: {www_auth}"
+    );
+
+    // 2. Protected Resource Metadata matches exact path-based resource URL + pack branding
+    let prm_nb: Value = client
+        .get(&expected_meta)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        prm_nb["resource"].as_str(),
+        Some(format!("{base}/pack/notebook/mcp").as_str())
+    );
+    assert_eq!(prm_nb["resource_name"].as_str(), Some("NotebookAir"));
+    assert_eq!(
+        prm_nb["logo_uri"].as_str(),
+        Some(format!("{base}/icons/notebook.png").as_str())
+    );
+
+    let prm_img: Value = client
+        .get(format!("{base}/.well-known/oauth-protected-resource/pack/image/mcp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        prm_img["resource"].as_str(),
+        Some(format!("{base}/pack/image/mcp").as_str())
+    );
+    assert_eq!(prm_img["resource_name"].as_str(), Some("ImageAir"));
+
+    // 3. Path-inserted Authorization Server & OpenID Configuration discovery return 200 OK
+    for suffix_url in [
+        format!("{base}/.well-known/oauth-authorization-server/pack/notebook/mcp"),
+        format!("{base}/.well-known/openid-configuration/pack/notebook/mcp"),
+        format!("{base}/.well-known/oauth-authorization-server/mcp"),
+    ] {
+        let resp = client.get(&suffix_url).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "failed for {suffix_url}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["issuer"].as_str(), Some(base.as_str()));
+        assert_eq!(
+            body["registration_endpoint"].as_str(),
+            Some(format!("{base}/oauth/register").as_str())
+        );
+    }
+
+    // 4. Authenticated POST to /pack/notebook/mcp initializes NotebookAir with compact+task defaults
+    let init_resp: Value = client
+        .post(format!("{base}/pack/notebook/mcp"))
+        .bearer_auth(&token)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        init_resp["result"]["serverInfo"]["title"].as_str(),
+        Some("NotebookAir")
+    );
+    assert!(
+        init_resp["result"]["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Pack: notebook"),
+        "expected pack=notebook instructions, got: {:?}",
+        init_resp["result"]["instructions"]
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&temp_dir);
+}

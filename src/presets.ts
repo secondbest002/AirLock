@@ -241,9 +241,9 @@ export function generateClientPreset(
     const pathTokenCompactUrl = `${remoteBase}/mcp/${snap.auth_token}?profile=compact`;
     const taskAuditUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=audit`;
     const taskCoreUrl = `${remoteBase}/mcp?profile=compact&mode=task&surface=core`;
-    const taskCodePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=code`;
-    const taskNotebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
-    const taskImagePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=image`;
+    const taskCodePackUrl = `${remoteBase}/pack/code/mcp`;
+    const taskNotebookPackUrl = `${remoteBase}/pack/notebook/mcp`;
+    const taskImagePackUrl = `${remoteBase}/pack/image/mcp`;
     const maskedToken = maskSecret(snap.auth_token);
 
     const warning = !tunnelBase
@@ -416,8 +416,8 @@ export function generateClientPreset(
     const accuracyUrl = `${remoteBase}/mcp?profile=compact&mode=accuracy`;
     const hardcoreUrl = `${remoteBase}/mcp?profile=compact&mode=hardcore`;
     const fullUrl = `${remoteBase}/mcp?profile=full`;
-    const notebookPackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=notebook`;
-    const imagePackUrl = `${remoteBase}/mcp?profile=compact&mode=task&pack=image`;
+    const notebookPackUrl = `${remoteBase}/pack/notebook/mcp`;
+    const imagePackUrl = `${remoteBase}/pack/image/mcp`;
 
     const warning = !tunnelBase
       ? "Remote Tunnel belum aktif. Aktifkan Cloudflare Named Tunnel (TUNNEL_TOKEN) atau Tailscale Funnel terlebih dahulu untuk URL HTTPS permanen."

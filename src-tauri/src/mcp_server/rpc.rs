@@ -361,6 +361,7 @@ async fn resolve_pack_server_info(
             let stem = match pack_id.as_str() {
                 "code" => "code",
                 "notebook" => "notebook",
+                "image" => "image",
                 _ => "airlock",
             };
             (slug, desc.display_name, desc.version, stem)
@@ -377,6 +378,12 @@ async fn resolve_pack_server_info(
                     "NotebookAir".to_string(),
                     env!("CARGO_PKG_VERSION").to_string(),
                     "notebook",
+                ),
+                "image" => (
+                    "imageair".to_string(),
+                    "ImageAir".to_string(),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                    "image",
                 ),
                 other => (
                     format!("airlock-{other}"),
