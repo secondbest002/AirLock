@@ -1,6 +1,8 @@
+use crate::os_sandbox::{attach_child_containment, ProcessContainmentGuard};
 use crate::process_util::{configure_child_process_group, kill_pid_tree, terminate_and_reap_child};
 use crate::security::{compress_output, resolve_jailed_path};
 use crate::state::{AppState, AuditEntry};
+use crate::system_profile::SystemProfile;
 use crate::tools::{check_sensitive_guard_for_workspace, sha256_hex};
 use crate::workspace::{clean_path_string, ResolvedWorkspace};
 use serde::Serialize;
@@ -19,8 +21,28 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio::task::AbortHandle;
 
-const MAX_ACTIVE_LSP_SERVERS: usize = 2;
 const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+fn eco_initialization_options(lang_id: &str, cmd_name: &str) -> Option<Value> {
+    let lower_cmd = cmd_name.to_ascii_lowercase();
+    if lang_id.eq_ignore_ascii_case("rust") || lower_cmd.contains("rust-analyzer") {
+        Some(json!({
+            "numThreads": 1,
+            "cachePriming": { "enable": false },
+            "cargo": { "buildScripts": { "enable": false } }
+        }))
+    } else if matches!(
+        lang_id.to_ascii_lowercase().as_str(),
+        "typescript" | "javascript" | "typescriptreact" | "javascriptreact"
+    ) || lower_cmd.contains("typescript-language-server")
+    {
+        Some(json!({
+            "maxTsServerMemory": 512
+        }))
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LspServerSummary {
@@ -51,6 +73,7 @@ struct LspClient {
     open_docs: Arc<Mutex<HashMap<String, (i32, String)>>>,
     last_used: RwLock<Instant>,
     reader_abort: AbortHandle,
+    _containment: Option<ProcessContainmentGuard>,
 }
 
 impl Drop for LspClient {
@@ -558,12 +581,15 @@ impl LspManager {
             .resolve_command_and_args(state, lang_id, default_cmd, default_args)
             .await?;
 
-        // Evict LRU servers to enforce MAX_ACTIVE_LSP_SERVERS = 2
+        let profile = SystemProfile::current();
+        let max_active_lsp = profile.max_active_lsp_servers();
+
+        // Evict LRU servers to enforce SystemProfile::max_active_lsp_servers() (1 in Eco, 2 in Standard)
         loop {
             let oldest_to_evict = {
                 let servers = self.servers.read().await;
                 let active_count = servers.len() - usize::from(servers.contains_key(&key));
-                if active_count < MAX_ACTIVE_LSP_SERVERS {
+                if active_count < max_active_lsp {
                     None
                 } else {
                     let mut oldest: Option<(String, Instant)> = None;
@@ -628,6 +654,8 @@ impl LspManager {
         })?;
 
         let pid = child.id();
+        let containment =
+            attach_child_containment(pid, Some(profile.max_job_memory_mb()), Some(32));
         let child_stdin = child
             .stdin
             .take()
@@ -745,10 +773,11 @@ impl LspManager {
             open_docs: Arc::new(Mutex::new(HashMap::new())),
             last_used: RwLock::new(Instant::now()),
             reader_abort: reader_handle.abort_handle(),
+            _containment: containment,
         });
 
         let root_uri = path_to_lsp_uri(&ws.canon_root)?;
-        let init_params = json!({
+        let mut init_params = json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": ws.alias }],
@@ -765,6 +794,11 @@ impl LspManager {
             },
             "clientInfo": { "name": "airlock", "version": "0.1.0" }
         });
+        if profile.is_eco() {
+            if let Some(eco_opts) = eco_initialization_options(lang_id, &cmd_name) {
+                init_params["initializationOptions"] = eco_opts;
+            }
+        }
 
         if let Err(err) = client.send_request("initialize", init_params, 12).await {
             client.shutdown().await;

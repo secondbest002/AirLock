@@ -423,4 +423,52 @@ describe("Blueprint 24 Phase 3 — Sandboxed Micro-UI Host", () => {
       );
     });
   });
+
+  it("hibernates active pack iframe on tab switch (suspend + about:blank + remove) and forwards visibilitychange", () => {
+    latestSnap = makeSnapshot([makeUiPlugin()]);
+    latestSnap.perf_tier = "eco";
+    renderPackHostView(latestSnap);
+    switchTab("pack:plg_notebook_1");
+
+    const iframe = document.querySelector<HTMLIFrameElement>("#pack-host-stage iframe")!;
+    expect(iframe).not.toBeNull();
+    const postSpy = vi.fn();
+    Object.defineProperty(iframe, "contentWindow", {
+      value: { postMessage: postSpy } as unknown as Window,
+      configurable: true,
+    });
+
+    iframe.dispatchEvent(new Event("load"));
+    const initCall = postSpy.mock.calls.find(([msg]) => msg?.type === "airlock:init");
+    const themeCall = postSpy.mock.calls.find(([msg]) => msg?.type === "airlock:theme");
+    expect(initCall).toBeDefined();
+    expect(themeCall?.[0]?.perfTier).toBe("eco");
+    const activeNonce = initCall![0].nonce as string;
+    postSpy.mockClear();
+
+    // visibilitychange forwards airlock:visibility to active iframe
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "airlock:visibility",
+        nonce: activeNonce,
+        hidden: document.hidden,
+        visibilityState: document.visibilityState,
+      }),
+      "*"
+    );
+    postSpy.mockClear();
+
+    // Switching away from pack tab sends airlock:suspend, clears src to about:blank, and detaches iframe
+    switchTab("bridge");
+    expect(postSpy).toHaveBeenCalledWith(
+      {
+        type: "airlock:suspend",
+        nonce: activeNonce,
+      },
+      "*"
+    );
+    expect(iframe.src).toBe("about:blank");
+    expect(document.querySelector("#pack-host-stage iframe")).toBeNull();
+  });
 });

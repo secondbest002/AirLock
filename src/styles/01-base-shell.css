@@ -125,24 +125,32 @@ summary:focus-visible,
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .app-shell[data-agent-streaming="true"] .cmdbar::after {
+  :root:not([data-perf-tier="eco"]) .app-shell[data-agent-streaming="true"] .cmdbar::after {
+    width: 40%;
+    right: auto;
     background: linear-gradient(
       90deg,
       transparent 0%,
       color-mix(in oklab, var(--accent-fg) 88%, white 12%) 50%,
       transparent 100%
     );
-    background-size: 200% 100%;
-    animation: stream-sweep 1.8s linear infinite;
+    will-change: transform, opacity;
+    animation: stream-sweep 1.8s ease-in-out infinite;
   }
 }
 
 @keyframes stream-sweep {
   0% {
-    background-position: 200% 0;
+    transform: translateX(0%);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateX(75%);
+    opacity: 1;
   }
   100% {
-    background-position: -200% 0;
+    transform: translateX(150%);
+    opacity: 0.25;
   }
 }
 
@@ -546,16 +554,10 @@ summary:focus-visible,
   transform: translateY(0);
 }
 
-.guardrail-btn[data-guardrail="read_only"].active svg {
-  color: var(--status-info);
-}
-
-.guardrail-btn[data-guardrail="safe_edit"].active svg {
-  color: var(--status-warn);
-}
-
+.guardrail-btn[data-guardrail="read_only"].active svg,
+.guardrail-btn[data-guardrail="safe_edit"].active svg,
 .guardrail-btn[data-guardrail="autonomous"].active svg {
-  color: var(--status-ok);
+  color: var(--text-primary);
 }
 
 kbd {
@@ -607,9 +609,7 @@ kbd {
 }
 
 .rail-workspace-capsule {
-  position: relative;
-  width: 100%;
-  flex-shrink: 0;
+  display: contents;
 }
 
 .rail-ws-btn {
@@ -829,13 +829,15 @@ kbd {
 .rail-slim-footer {
   display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
   width: 100%;
-  height: 34px;
-  padding: 3px 4px 3px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  height: 32px;
+  padding: 6px 2px 0;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
 }
 
 .app-shell.rail-collapsed .rail-slim-footer {
@@ -970,25 +972,33 @@ kbd {
 }
 
 @keyframes live-dot-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--status-ok) 45%, transparent); }
-  50% { box-shadow: 0 0 0 4px transparent; }
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.84);
+    opacity: 0.55;
+  }
 }
 
 .live-dot {
   width: 6.5px;
   height: 6.5px;
   border-radius: 50%;
-  background: var(--status-ok);
+  background: var(--text-primary);
   flex-shrink: 0;
 }
 
 .live-dot.online {
+  will-change: transform, opacity;
   animation: live-dot-pulse 2.4s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .live-dot.online {
     animation: none;
+    will-change: auto;
   }
 }
 
@@ -1252,4 +1262,33 @@ html[data-ui-mode="gemini"] [data-full-mode-only="true"] {
     height: 28px;
     padding: 0;
   }
+}
+
+/* =================================================================
+   ADAPTIVE ECO / CELERON TIER OVERRIDES
+   Disables expensive backdrop-filter, flattens multi-layer shadows,
+   and pauses ambient/pulse animations on low-end hardware.
+   ================================================================= */
+:root[data-perf-tier="eco"] {
+  --bg-glass: var(--bg-surface);
+  --bg-glass-elevated: var(--bg-elevated);
+  --shadow-card: 0 0 0 1px var(--border-subtle);
+  --shadow-elevated: 0 0 0 1px var(--border-strong);
+}
+
+:root[data-perf-tier="eco"] *,
+:root[data-perf-tier="eco"] *::before,
+:root[data-perf-tier="eco"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-perf-tier="eco"] .rail-mode-trigger-btn[data-tooltip]::after {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+:root[data-perf-tier="eco"] .live-dot.online,
+:root[data-perf-tier="eco"] .app-shell[data-agent-streaming="true"] .cmdbar::after {
+  animation: none !important;
+  will-change: auto;
 }

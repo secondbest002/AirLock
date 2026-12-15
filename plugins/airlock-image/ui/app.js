@@ -191,29 +191,36 @@
   }
 
   function updateContextualStatusPill() {
+    const pill = byId("contextual-status-pill");
     const dot = byId("status-dot");
     const text = byId("status-pill-text");
     if (!dot || !text) return;
 
     const pendingCount = state.inbox.length;
-    const watcherText = state.watcherRunning ? "Watcher: Active" : "Watcher: Paused";
+    const isWatching = Boolean(state.watcherRunning);
 
-    if (state.activeTab === "tab-library") {
-      text.textContent = watcherText + " · " + String(pendingCount) + " New";
-      dot.classList.toggle("ia-dot-ok", state.watcherRunning);
-    } else if (state.activeTab === "tab-prompt") {
-      text.textContent = watcherText;
-      dot.classList.toggle("ia-dot-ok", state.watcherRunning);
+    if (state.activeTab === "tab-library" || state.activeTab === "tab-prompt") {
+      text.textContent = isWatching ? "Watching" : "Paused";
+      dot.classList.toggle("ia-dot-ok", isWatching);
+      if (pill) {
+        pill.title =
+          (isWatching ? "Auto-Ingest Watcher active" : "Auto-Ingest Watcher paused") +
+          (pendingCount > 0 ? " · " + String(pendingCount) + " pending" : "") +
+          " — click to toggle";
+      }
     } else if (state.activeTab === "tab-sheet") {
       const label = state.sheetGrid.replace("x", "×");
       text.textContent = label + " Grid · 2048px";
       dot.classList.add("ia-dot-ok");
+      if (pill) pill.title = "Contact sheet output resolution";
     } else if (state.activeTab === "tab-process") {
-      text.textContent = String(state.batchQueueIds.length) + " Assets Queued";
+      text.textContent = String(state.batchQueueIds.length) + " Queued";
       dot.classList.toggle("ia-dot-ok", state.batchQueueIds.length > 0);
+      if (pill) pill.title = "Assets queued for batch processing";
     } else {
-      text.textContent = "MCP: Ready · 7 Tools";
+      text.textContent = "MCP Ready · 7 Tools";
       dot.classList.add("ia-dot-ok");
+      if (pill) pill.title = "ImageAir MCP server ready";
     }
   }
 
@@ -375,20 +382,101 @@
     updateContextualStatusPill();
   }
 
+  function makeGeneratorIcon(rawTag) {
+    const tag = String(rawTag || "").toLowerCase();
+    const wrap = document.createElement("span");
+    wrap.className = "ia-gen-icon";
+
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", "13");
+    svg.setAttribute("height", "13");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.7");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    let label = rawTag || "Manual";
+    if (tag.includes("banana") || tag.includes("gemini")) {
+      label = "Nano Banana 3";
+      const body = document.createElementNS(ns, "path");
+      body.setAttribute("d", "M4 17.5c4.8 2.6 11.4.8 14.5-4.3 1.4-2.3 1.8-4.9 1.3-7.2-.2-.9-1.4-1.1-1.9-.3-2.2 3.8-6.4 7.7-12.5 8.8-1.4.2-2.2 2.2-1.4 3z");
+      const stem = document.createElementNS(ns, "path");
+      stem.setAttribute("d", "M19.2 5.4l1-1.9");
+      svg.append(body, stem);
+    } else if (tag.includes("gpt") || tag.includes("openai")) {
+      label = "GPT Image 2.6";
+      const hex = document.createElementNS(ns, "polygon");
+      hex.setAttribute("points", "12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2");
+      const inner = document.createElementNS(ns, "circle");
+      inner.setAttribute("cx", "12");
+      inner.setAttribute("cy", "12");
+      inner.setAttribute("r", "3");
+      svg.append(hex, inner);
+    } else {
+      label = rawTag ? String(rawTag) : "Manual / Local";
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", "3.5");
+      rect.setAttribute("y", "4.5");
+      rect.setAttribute("width", "17");
+      rect.setAttribute("height", "15");
+      rect.setAttribute("rx", "2");
+      const mtn = document.createElementNS(ns, "path");
+      mtn.setAttribute("d", "M7 15.5l3.2-3.5 2.5 2.5 2.3-2.5 2 3.5");
+      svg.append(rect, mtn);
+    }
+
+    wrap.title = "Generator: " + label;
+    wrap.setAttribute("aria-label", "Generator: " + label);
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
+  function makeC2paIcon() {
+    const wrap = document.createElement("span");
+    wrap.className = "ia-c2pa-icon";
+    wrap.title = "C2PA Content Credentials verified";
+    wrap.setAttribute("aria-label", "C2PA Content Credentials verified");
+
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.75");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    const shield = document.createElementNS(ns, "path");
+    shield.setAttribute("d", "M12 2.5l7.5 3.2v5.8c0 4.9-3.2 8.9-7.5 10.2-4.3-1.3-7.5-5.3-7.5-10.2V5.7L12 2.5z");
+    const check = document.createElementNS(ns, "polyline");
+    check.setAttribute("points", "9 12.2 11.1 14.3 15.3 10.1");
+    svg.append(shield, check);
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
   function renderInbox() {
     const listEl = byId("inbox-list");
-    const countPill = byId("inbox-count-pill");
-    const toggleBtn = byId("btn-toggle-watcher");
-    if (countPill) countPill.textContent = String(state.inbox.length) + " pending";
-    if (toggleBtn) toggleBtn.textContent = state.watcherRunning ? "Pause Watcher" : "Start Watcher";
     if (!listEl) return;
 
     if (state.inbox.length === 0) {
       const empty = document.createElement("div");
       empty.className = "ia-empty-inline";
-      empty.textContent = state.watcherRunning
-        ? "Watcher active. New Downloads or Clipboard images from Gemini / ChatGPT will appear here."
-        : "Watcher paused. Click Start Watcher or Scan Folder to index local visual assets.";
+      const dot = document.createElement("span");
+      dot.className = "ia-dot" + (state.watcherRunning ? " ia-dot-ok" : "");
+      dot.setAttribute("aria-hidden", "true");
+      const msg = document.createElement("span");
+      msg.textContent = state.watcherRunning
+        ? "Watching for new downloads or clipboard drafts."
+        : "Watcher paused — click Watching in the header to resume, or click Scan.";
+      empty.append(dot, msg);
       listEl.replaceChildren(empty);
       return;
     }
@@ -399,6 +487,15 @@
 
       const meta = document.createElement("div");
       meta.className = "ia-inbox-meta";
+
+      const dot = document.createElement("span");
+      dot.className = "ia-dot ia-dot-ok";
+      dot.setAttribute("aria-hidden", "true");
+
+      const draftLabel = document.createElement("span");
+      draftLabel.className = "ia-inbox-label";
+      draftLabel.textContent = "New draft";
+
       const fileName =
         item.filename ||
         (item.staging_path ? String(item.staging_path).split(/[\\/]/).pop() : "") ||
@@ -409,20 +506,27 @@
           (item.c2pa_status && item.c2pa_status !== "none") ||
           (item.c2pa_summary && String(item.c2pa_summary).toLowerCase().includes("c2pa"))
       );
-      const name = document.createElement("span");
-      name.className = "ia-mono";
-      name.textContent = fileName;
-      meta.appendChild(name);
 
-      const badgeText = [
-        item.status === "bound" ? "AUTO-BOUND" : null,
-        item.detected_generator || item.source || "manual",
-        item.format || extUpper || "IMG",
-        hasC2pa ? "C2PA" : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      meta.appendChild(makePill(badgeText, "ia-pill-mono"));
+      const name = document.createElement("span");
+      name.className = "ia-mono ia-inbox-filename ia-truncate";
+      name.textContent = fileName;
+      name.title = fileName;
+
+      const genIcon = makeGeneratorIcon(item.detected_generator || item.source || "manual");
+
+      const fmtSep = document.createElement("span");
+      fmtSep.className = "ia-inbox-sep";
+      fmtSep.textContent = "·";
+      fmtSep.setAttribute("aria-hidden", "true");
+
+      const fmtText = document.createElement("span");
+      fmtText.className = "ia-mono-muted";
+      fmtText.textContent = item.format || extUpper || "IMG";
+
+      meta.append(dot, draftLabel, name, genIcon, fmtSep, fmtText);
+      if (hasC2pa) {
+        meta.appendChild(makeC2paIcon());
+      }
 
       const actions = document.createElement("div");
       actions.className = "ia-btn-row";
@@ -441,8 +545,10 @@
 
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "ia-btn ia-btn-ghost ia-btn-xs";
-      dismissBtn.textContent = "Dismiss";
+      dismissBtn.className = "ia-btn ia-btn-ghost ia-btn-xs ia-inbox-dismiss";
+      dismissBtn.title = "Dismiss draft";
+      dismissBtn.setAttribute("aria-label", "Dismiss draft");
+      dismissBtn.textContent = "×";
       dismissBtn.addEventListener("click", () => handleIngestAction("dismiss", item.ingest_id));
 
       actions.append(bindBtn, acceptBtn, dismissBtn);
@@ -526,23 +632,46 @@
     }
   }
 
+  const MAX_THUMB_CACHE = 150;
+
+  function getCachedThumb(assetId) {
+    if (!state.thumbs.has(assetId)) return undefined;
+    const val = state.thumbs.get(assetId);
+    state.thumbs.delete(assetId);
+    state.thumbs.set(assetId, val);
+    return val;
+  }
+
+  function setCachedThumb(assetId, dataUrl) {
+    if (state.thumbs.has(assetId)) {
+      state.thumbs.delete(assetId);
+    }
+    state.thumbs.set(assetId, dataUrl);
+    while (state.thumbs.size > MAX_THUMB_CACHE) {
+      const oldestKey = state.thumbs.keys().next().value;
+      if (oldestKey === undefined) break;
+      state.thumbs.delete(oldestKey);
+    }
+  }
+
   async function fetchThumbDataUrl(assetId) {
-    if (state.thumbs.has(assetId)) return state.thumbs.get(assetId);
+    const cached = getCachedThumb(assetId);
+    if (cached !== undefined) return cached;
     try {
       const res = await invokeTool("image_library", {
         op: "preview",
         asset_id: assetId,
-        max_px: 384,
+        max_px: 256,
         include_base64: true,
       });
       const thumb = (res && res.thumbnail) || res;
       if (thumb && thumb.data_url) {
-        state.thumbs.set(assetId, thumb.data_url);
+        setCachedThumb(assetId, thumb.data_url);
         return thumb.data_url;
       }
       if (thumb && thumb.base64_webp) {
         const uri = "data:image/webp;base64," + thumb.base64_webp;
-        state.thumbs.set(assetId, uri);
+        setCachedThumb(assetId, uri);
         return uri;
       }
       if (thumb && thumb.base64) {
@@ -556,7 +685,7 @@
             ? "image/png"
             : "image/webp";
         const uri = "data:" + mime + ";base64," + thumb.base64;
-        state.thumbs.set(assetId, uri);
+        setCachedThumb(assetId, uri);
         return uri;
       }
     } catch (_err) {
@@ -588,6 +717,8 @@
 
       const img = document.createElement("img");
       img.className = "ia-card-thumb-img";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.alt = asset.title || asset.asset_id;
       img.hidden = true;
 
@@ -611,14 +742,24 @@
       title.className = "ia-card-title";
       title.textContent = asset.title || asset.asset_id;
 
-      const pills = document.createElement("div");
-      pills.className = "ia-card-pills";
-      pills.appendChild(makePill("v" + String(asset.version_count || 1), "ia-pill-mono"));
-      if (asset.format) pills.appendChild(makePill(asset.format, "ia-pill-mono"));
-      const cardHasC2pa = Boolean(asset.c2pa_present || (asset.c2pa_status && asset.c2pa_status !== "none"));
-      if (cardHasC2pa) pills.appendChild(makePill("C2PA", "ia-pill-mono"));
+      const metaLine = document.createElement("div");
+      metaLine.className = "ia-card-meta";
 
-      body.append(title, pills);
+      const parts = ["v" + String(asset.version_count || 1)];
+      if (asset.format) parts.push(asset.format);
+      const cardHasC2pa = Boolean(asset.c2pa_present || (asset.c2pa_status && asset.c2pa_status !== "none"));
+      if (cardHasC2pa) parts.push("C2PA");
+
+      const metaText = document.createElement("span");
+      metaText.className = "ia-mono-muted";
+      metaText.textContent = parts.join(" · ");
+      metaLine.appendChild(metaText);
+
+      if (asset.generator_tag) {
+        metaLine.appendChild(makeGeneratorIcon(asset.generator_tag));
+      }
+
+      body.append(title, metaLine);
       card.append(thumbWrap, body);
 
       const selectFn = () => {
@@ -671,6 +812,8 @@
       const thumbFallback = byId("inspector-thumb-fallback");
       const uri = await fetchThumbDataUrl(assetId);
       if (thumbImg && thumbFallback) {
+        thumbImg.loading = "lazy";
+        thumbImg.decoding = "async";
         if (uri) {
           thumbImg.src = uri;
           thumbImg.hidden = false;
@@ -1161,10 +1304,12 @@
         tile.appendChild(badge);
 
         if (slot) {
-          const cached = state.thumbs.get(slot.assetId);
+          const cached = getCachedThumb(slot.assetId);
           if (cached) {
             const img = document.createElement("img");
             img.className = "ia-card-thumb-img";
+            img.loading = "lazy";
+            img.decoding = "async";
             img.src = cached;
             img.alt = slot.role;
             tile.appendChild(img);

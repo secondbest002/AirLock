@@ -5,12 +5,13 @@
       "command": "scrapling",
       "args": ["mcp"],
       "lazy": true,
-      "idle_timeout_secs": 300,
-      "eager_tools": ["make_request", "browser_fetch_once", "browser_fetch"],
+      "idle_timeout_secs": 90,
+      "eager_tools": ["make_request", "browser_fetch_once"],
       "env": {
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",
-        "HTTPS_PROXY": "${SECRET:HTTPS_PROXY}"
+        "HTTPS_PROXY": "${SECRET:HTTPS_PROXY}",
+        "SCRAPLING_STATE_DIR": "${PLUGIN_DIR}/.state"
       }
     }
   }

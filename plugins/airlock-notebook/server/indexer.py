@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gc
 import hashlib
 import json
 import os
@@ -15,11 +16,32 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import docx
-import fitz  # PyMuPDF
-
 from db import connect_db, get_db_path, normalize_section_heading
 from workspace_resolver import resolve_jailed_path
+
+_fitz_module: Any = None
+_docx_module: Any = None
+_PDF_GC_INTERVAL_PAGES = 20
+
+
+def _get_fitz() -> Any:
+    """Lazily import PyMuPDF (`fitz`) on first PDF access to keep MCP startup RSS low."""
+    global _fitz_module
+    if _fitz_module is None:
+        import fitz as _fitz  # PyMuPDF
+
+        _fitz_module = _fitz
+    return _fitz_module
+
+
+def _get_docx() -> Any:
+    """Lazily import `python-docx` on first DOCX access to keep MCP startup RSS low."""
+    global _docx_module
+    if _docx_module is None:
+        import docx as _docx
+
+        _docx_module = _docx
+    return _docx_module
 
 SUPPORTED_EXTS = frozenset({".pdf", ".docx", ".md", ".txt", ".csv"})
 SKIP_DIRS = frozenset(
@@ -532,7 +554,8 @@ def _parse_pdf(
         except Exception:
             effective_tier = "lite"
 
-    with fitz.open(_win_long_path(path)) as doc:
+    fitz_mod = _get_fitz()
+    with fitz_mod.open(_win_long_path(path)) as doc:
         meta = doc.metadata or {}
         title = str(meta.get("title") or "").strip()
         author = str(meta.get("author") or "").strip()
@@ -585,6 +608,19 @@ def _parse_pdf(
                 }
             )
             figures.extend(_extract_captions(text, idx))
+            raw_blocks_raw = None
+            text_blocks = None
+            sorted_blocks = None
+            page = None
+            if idx % _PDF_GC_INTERVAL_PAGES == 0:
+                try:
+                    fitz_mod.TOOLS.store_shrink(100)
+                except Exception:
+                    pass
+                gc.collect()
+
+    if len(pages) >= _PDF_GC_INTERVAL_PAGES:
+        gc.collect()
 
     return {
         "title": title or path.stem,
@@ -664,7 +700,7 @@ def _paginate_blocks(
 
 
 def _parse_docx(path: Path) -> dict[str, Any]:
-    d = docx.Document(_win_long_path(path))
+    d = _get_docx().Document(_win_long_path(path))
     blocks: list[tuple[str, str]] = []
     figures: list[tuple[int, str, str, str]] = []
 
@@ -1093,7 +1129,7 @@ def extract_pdf_annotations(pdf_path: Path) -> list[dict[str, Any]]:
     if not path.is_file() or path.suffix.lower() != ".pdf":
         return []
     out: list[dict[str, Any]] = []
-    with fitz.open(_win_long_path(path)) as doc:
+    with _get_fitz().open(_win_long_path(path)) as doc:
         for page_idx, page in enumerate(doc, start=1):
             pw = max(1.0, float(page.rect.width))
             ph = max(1.0, float(page.rect.height))

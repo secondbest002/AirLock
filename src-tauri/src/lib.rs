@@ -40,6 +40,7 @@ pub mod skills;
 pub mod snapshots;
 pub mod state;
 pub mod stdio_bridge;
+pub mod system_profile;
 pub mod tauri_compat;
 pub mod tools;
 pub mod tools_extra;

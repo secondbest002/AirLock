@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, RwLock};
 pub(crate) const HANDOFF_MD_REL: &str = ".airlock/HANDOFF.md";
 pub(crate) const HANDOFF_DIR_REL: &str = ".airlock/handoff";
 const MAX_HANDOFF_MD_CHARS: usize = 6144;
+pub const COMPACT_RESUME_PACKET_MAX_CHARS: usize = 4800;
 const MAX_LATEST_DIFF_BYTES: usize = 32 * 1024;
 const MAX_UNTRACKED_FILE_BYTES: u64 = 16 * 1024;
 const MAX_AUDIT_LINES: usize = 50;
@@ -1607,6 +1608,150 @@ pub(crate) async fn render_handoff_preview_readonly(
     )
 }
 
+/// Distills recent touched files, active/failing verification ledger items, and top-3
+/// procedural memories into a compact, deterministic resume packet strictly capped at
+/// `<= 4800` chars (~1,200 tokens).
+pub fn build_compact_resume_packet(
+    workspace_alias: &str,
+    goal: Option<&str>,
+    touched_files: &[String],
+    ledger: Option<&crate::verification_ledger::VerificationLedger>,
+    memories: &[crate::memory_store::MemoryRecord],
+) -> String {
+    use crate::verification_ledger::VerificationStatus;
+
+    let mut out = String::new();
+    let alias = workspace_alias.trim().trim_start_matches('@');
+    out.push_str(&format!("# COMPACT_RESUME_PACKET (@{alias})\n"));
+
+    if let Some(g) = goal.map(str::trim).filter(|s| !s.is_empty()) {
+        let single_line = g.replace(['\r', '\n'], " ");
+        out.push_str(&format!("Goal: {}\n", clip_chars(&single_line, 240)));
+    }
+
+    // 1. Recent touched files (deduplicated, bounded)
+    out.push_str("\n## Recent Touched Files\n");
+    let mut seen_files = HashSet::new();
+    let mut dedup_files = Vec::new();
+    for raw in touched_files {
+        let norm = raw.trim().replace('\\', "/");
+        if norm.is_empty() {
+            continue;
+        }
+        if seen_files.insert(norm.clone()) {
+            dedup_files.push(norm);
+        }
+    }
+    if dedup_files.is_empty() {
+        out.push_str("- (none)\n");
+    } else {
+        const MAX_FILES: usize = 12;
+        for f in dedup_files.iter().take(MAX_FILES) {
+            out.push_str(&format!("- {}\n", clip_chars(f, 140)));
+        }
+        if dedup_files.len() > MAX_FILES {
+            out.push_str(&format!("- ... (+{} more)\n", dedup_files.len() - MAX_FILES));
+        }
+    }
+
+    // 2. Active / failing verification ledger items (failing & stale prioritized)
+    out.push_str("\n## Verification Ledger\n");
+    match ledger {
+        Some(l) if !l.entries.is_empty() => {
+            let mut prioritized: Vec<&crate::verification_ledger::VerificationEntry> =
+                l.entries.values().collect();
+            prioritized.sort_by(|a, b| {
+                let rank = |s: &VerificationStatus| match s {
+                    VerificationStatus::Fail => 0u8,
+                    VerificationStatus::Stale => 1u8,
+                    VerificationStatus::Pass => 2u8,
+                    VerificationStatus::Waived => 3u8,
+                };
+                rank(&a.status)
+                    .cmp(&rank(&b.status))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+
+            const MAX_LEDGER_ITEMS: usize = 8;
+            for entry in prioritized.iter().take(MAX_LEDGER_ITEMS) {
+                let status_tag = match entry.status {
+                    VerificationStatus::Fail => "FAIL",
+                    VerificationStatus::Stale => "STALE",
+                    VerificationStatus::Pass => "PASS",
+                    VerificationStatus::Waived => "WAIVED",
+                };
+                let claim = clip_chars(&entry.claim.replace(['\r', '\n'], " "), 100);
+                let cmd = clip_chars(&entry.command.replace(['\r', '\n'], " "), 80);
+                if matches!(entry.status, VerificationStatus::Fail)
+                    && !entry.last_output_excerpt.trim().is_empty()
+                {
+                    let excerpt =
+                        clip_chars(&entry.last_output_excerpt.replace(['\r', '\n'], " "), 90);
+                    out.push_str(&format!(
+                        "- [{status_tag}] `{}`: {claim} | cmd=`{cmd}` | err={excerpt}\n",
+                        clip_chars(&entry.id, 48)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "- [{status_tag}] `{}`: {claim} | cmd=`{cmd}`\n",
+                        clip_chars(&entry.id, 48)
+                    ));
+                }
+            }
+            if prioritized.len() > MAX_LEDGER_ITEMS {
+                out.push_str(&format!(
+                    "- ... (+{} more checks)\n",
+                    prioritized.len() - MAX_LEDGER_ITEMS
+                ));
+            }
+        }
+        _ => {
+            out.push_str("- (none)\n");
+        }
+    }
+
+    // 3. Top-3 procedural memories (active, non-quarantined, deterministic sort)
+    out.push_str("\n## Top Procedural Memories\n");
+    let mut ranked_memories: Vec<&crate::memory_store::MemoryRecord> = memories
+        .iter()
+        .filter(|m| m.valid_until.is_none() && m.trust_level != "quarantined")
+        .collect();
+    ranked_memories.sort_by(|a, b| {
+        b.strength
+            .total_cmp(&a.strength)
+            .then_with(|| b.reuse_count.cmp(&a.reuse_count))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if ranked_memories.is_empty() {
+        out.push_str("- (none)\n");
+    } else {
+        for mem in ranked_memories.into_iter().take(3) {
+            let trigger = clip_chars(&mem.trigger_pattern.replace(['\r', '\n'], " "), 100);
+            let body_src = if !mem.lesson.trim().is_empty() {
+                &mem.lesson
+            } else {
+                &mem.steps
+            };
+            let body = clip_chars(&body_src.replace(['\r', '\n'], " "), 180);
+            out.push_str(&format!(
+                "- [{}/{}] {trigger} => {body}\n",
+                mem.tier, mem.trust_level
+            ));
+        }
+    }
+
+    // Enforce hard 4800-char ceiling cleanly on UTF-8 char boundaries
+    const TRUNC_SUFFIX: &str = "\n...[truncated]";
+    if out.chars().count() > COMPACT_RESUME_PACKET_MAX_CHARS {
+        let keep = COMPACT_RESUME_PACKET_MAX_CHARS.saturating_sub(TRUNC_SUFFIX.chars().count());
+        let mut clipped: String = out.chars().take(keep).collect();
+        clipped.push_str(TRUNC_SUFFIX);
+        clipped
+    } else {
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2480,5 +2625,88 @@ mod tests {
         assert!(strict_out.text.contains("EVIDENCE_GATE_BLOCKED"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_build_compact_resume_packet_respects_4800_char_ceiling() {
+        use crate::memory_store::MemoryRecord;
+        use crate::verification_ledger::VerificationLedger;
+
+        let touched: Vec<String> = (0..40)
+            .map(|i| format!("src-tauri/src/very_long_module_name_{i}/{}", "segment_".repeat(20)))
+            .collect();
+
+        let mut ledger = VerificationLedger::new("ws-compact");
+        let dir = std::env::temp_dir().join(format!("airlock_compact_pkt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.rs"), "pub fn a() {}\n").unwrap();
+        for i in 0..15 {
+            let exit = if i % 2 == 0 { Some(1) } else { Some(0) };
+            ledger
+                .record_verification(
+                    &dir,
+                    &format!("check-{i:02}"),
+                    &format!("Claim {i} {}", "detail ".repeat(40)),
+                    &format!("cargo test --test suite_{i} {}", "--flag ".repeat(30)),
+                    &["a.rs".to_string()],
+                    exit,
+                    &"failure output line ".repeat(40),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let memories: Vec<MemoryRecord> = (0..6)
+            .map(|i| MemoryRecord {
+                id: format!("mem-{i}"),
+                workspace_id: Some("ws-compact".to_string()),
+                tier: "recipe".to_string(),
+                trigger_pattern: format!("Trigger {i} {}", "pattern ".repeat(30)),
+                steps: "steps".to_string(),
+                outcome: "ok".to_string(),
+                lesson: format!("Lesson {i} {}", "guidance ".repeat(50)),
+                covered_paths: vec![],
+                code_hash: None,
+                strength: (i as f64) * 0.2,
+                reuse_count: i as i64,
+                provenance: "verified_run".to_string(),
+                trust_level: if i == 5 {
+                    "quarantined".to_string()
+                } else {
+                    "trusted".to_string()
+                },
+                valid_from: "2026-12-15T00:00:00Z".to_string(),
+                valid_until: None,
+                supersedes_id: None,
+                last_used_at: "2026-12-15T00:00:00Z".to_string(),
+                created_at: "2026-12-15T00:00:00Z".to_string(),
+            })
+            .collect();
+
+        let huge_goal = "G".repeat(6000);
+        let packet = build_compact_resume_packet(
+            "@tauri-mcp-hub",
+            Some(&huge_goal),
+            &touched,
+            Some(&ledger),
+            &memories,
+        );
+
+        assert!(
+            packet.chars().count() <= COMPACT_RESUME_PACKET_MAX_CHARS,
+            "packet exceeded 4800 char ceiling: {} chars",
+            packet.chars().count()
+        );
+        assert!(packet.contains("# COMPACT_RESUME_PACKET (@tauri-mcp-hub)"));
+        assert!(packet.contains("## Recent Touched Files"));
+        assert!(packet.contains("## Verification Ledger"));
+        assert!(packet.contains("[FAIL]"));
+        assert!(packet.contains("## Top Procedural Memories"));
+        // Quarantined mem-5 must be excluded; top-3 should include Trigger 4, 3, 2
+        assert!(!packet.contains("Trigger 5"));
+        assert!(packet.contains("Trigger 4"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

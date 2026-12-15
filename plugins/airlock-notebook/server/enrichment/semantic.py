@@ -85,6 +85,21 @@ class SemanticSchemaStatus:
     model_id: str
     chunks_column_added: bool
     sqlite_vec_available: bool
+    status_note: str = ""
+
+
+def is_eco_perf_tier() -> bool:
+    """Return True when AirLock is running in Eco (low-RAM) performance tier."""
+    return os.environ.get("AIRLOCK_PERF_TIER", "").strip().lower() == "eco"
+
+
+def _has_external_embedder_configured() -> bool:
+    """Return True when an external embedding API key or endpoint is configured."""
+    return bool(
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or os.environ.get("GOOGLE_API_KEY", "").strip()
+        or os.environ.get("AIRLOCK_EMBEDDING_API_URL", "").strip()
+    )
 
 
 def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
@@ -160,32 +175,47 @@ def ensure_semantic_schema(
             conn.execute("ALTER TABLE chunks ADD COLUMN embedded_model TEXT")
             chunks_column_added = True
 
-    sqlite_vec_available = False if force_disable_sqlite_vec else _try_load_sqlite_vec(conn)
+    eco_fts_fallback = (
+        is_eco_perf_tier()
+        and not _has_external_embedder_configured()
+        and not str(model_id).startswith("mock/")
+    )
+    status_note = ""
     backend: BackendKind
     vec_table: str | None
 
-    if sqlite_vec_available:
-        try:
-            conn.execute(
-                f"""
-                CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-                    chunk_id INTEGER PRIMARY KEY,
-                    embedding float[{int(dimensions)}] distance_metric=cosine
-                )
-                """
-            )
-            backend = "sqlite_vec"
-            vec_table = "vec_chunks"
-        except sqlite3.OperationalError:
-            sqlite_vec_available = False
-            backend = "python_cosine" if allow_python_fallback else "fts5_only"
-            vec_table = "vec_chunks_fallback" if allow_python_fallback else None
-    elif allow_python_fallback:
-        backend = "python_cosine"
-        vec_table = "vec_chunks_fallback"
-    else:
+    if eco_fts_fallback:
+        sqlite_vec_available = False
         backend = "fts5_only"
         vec_table = None
+        status_note = (
+            "Eco mode active (AIRLOCK_PERF_TIER=eco) without an external embedding API; "
+            "skipped heavy local embedding model and fell back to fts5_only."
+        )
+    else:
+        sqlite_vec_available = False if force_disable_sqlite_vec else _try_load_sqlite_vec(conn)
+        if sqlite_vec_available:
+            try:
+                conn.execute(
+                    f"""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
+                        chunk_id INTEGER PRIMARY KEY,
+                        embedding float[{int(dimensions)}] distance_metric=cosine
+                    )
+                    """
+                )
+                backend = "sqlite_vec"
+                vec_table = "vec_chunks"
+            except sqlite3.OperationalError:
+                sqlite_vec_available = False
+                backend = "python_cosine" if allow_python_fallback else "fts5_only"
+                vec_table = "vec_chunks_fallback" if allow_python_fallback else None
+        elif allow_python_fallback:
+            backend = "python_cosine"
+            vec_table = "vec_chunks_fallback"
+        else:
+            backend = "fts5_only"
+            vec_table = None
 
     if backend == "python_cosine":
         conn.execute(
@@ -221,6 +251,7 @@ def ensure_semantic_schema(
         model_id=model_id,
         chunks_column_added=chunks_column_added,
         sqlite_vec_available=sqlite_vec_available,
+        status_note=status_note,
     )
 
 
@@ -374,6 +405,12 @@ class LocalOnnxEmbedder(BaseEmbedder):
     def _ensure_loaded(self) -> None:
         if self._inference_fn is not None or self._session is not None:
             return
+        if is_eco_perf_tier() and not _has_external_embedder_configured():
+            raise RuntimeError(
+                f"LocalOnnxEmbedder({self.model_id}) is disabled in Eco mode "
+                "(AIRLOCK_PERF_TIER=eco) when no external embedding API is configured; "
+                "use fts5_only retrieval or configure an external embedding API."
+            )
         if self.model_dir is None:
             raise RuntimeError(
                 f"LocalOnnxEmbedder({self.model_id}) requires model_dir pointing to ONNX weights."

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MemoryRecord, VerificationEntry } from "../types";
 import {
+  DEFAULT_MEMORY_RENDER_LIMIT,
   mountMemoryLedgerController,
   renderMemoryPanel,
   renderVerificationLedgerStrip,
@@ -221,6 +222,45 @@ describe("Blueprint 18 Phase 4 — Verification Ledger Strip & Memory Management
 
     controller.destroy();
     ledgerContainer.remove();
+    memoryContainer.remove();
+  });
+
+  it("caps initial memory cards at DEFAULT_MEMORY_RENDER_LIMIT and expands all on Show all click", () => {
+    const memoryContainer = document.createElement("div");
+    document.body.appendChild(memoryContainer);
+
+    const manyMemories = Array.from({ length: DEFAULT_MEMORY_RENDER_LIMIT + 15 }, (_, idx) =>
+      makeMemory({ id: `mem-${idx + 1}`, trigger_pattern: `Pattern #${idx + 1}` })
+    );
+
+    const controller = mountMemoryLedgerController({
+      memoryContainer,
+      workspaceId: "ws-tauri",
+      invoker: vi.fn(async () => []),
+    });
+
+    controller.setState([], manyMemories);
+
+    expect(memoryContainer.querySelectorAll("[data-memory-card]").length).toBe(
+      DEFAULT_MEMORY_RENDER_LIMIT
+    );
+    const notice = memoryContainer.querySelector('[data-memory-cap-notice="true"]');
+    expect(notice?.textContent).toContain(
+      `Showing ${DEFAULT_MEMORY_RENDER_LIMIT} of ${manyMemories.length} memories`
+    );
+
+    const showAllBtn = memoryContainer.querySelector<HTMLButtonElement>(
+      'button[data-memory-show-all="true"]'
+    );
+    expect(showAllBtn).not.toBeNull();
+    showAllBtn!.click();
+
+    expect(memoryContainer.querySelectorAll("[data-memory-card]").length).toBe(
+      manyMemories.length
+    );
+    expect(memoryContainer.querySelector('[data-memory-cap-notice="true"]')).toBeNull();
+
+    controller.destroy();
     memoryContainer.remove();
   });
 });

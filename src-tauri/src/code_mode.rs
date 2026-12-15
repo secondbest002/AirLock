@@ -43,6 +43,9 @@ mod engine {
     const MAX_SLICE_LINES: usize = 200;
     const MAX_SLICE_BYTES: usize = 32 * 1024;
     const MAX_BLAME_LINES: usize = 200;
+    const MAX_REPO_MAP_TOKENS: usize = 1_500;
+    const MAX_PROBE_SEARCH_RESULTS: usize = 20;
+    const PROBE_SEARCH_MAX_BLOCK_LINES: usize = 40;
 
     type LspRefRequest = (
         String,
@@ -356,6 +359,68 @@ mod engine {
         out
     }
 
+    fn host_repo_map(ws_root: &Path, max_tokens: i64) -> Result<Map, Box<EvalAltResult>> {
+        let clamped_tokens = (max_tokens.max(1) as usize).min(MAX_REPO_MAP_TOKENS);
+        let report = crate::repo_map::build_repo_map(ws_root, clamped_tokens)
+            .map_err(Box::<EvalAltResult>::from)?;
+        let mut m = Map::new();
+        m.insert("rendered".into(), Dynamic::from(report.rendered));
+        m.insert(
+            "total_files_scanned".into(),
+            Dynamic::from(report.total_files_scanned as i64),
+        );
+        m.insert(
+            "included_files".into(),
+            Dynamic::from(report.included_files as i64),
+        );
+        m.insert("est_tokens".into(), Dynamic::from(report.est_tokens as i64));
+        m.insert("max_tokens".into(), Dynamic::from(report.max_tokens as i64));
+        m.insert("truncated".into(), Dynamic::from(report.truncated));
+        Ok(m)
+    }
+
+    fn host_probe_search(
+        ws_root: &Path,
+        query: &str,
+        max_results: i64,
+    ) -> Result<Array, Box<EvalAltResult>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Err("probe_search(query, max_results): query tidak boleh kosong.".into());
+        }
+        let clamped_results = (max_results.max(1) as usize).min(MAX_PROBE_SEARCH_RESULTS);
+        let hits = crate::probe_search::probe_search(
+            ws_root,
+            q,
+            clamped_results,
+            PROBE_SEARCH_MAX_BLOCK_LINES,
+            None,
+            true,
+        )
+        .map_err(Box::<EvalAltResult>::from)?;
+
+        let mut out = Array::new();
+        for hit in hits {
+            let mut m = Map::new();
+            m.insert("path".into(), Dynamic::from(hit.rel_path));
+            m.insert("score".into(), Dynamic::from(hit.score));
+            m.insert(
+                "start_line".into(),
+                Dynamic::from(hit.block.start_line as i64),
+            );
+            m.insert("end_line".into(), Dynamic::from(hit.block.end_line as i64));
+            let matched_arr: Array = hit
+                .matched_lines
+                .into_iter()
+                .map(|ln| Dynamic::from(ln as i64))
+                .collect();
+            m.insert("matched_lines".into(), Dynamic::from_array(matched_arr));
+            m.insert("snippet".into(), Dynamic::from(hit.block.text));
+            out.push(Dynamic::from_map(m));
+        }
+        Ok(out)
+    }
+
     pub async fn run_code_exec(
         state: &AppState,
         source: &str,
@@ -487,6 +552,32 @@ mod engine {
                     move |path: &str| -> Result<Array, Box<EvalAltResult>> {
                         bump_host_calls(&ctr)?;
                         host_git_blame(&root, path)
+                    },
+                );
+            }
+
+            // repo_map(max_tokens)
+            {
+                let root = ws_root.clone();
+                let ctr = Arc::clone(&calls_counter_eval);
+                engine.register_fn(
+                    "repo_map",
+                    move |max_tokens: i64| -> Result<Map, Box<EvalAltResult>> {
+                        bump_host_calls(&ctr)?;
+                        host_repo_map(&root, max_tokens)
+                    },
+                );
+            }
+
+            // probe_search(query, max_results)
+            {
+                let root = ws_root.clone();
+                let ctr = Arc::clone(&calls_counter_eval);
+                engine.register_fn(
+                    "probe_search",
+                    move |query: &str, max_results: i64| -> Result<Array, Box<EvalAltResult>> {
+                        bump_host_calls(&ctr)?;
+                        host_probe_search(&root, query, max_results)
                     },
                 );
             }
@@ -702,6 +793,35 @@ mod tests {
             .await
             .expect_err("must block path traversal");
         assert!(!err.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_code_exec_repo_map_and_probe_search() {
+        let (dir, state, ws) = make_test_workspace("repo_probe");
+        let script = r#"
+            let rmap = repo_map(9999);
+            let hits = probe_search("alpha", 50);
+            #{
+                max_tokens: rmap.max_tokens,
+                has_sample: rmap.rendered.contains("sample.rs"),
+                probe_count: hits.len(),
+                first_path: hits[0].path
+            }
+        "#;
+        let out = exec_code_exec(&state, "Test", &ws, &json!({ "script": script }))
+            .await
+            .expect("repo_map and probe_search should succeed");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], json!(true));
+        assert_eq!(parsed["calls_used"], json!(2));
+        assert_eq!(parsed["result"]["max_tokens"], json!(1500));
+        assert_eq!(parsed["result"]["has_sample"], json!(true));
+        assert!(parsed["result"]["probe_count"].as_u64().unwrap_or(0) >= 1);
+        assert!(parsed["result"]["first_path"]
+            .as_str()
+            .unwrap_or("")
+            .contains("sample.rs"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

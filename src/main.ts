@@ -16,12 +16,14 @@ import {
 import {
   COLOR_SCHEME_META,
   COLOR_SCHEME_ORDER,
+  getPerfTier,
   getUiDensity,
   initAppearanceEngine,
   isFullMode,
   onUiModeChange,
   saveColorScheme,
   saveUiDensity,
+  setPerfTier,
   toggleUiMode,
 } from "./effects";
 import type {
@@ -55,6 +57,12 @@ import {
   updateJobIncremental,
 } from "./views/bridge";
 import {
+  initCommandPalette,
+  openCommandPalette,
+  registerCommandPaletteActions,
+  type UnifiedPaletteAction,
+} from "./views/command-palette";
+import {
   enqueueMcpElicitation,
   enqueueOAuthConsent,
   enqueueToolApproval,
@@ -64,7 +72,6 @@ import {
   handleToolApprovalResolvedEvent,
   initModals,
   openAddMcpModal,
-  openCommandPalette,
   openDiagnosticModal,
   openHooksTrustModal,
 } from "./views/modals";
@@ -78,6 +85,52 @@ import { initPackHost, openPackApp, renderPackHostView } from "./views/pack-host
 import { initWorkspaceView, renderWorkspaceView } from "./views/workspace";
 
 let currentSnapshot: DashboardSnapshot | null = null;
+let pendingDeferredSnapshot: DashboardSnapshot | null = null;
+let ecoCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSnapshotRenderMs = 0;
+
+const ECO_SNAPSHOT_RENDER_MIN_INTERVAL_MS = 250;
+
+function flushDeferredSnapshot(): void {
+  if (ecoCoalesceTimer !== null) {
+    clearTimeout(ecoCoalesceTimer);
+    ecoCoalesceTimer = null;
+  }
+  if (pendingDeferredSnapshot && !document.hidden) {
+    const next = pendingDeferredSnapshot;
+    pendingDeferredSnapshot = null;
+    lastSnapshotRenderMs = Date.now();
+    renderSnapshot(next);
+  }
+}
+
+function scheduleSnapshotRender(snap: DashboardSnapshot): void {
+  if (snap.perf_tier === "eco" || snap.perf_tier === "standard") {
+    setPerfTier(snap.perf_tier);
+  }
+  // Skip full DOM re-renders while the window is hidden (minimized / tray); flush on visibilitychange.
+  if (document.hidden) {
+    currentSnapshot = snap;
+    pendingDeferredSnapshot = snap;
+    return;
+  }
+  if (getPerfTier() === "eco") {
+    const elapsed = Date.now() - lastSnapshotRenderMs;
+    if (elapsed < ECO_SNAPSHOT_RENDER_MIN_INTERVAL_MS) {
+      pendingDeferredSnapshot = snap;
+      if (ecoCoalesceTimer === null) {
+        ecoCoalesceTimer = setTimeout(
+          flushDeferredSnapshot,
+          ECO_SNAPSHOT_RENDER_MIN_INTERVAL_MS - elapsed
+        );
+      }
+      return;
+    }
+  }
+  pendingDeferredSnapshot = null;
+  lastSnapshotRenderMs = Date.now();
+  renderSnapshot(snap);
+}
 
 function getSnap(): DashboardSnapshot | null {
   return currentSnapshot;
@@ -93,6 +146,9 @@ function renderStatusbarMeta(snap: DashboardSnapshot): void {
 
 function renderSnapshot(snap: DashboardSnapshot): void {
   currentSnapshot = snap;
+  if (snap.perf_tier === "eco" || snap.perf_tier === "standard") {
+    setPerfTier(snap.perf_tier);
+  }
 
   document.documentElement.dataset.guardrail = snap.guardrail_mode;
 
@@ -536,6 +592,69 @@ function buildPaletteActions(): CommandPaletteAction[] {
   return actions;
 }
 
+function classifyCorePaletteGroup(actionId: string): UnifiedPaletteAction["group"] {
+  if (
+    actionId.startsWith("tab-") ||
+    actionId.startsWith("subtab-") ||
+    actionId === "toggle-rail"
+  ) {
+    return "Navigation";
+  }
+  if (actionId.startsWith("open-pack-app-")) {
+    return "AirPacks";
+  }
+  if (actionId.startsWith("handoff-")) {
+    return "Cross-Pack Handoff";
+  }
+  if (actionId === "toggle-perf-tier") {
+    return "Performance";
+  }
+  return "Navigation";
+}
+
+function buildUnifiedCorePaletteActions(): UnifiedPaletteAction[] {
+  const currentTier = getPerfTier();
+  const nextTier = currentTier === "eco" ? "standard" : "eco";
+
+  const coreActions: UnifiedPaletteAction[] = buildPaletteActions()
+    .filter((act) => !act.id.startsWith("open-pack-app-"))
+    .map((act) => ({
+      ...act,
+      group: classifyCorePaletteGroup(act.id),
+      shortcut: act.hint.startsWith("Ctrl+") || act.hint === "[" ? act.hint : undefined,
+    }));
+
+  coreActions.push({
+    id: "handoff-open-code",
+    label: "Cross-Pack Handoff (CodeAir -> AirPack)",
+    hint: "Send context between packs",
+    group: "Cross-Pack Handoff",
+    keywords: ["handoff", "cross-pack", "codeair", "notebook", "image", "transfer"],
+    run: () => {
+      void openCrossPackHandoffModal({ sourcePackId: "code" });
+    },
+  });
+
+  coreActions.push({
+    id: "toggle-perf-tier",
+    label:
+      nextTier === "eco"
+        ? "Switch Performance Tier: Eco Mode (Low-End Hardware)"
+        : "Switch Performance Tier: Standard Mode",
+    hint: `Current: ${currentTier === "eco" ? "Eco" : "Standard"}`,
+    group: "Performance",
+    keywords: ["eco", "standard", "performance", "tier", "celeron", "low-end", "gpu"],
+    run: () => {
+      setPerfTier(nextTier);
+      setToast(
+        `Performance Tier: ${nextTier === "eco" ? "Eco (Low-End Hardware)" : "Standard"}`
+      );
+    },
+  });
+
+  return coreActions;
+}
+
 function buildWindowMaxIcon(maximized: boolean): SVGSVGElement {
   const svgNs = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNs, "svg");
@@ -735,6 +854,8 @@ async function init(): Promise<void> {
   });
 
   initModals(renderSnapshot, buildPaletteActions);
+  initCommandPalette();
+  registerCommandPaletteActions("core", buildUnifiedCorePaletteActions);
   initWorkspaceView(getSnap, renderSnapshot);
   initBridgeView(getSnap, renderSnapshot, refreshDashboard);
   initPluginsView(getSnap, renderSnapshot);
@@ -745,11 +866,6 @@ async function init(): Promise<void> {
   initAutomationsView(getSnap, renderSnapshot);
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      openCommandPalette();
-      return;
-    }
     const tabMap: Record<string, string> = isFullMode()
       ? {
           "1": "bridge",
@@ -826,8 +942,14 @@ async function init(): Promise<void> {
   const isPreview = import.meta.env.MODE === "preview";
 
   if (isTauri || isPreview) {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        flushDeferredSnapshot();
+      }
+    });
+
     await listen<DashboardSnapshot>("dashboard-updated", (event) => {
-      renderSnapshot(event.payload);
+      scheduleSnapshotRender(event.payload);
     });
 
     await listen<HttpTrafficEntry>("http-traffic-added", (event) => {

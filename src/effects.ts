@@ -3,11 +3,13 @@ import { setToast } from "./dom";
 export type ColorSchemePreference = "system" | "dark" | "light";
 export type UiDensity = "default" | "compact";
 export type UiMode = "gemini" | "full";
+export type PerfTier = "eco" | "standard";
 
 export interface ResolvedAppearancePayload {
   preference: ColorSchemePreference;
   colorScheme: "dark" | "light";
   density: UiDensity;
+  perfTier?: PerfTier;
   cssVars: Record<string, string>;
 }
 
@@ -102,9 +104,50 @@ const UI_MODE_STORAGE_KEY = "airlock_ui_mode";
 let currentColorScheme: ColorSchemePreference = "system";
 let currentDensity: UiDensity = "default";
 let currentUiMode: UiMode = "gemini";
+let perfTierOverride: PerfTier | null = null;
+let currentPerfTier: PerfTier = detectPerfTier();
 let listenersMounted = false;
 const appearanceListeners = new Set<(payload: ResolvedAppearancePayload) => void>();
 const uiModeListeners = new Set<(mode: UiMode) => void>();
+
+export function detectPerfTier(): PerfTier {
+  if (typeof navigator !== "undefined") {
+    const cores = navigator.hardwareConcurrency;
+    if (typeof cores === "number" && cores > 0 && cores <= 2) {
+      return "eco";
+    }
+    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    if (typeof devMem === "number" && devMem > 0 && devMem <= 8) {
+      return "eco";
+    }
+  }
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    return "eco";
+  }
+  return "standard";
+}
+
+export function getPerfTier(): PerfTier {
+  return currentPerfTier;
+}
+
+export function setPerfTier(tier?: PerfTier | null): PerfTier {
+  perfTierOverride = tier === "eco" || tier === "standard" ? tier : null;
+  const next: PerfTier = perfTierOverride ?? detectPerfTier();
+  const changed = currentPerfTier !== next;
+  currentPerfTier = next;
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.dataset.perfTier = currentPerfTier;
+  }
+  if (changed) {
+    notifyAppearanceListeners();
+  }
+  return currentPerfTier;
+}
 
 export function resolveSystemColorScheme(): "dark" | "light" {
   if (typeof window.matchMedia !== "function") return "dark";
@@ -128,6 +171,7 @@ export function collectAppearancePayload(): ResolvedAppearancePayload {
     preference: currentColorScheme,
     colorScheme,
     density: currentDensity,
+    perfTier: currentPerfTier,
     cssVars,
   };
 }
@@ -193,6 +237,7 @@ function applyAppearanceToDocument(): void {
   root.dataset.colorScheme = currentColorScheme;
   root.dataset.density = currentDensity;
   root.dataset.uiMode = currentUiMode;
+  root.dataset.perfTier = currentPerfTier;
 
   const meta = getOrCreateColorSchemeMeta();
   if (meta) {
@@ -318,6 +363,9 @@ export function loadAppearance(): {
     storedScheme === "dark" || storedScheme === "light" ? storedScheme : "system";
   currentDensity = storedDensity === "compact" ? "compact" : "default";
   currentUiMode = storedUiMode === "full" ? "full" : "gemini";
+  if (perfTierOverride === null) {
+    currentPerfTier = detectPerfTier();
+  }
 
   applyAppearanceToDocument();
   return { colorScheme: currentColorScheme, density: currentDensity, uiMode: currentUiMode };
@@ -545,6 +593,20 @@ function attachAppearanceListeners(): void {
     };
     if (typeof mq.addEventListener === "function") {
       mq.addEventListener("change", onSystemChange);
+    }
+
+    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onMotionChange = (): void => {
+      if (perfTierOverride === null) {
+        const next = detectPerfTier();
+        if (next !== currentPerfTier) {
+          currentPerfTier = next;
+          applyAppearanceToDocument();
+        }
+      }
+    };
+    if (typeof motionMq.addEventListener === "function") {
+      motionMq.addEventListener("change", onMotionChange);
     }
   }
 }

@@ -253,12 +253,31 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "op": {
                     "type": "string",
-                    "enum": ["list", "get", "commit", "rollback", "trash", "restore", "prepare_handoff"],
+                    "enum": [
+                        "list",
+                        "get",
+                        "commit",
+                        "rollback",
+                        "trash",
+                        "restore",
+                        "prepare_handoff",
+                        "save_recipe",
+                        "get_recipe",
+                        "list_recipes",
+                        "diff",
+                    ],
                 },
                 "library_root": _LIB_PROP,
                 "asset_id": {"type": "string"},
                 "asset_ids": {"type": "array", "items": {"type": "string"}},
                 "version_id": {"type": "string"},
+                "version_a_id": {"type": "string"},
+                "version_b_id": {"type": "string"},
+                "recipe_id": {"type": "string"},
+                "left_recipe_id": {"type": "string"},
+                "right_recipe_id": {"type": "string"},
+                "recipe": {"type": "object"},
+                "label": {"type": "string"},
                 "source_path": {"type": "string"},
                 "note": {"type": "string"},
                 "prompt_id": {"type": "string"},
@@ -657,6 +676,37 @@ def _handle_image_versions(args: dict[str, Any]) -> dict[str, Any]:
                 list(args.get("asset_ids") or []),
                 dest_dir=args.get("dest_dir"),
                 target_pack=str(args.get("target_pack") or "code"),
+            ),
+        }
+    if op == "save_recipe":
+        rec = vs.save_edit_recipe(
+            str(args.get("asset_id") or ""),
+            args.get("recipe") or {},
+            version_id=args.get("version_id"),
+            label=str(args.get("label") or ""),
+            note=str(args.get("note") or ""),
+            recipe_id=args.get("recipe_id"),
+        )
+        return {"op": op, "recipe": rec}
+    if op == "get_recipe":
+        ident = str(args.get("recipe_id") or args.get("version_id") or args.get("asset_id") or "")
+        rec = vs.get_edit_recipe(ident)
+        if not rec:
+            raise KeyError(f"Edit recipe not found: {ident}")
+        return {"op": op, "recipe": rec}
+    if op == "list_recipes":
+        items = vs.list_edit_recipes(args.get("asset_id"))
+        return {"op": op, "count": len(items), "recipes": items}
+    if op == "diff":
+        left_rcp = args.get("left_recipe_id")
+        right_rcp = args.get("right_recipe_id")
+        if left_rcp and right_rcp:
+            return {"op": op, **vs.diff_edit_recipes(str(left_rcp), str(right_rcp))}
+        return {
+            "op": op,
+            **vs.diff_versions(
+                str(args.get("version_a_id") or ""),
+                str(args.get("version_b_id") or ""),
             ),
         }
     raise ValueError(f"Unsupported image_versions op: {op}")

@@ -1979,7 +1979,7 @@ pub(crate) async fn exec_batch_inspect_with_mode(
         let ws_id = ws.id.clone();
         let query = memory_query.clone();
         tokio::task::spawn_blocking(move || {
-            let store = crate::memory_store::MemoryStore::open_default().ok()?;
+            let store = crate::memory_store::MemoryStore::shared_default().ok()?;
             let recall = store
                 .recall_memories(
                     &ws_id,

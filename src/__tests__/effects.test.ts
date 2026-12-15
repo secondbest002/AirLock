@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  collectAppearancePayload,
+  detectPerfTier,
   getColorScheme,
+  getPerfTier,
   getUiDensity,
   getUiMode,
   initAppearanceEngine,
@@ -11,6 +14,7 @@ import {
   saveColorScheme,
   saveUiDensity,
   saveUiMode,
+  setPerfTier,
   toggleUiMode,
   UI_MODE_META,
 } from "../effects";
@@ -147,5 +151,22 @@ describe("appearance engine (system / dark / light & density)", () => {
     expect(getUiMode()).toBe("gemini");
     expect(focusBtn.classList.contains("active")).toBe(true);
     expect(fullBtn.classList.contains("active")).toBe(false);
+  });
+
+  it("applies perfTier to documentElement and propagates it in collectAppearancePayload()", () => {
+    setPerfTier("eco");
+    expect(getPerfTier()).toBe("eco");
+    expect(document.documentElement.dataset.perfTier).toBe("eco");
+    expect(collectAppearancePayload().perfTier).toBe("eco");
+
+    setPerfTier("standard");
+    expect(getPerfTier()).toBe("standard");
+    expect(document.documentElement.dataset.perfTier).toBe("standard");
+    expect(collectAppearancePayload().perfTier).toBe("standard");
+
+    // Reset override back to hardware/motion auto-detection
+    setPerfTier(null);
+    expect(["eco", "standard"]).toContain(detectPerfTier());
+    expect(document.documentElement.dataset.perfTier).toBe(getPerfTier());
   });
 });

@@ -13,7 +13,14 @@ SERVER_DIR = Path(__file__).resolve().parents[1]
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from renderer import MAX_DIM_PX, MAX_DPI, RenderError, evict_lru_cache, render_pdf_page
+from renderer import (
+    MAX_DIM_PX,
+    MAX_DPI,
+    MAX_RENDER_CACHE_FILES,
+    RenderError,
+    evict_lru_cache,
+    render_pdf_page,
+)
 
 
 def _make_pdf(path: Path, *, width: float = 595, height: float = 842) -> None:
@@ -105,3 +112,61 @@ def test_lru_cache_eviction(tmp_path: Path) -> None:
     assert not f1.exists()
     assert f2.exists()
     assert f3.exists()
+
+
+def test_render_page_png_default_and_webp_mode(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    pdf = ws / "paper.pdf"
+    _make_pdf(pdf)
+
+    res_png = render_pdf_page(pdf, 1, workspace_root=ws, sha256="aaaa11112222")
+    assert res_png["format"] == "png"
+    assert res_png["image_path"].endswith(".png")
+    assert Path(res_png["abs_path"]).is_file()
+
+    res_webp = render_pdf_page(
+        pdf,
+        1,
+        workspace_root=ws,
+        sha256="aaaa11112222",
+        image_format="webp",
+    )
+    assert res_webp["format"] == "webp"
+    assert res_webp["image_path"].endswith(".webp")
+    assert res_webp["cached"] is False
+    assert Path(res_webp["abs_path"]).is_file()
+
+    res_webp_cached = render_pdf_page(
+        pdf,
+        1,
+        workspace_root=ws,
+        sha256="aaaa11112222",
+        image_format="webp",
+    )
+    assert res_webp_cached["cached"] is True
+    assert res_webp_cached["format"] == "webp"
+
+    with pytest.raises(RenderError):
+        render_pdf_page(pdf, 1, workspace_root=ws, image_format="bmp")
+
+
+def test_lru_cache_eviction_by_max_files_cap(tmp_path: Path) -> None:
+    assert MAX_RENDER_CACHE_FILES == 120
+    cache_dir = tmp_path / "pages_cap"
+    cache_dir.mkdir(parents=True)
+
+    created = []
+    for idx in range(1, 6):
+        f = cache_dir / f"page_{idx}.webp"
+        f.write_bytes(b"a" * 64)
+        os.utime(f, (1000 * idx, 1000 * idx))
+        created.append(f)
+
+    evicted = evict_lru_cache(cache_dir, max_bytes=10 * 1024 * 1024, max_files=3)
+    assert evicted == 2
+    assert not created[0].exists()
+    assert not created[1].exists()
+    assert created[2].exists()
+    assert created[3].exists()
+    assert created[4].exists()

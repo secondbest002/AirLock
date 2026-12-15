@@ -19,9 +19,10 @@ Opt-in lazy stdio MCP pack wrapping [DeusData/codebase-memory-mcp](https://githu
 
 - **Not bundled in AirLock releases:** AirLock intentionally does **not** bundle unsigned third-party `.exe` binaries inside the release installer.
 - **Opt-in local installation (`NEED_SETUP`):** Enable this pack on demand from `Hub & Tools`, then obtain the official release binary (including Windows `amd64`) or build from source at `https://github.com/DeusData/codebase-memory-mcp` and place `codebase-memory-mcp` on your system `PATH`.
-- **Lifecycle:** Configured with `lazy: true` and `idle_timeout_secs: 300` so idle memory usage stays at 0 MB when not actively queried. Verify binary readiness with AirLock's `plugin_doctor`.
+- **Lifecycle:** Configured with `lazy: true` and `idle_timeout_secs: 180` so idle memory usage stays at 0 MB when not actively queried. Verify binary readiness with AirLock's `plugin_doctor`.
 
 ## Usage Guardrails
 
 - Keep graph queries scoped to the target repository and specific symbols or depth limits so responses stay compact under AirLock's output guard.
+- **Low-RAM safeguard:** Keep `CBM_WORKERS=1` (with `MIMALLOC_PAGE_RECLAIM_ON_FREE=1` to avoid Windows commit spikes), respect `auto_index_limit` on large monorepos, and prefer pre-built `.codebase-memory/graph.db.zst` snapshots when available.
 - Treat graph results as read-only architectural intelligence; perform all code edits through AirLock's jailed editing tools with normal workspace guardrails.

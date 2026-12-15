@@ -230,9 +230,14 @@ fn find_doc_comment_start(lines: &[&str], sym_start_idx: usize) -> usize {
 }
 
 #[cfg(feature = "semantic-ast")]
+thread_local! {
+    static SEMANTIC_PARSER: std::cell::RefCell<tree_sitter::Parser> =
+        std::cell::RefCell::new(tree_sitter::Parser::new());
+}
+
+#[cfg(feature = "semantic-ast")]
 pub fn extract_ast_symbols(ext: &str, content: &str) -> Option<Vec<CodeSymbol>> {
     let lang = detect_language(ext)?;
-    let mut parser = tree_sitter::Parser::new();
     let ts_lang: tree_sitter::Language = match lang {
         AstLanguage::Rust => tree_sitter_rust::LANGUAGE.into(),
         AstLanguage::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -241,8 +246,11 @@ pub fn extract_ast_symbols(ext: &str, content: &str) -> Option<Vec<CodeSymbol>> 
         AstLanguage::Python => tree_sitter_python::LANGUAGE.into(),
         AstLanguage::Go => tree_sitter_go::LANGUAGE.into(),
     };
-    parser.set_language(&ts_lang).ok()?;
-    let tree = parser.parse(content, None)?;
+    let tree = SEMANTIC_PARSER.with(|cell| {
+        let mut parser = cell.borrow_mut();
+        parser.set_language(&ts_lang).ok()?;
+        parser.parse(content, None)
+    })?;
     let bytes = content.as_bytes();
     let mut symbols = Vec::new();
     let mut scope: Vec<String> = Vec::new();

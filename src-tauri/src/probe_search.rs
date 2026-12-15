@@ -642,7 +642,6 @@ pub struct ProbeSearchHit {
 struct CandidateDoc {
     rel_path: String,
     abs_path: PathBuf,
-    content: String,
     doc_len: usize,
     term_freqs: HashMap<String, usize>,
     matched_lines: Vec<usize>,
@@ -715,7 +714,6 @@ pub fn probe_search(
         docs.push(CandidateDoc {
             rel_path,
             abs_path: path.to_path_buf(),
-            content,
             doc_len,
             term_freqs,
             matched_lines,
@@ -755,8 +753,11 @@ pub fn probe_search(
 
     let mut hits = Vec::with_capacity(scored.len());
     for (score, doc) in scored {
+        let Ok(content) = fs::read_to_string(&doc.abs_path) else {
+            continue;
+        };
         let target_line = doc.matched_lines.first().copied().unwrap_or(1);
-        let block = snap_line_to_ast_block(&doc.abs_path, &doc.content, target_line, max_block_lines);
+        let block = snap_line_to_ast_block(&doc.abs_path, &content, target_line, max_block_lines);
         let (rendered, deduplicated) = if let Some(ref mut c) = cache {
             c.render_or_dedup(&doc.rel_path, &block, force_full)
         } else {

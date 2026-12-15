@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 import struct
+import tempfile
 import warnings
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -414,14 +416,256 @@ def validate_and_inspect(
     )
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_DROP_CHUNKS = frozenset({b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME"})
+_JPEG_DROP_MARKERS = frozenset({0xE1, 0xED, 0xFE})  # APP1 (EXIF/XMP), APP13 (IPTC), COM
+_STREAM_BUF_SIZE = 65536
+
+
+def _copy_exact(src_fh: Any, dst_fh: Any, nbytes: int) -> bool:
+    """Stream exactly nbytes from src_fh to dst_fh in bounded chunks."""
+    remaining = nbytes
+    while remaining > 0:
+        chunk = src_fh.read(min(_STREAM_BUF_SIZE, remaining))
+        if not chunk:
+            return False
+        dst_fh.write(chunk)
+        remaining -= len(chunk)
+    return True
+
+
+def _skip_exact(src_fh: Any, nbytes: int) -> bool:
+    """Advance src_fh by exactly nbytes, verifying EOF is not reached early."""
+    remaining = nbytes
+    while remaining > 0:
+        chunk = src_fh.read(min(_STREAM_BUF_SIZE, remaining))
+        if not chunk:
+            return False
+        remaining -= len(chunk)
+    return True
+
+
+def _strip_png_header_only(src: Path, dst: Path) -> bool:
+    """Stream PNG chunks dropping ancillary metadata without decoding pixels."""
+    tmp_path: Path | None = None
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".png_strip_", suffix=".tmp", dir=str(dst.parent))
+        tmp_path = Path(tmp_name)
+        saw_ihdr = False
+        saw_iend = False
+        with src.open("rb") as fin, os.fdopen(fd, "wb") as fout:
+            sig = fin.read(8)
+            if sig != _PNG_SIGNATURE:
+                return False
+            fout.write(sig)
+
+            while True:
+                hdr = fin.read(8)
+                if not hdr:
+                    break
+                if len(hdr) != 8:
+                    return False
+                length = struct.unpack(">I", hdr[:4])[0]
+                ctype = hdr[4:8]
+                if length > MAX_FILE_BYTES:
+                    return False
+
+                if not saw_ihdr:
+                    if ctype != b"IHDR" or length != 13:
+                        return False
+                    saw_ihdr = True
+
+                if ctype in _PNG_DROP_CHUNKS:
+                    if not _skip_exact(fin, length + 4):
+                        return False
+                else:
+                    fout.write(hdr)
+                    if not _copy_exact(fin, fout, length + 4):
+                        return False
+
+                if ctype == b"IEND":
+                    if length != 0:
+                        return False
+                    saw_iend = True
+                    break
+
+        if not (saw_ihdr and saw_iend):
+            return False
+        os.replace(tmp_path, dst)
+        tmp_path = None
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _strip_jpeg_header_only(src: Path, dst: Path) -> bool:
+    """Stream JPEG segments dropping APP1/APP13/COM without decoding scan data."""
+    tmp_path: Path | None = None
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".jpg_strip_", suffix=".tmp", dir=str(dst.parent))
+        tmp_path = Path(tmp_name)
+        saw_sos = False
+        saw_eoi = False
+
+        with src.open("rb") as fin, os.fdopen(fd, "wb") as fout:
+            soi = fin.read(2)
+            if soi != b"\xff\xd8":
+                return False
+            fout.write(soi)
+
+            pending_marker: int | None = None
+            while True:
+                if pending_marker is not None:
+                    marker = pending_marker
+                    pending_marker = None
+                else:
+                    b = fin.read(1)
+                    if not b:
+                        return False
+                    if b != b"\xff":
+                        return False
+                    # Skip 0xFF fill bytes
+                    while True:
+                        m = fin.read(1)
+                        if not m:
+                            return False
+                        if m != b"\xff":
+                            marker = m[0]
+                            break
+
+                if marker == 0xD9:  # EOI
+                    fout.write(b"\xff\xd9")
+                    saw_eoi = True
+                    break
+                if marker == 0x01 or (0xD0 <= marker <= 0xD7):  # TEM or RST0..RST7
+                    fout.write(bytes((0xFF, marker)))
+                    continue
+                if marker in (0x00, 0xD8):
+                    return False
+
+                len_bytes = fin.read(2)
+                if len(len_bytes) != 2:
+                    return False
+                seg_len = struct.unpack(">H", len_bytes)[0]
+                if seg_len < 2:
+                    return False
+                payload_len = seg_len - 2
+
+                if marker in _JPEG_DROP_MARKERS:
+                    if not _skip_exact(fin, payload_len):
+                        return False
+                    continue
+
+                fout.write(bytes((0xFF, marker)))
+                fout.write(len_bytes)
+                if not _copy_exact(fin, fout, payload_len):
+                    return False
+
+                if marker == 0xDA:  # SOS: stream entropy-coded scan until next real marker
+                    saw_sos = True
+                    buf = b""
+                    pos = 0
+                    while True:
+                        if pos >= len(buf):
+                            buf = fin.read(_STREAM_BUF_SIZE)
+                            pos = 0
+                            if not buf:
+                                return False
+                        idx = buf.find(b"\xff", pos)
+                        if idx == -1:
+                            fout.write(buf[pos:])
+                            pos = len(buf)
+                            continue
+                        if idx > pos:
+                            fout.write(buf[pos:idx])
+                        # Count consecutive 0xFF bytes and inspect the following byte
+                        ff_count = 0
+                        cur = idx
+                        next_b: int | None = None
+                        while True:
+                            while cur < len(buf) and buf[cur] == 0xFF:
+                                ff_count += 1
+                                cur += 1
+                            if cur < len(buf):
+                                next_b = buf[cur]
+                                cur += 1
+                                break
+                            buf = fin.read(_STREAM_BUF_SIZE)
+                            cur = 0
+                            if not buf:
+                                return False
+                        if next_b == 0x00 or (0xD0 <= next_b <= 0xD7):
+                            # Stuffed 0xFF or inline restart marker: keep verbatim
+                            fout.write(b"\xff" * ff_count)
+                            fout.write(bytes((next_b,)))
+                            pos = cur
+                            continue
+                        # Found terminating marker for this scan; push unread tail back via seek
+                        unread = len(buf) - cur
+                        if unread > 0:
+                            fin.seek(-unread, os.SEEK_CUR)
+                        pending_marker = next_b
+                        break
+
+        if not (saw_sos and saw_eoi):
+            return False
+        os.replace(tmp_path, dst)
+        tmp_path = None
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def strip_metadata_header_only(src: Path | str, dst: Path | str) -> bool:
+    """Losslessly strip PNG/JPEG metadata chunks/segments without decoding pixels.
+
+    Returns True on success, or False if the format is unsupported or the file
+    is malformed (caller may safely fall back to full Pillow re-encoding).
+    """
+    src_path = Path(src)
+    dst_path = Path(dst)
+    if not src_path.is_file():
+        return False
+    try:
+        with src_path.open("rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+
+    if head.startswith(_PNG_SIGNATURE):
+        return _strip_png_header_only(src_path, dst_path)
+    if head.startswith(b"\xff\xd8"):
+        return _strip_jpeg_header_only(src_path, dst_path)
+    return False
+
+
 def strip_metadata(
     src_path: Path | str,
     dst_path: Path | str,
     *,
     target_format: str | None = None,
     quality: int = 92,
+    header_only: bool = True,
 ) -> Path:
-    """Save a clean copy with EXIF, GPS, XMP, ICC, and PNG text chunks stripped."""
+    """Save a clean copy with EXIF, GPS, XMP, and PNG text chunks stripped.
+
+    Uses the lossless header-only fast-path for same-format PNG/JPEG when
+    `header_only=True`, falling back cleanly to Pillow re-encoding otherwise.
+    """
     src = Path(src_path)
     dst = Path(dst_path)
     info = validate_and_inspect(src)
@@ -439,6 +683,10 @@ def strip_metadata(
         out_fmt = "JPG"
     if out_fmt not in ("PNG", "WEBP", "JPG", "TGA"):
         raise HygieneError("DISALLOWED_FORMAT", f"Unsupported export target format: {out_fmt}")
+
+    if header_only and out_fmt == info.format and out_fmt in ("PNG", "JPG"):
+        if strip_metadata_header_only(src, dst):
+            return dst
 
     prev_limit = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS

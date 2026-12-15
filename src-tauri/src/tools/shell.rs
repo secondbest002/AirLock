@@ -119,6 +119,44 @@ fn write_tee_recovery_log(ws_root: &Path, raw: &str, summarized_len: usize) -> O
     ))
 }
 
+const MAX_SHELL_STREAM_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_pipe_capped<R: tokio::io::AsyncRead + Unpin>(
+    mut pipe: R,
+    max_bytes: usize,
+) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut dropped_bytes: usize = 0;
+
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() < max_bytes {
+                    let remaining = max_bytes - buf.len();
+                    let take = n.min(remaining);
+                    buf.extend_from_slice(&chunk[..take]);
+                    dropped_bytes = dropped_bytes.saturating_add(n.saturating_sub(take));
+                } else {
+                    dropped_bytes = dropped_bytes.saturating_add(n);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if dropped_bytes > 0 {
+        let cap_mb = (max_bytes / (1024 * 1024)).max(1);
+        let notice = format!(
+            "\n... [output truncated at {} MB cap; {} additional bytes discarded] ...\n",
+            cap_mb, dropped_bytes
+        );
+        buf.extend_from_slice(notice.as_bytes());
+    }
+    buf
+}
+
 pub(crate) async fn run_shell_raw(
     root: &Path,
     command: &str,
@@ -130,23 +168,27 @@ pub(crate) async fn run_shell_raw(
         .spawn()
         .map_err(|e| format!("Gagal menjalankan perintah '{command}': {e}"))?;
 
+    let _containment = crate::os_sandbox::attach_child_containment(
+        child.id(),
+        Some(crate::system_profile::SystemProfile::current().max_job_memory_mb()),
+        Some(64),
+    );
+
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
     let stdout_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf).await;
+        match stdout_pipe {
+            Some(pipe) => read_pipe_capped(pipe, MAX_SHELL_STREAM_BYTES).await,
+            None => Vec::new(),
         }
-        buf
     });
 
     let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf).await;
+        match stderr_pipe {
+            Some(pipe) => read_pipe_capped(pipe, MAX_SHELL_STREAM_BYTES).await,
+            None => Vec::new(),
         }
-        buf
     });
 
     let mut guard = ChildTreeGuard::new(child);

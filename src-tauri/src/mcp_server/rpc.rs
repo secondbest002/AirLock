@@ -3,8 +3,81 @@ use crate::state::AppState;
 use crate::tools::mcp_tools_list_for_profile;
 use crate::workspace::{build_workspace_summaries, clean_path_string, default_alias_for_path};
 use serde_json::{json, Value};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+const TRACE_SPAN_QUEUE_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone)]
+struct TraceSpanPayload {
+    session_id: String,
+    workspace_id: String,
+    tool_name: String,
+    status: &'static str,
+    duration_ms: i64,
+    tokens_est: i64,
+    input_summary: String,
+    output_summary: String,
+}
+
+static TRACE_SPAN_TX: OnceLock<tokio::sync::mpsc::Sender<TraceSpanPayload>> = OnceLock::new();
+
+fn trace_span_sender() -> &'static tokio::sync::mpsc::Sender<TraceSpanPayload> {
+    TRACE_SPAN_TX.get_or_init(|| {
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel::<TraceSpanPayload>(TRACE_SPAN_QUEUE_CAPACITY);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                while let Some(payload) = rx.recv().await {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(store) = crate::memory_store::MemoryStore::shared_default() {
+                            let record = crate::memory_store::TraceSpanRecord {
+                                id: String::new(),
+                                session_id: payload.session_id,
+                                workspace_id: payload.workspace_id,
+                                parent_span_id: None,
+                                tool_name: payload.tool_name,
+                                status: payload.status.to_string(),
+                                duration_ms: payload.duration_ms,
+                                tokens_est: payload.tokens_est,
+                                input_summary: payload.input_summary,
+                                output_summary: payload.output_summary,
+                                created_at: String::new(),
+                            };
+                            let _ = store.record_trace_span(record);
+                        }
+                    })
+                    .await;
+                }
+            });
+        }
+        tx
+    })
+}
+
+fn emit_trace_span_nonblocking(
+    session_id: Option<&str>,
+    workspace_id: &str,
+    tool_name: &str,
+    is_error: bool,
+    elapsed: Duration,
+    output_text: &str,
+) {
+    if tool_name.trim().is_empty() {
+        return;
+    }
+    let payload = TraceSpanPayload {
+        session_id: session_id.unwrap_or("default").to_string(),
+        workspace_id: workspace_id.to_string(),
+        tool_name: tool_name.to_string(),
+        status: if is_error { "error" } else { "ok" },
+        duration_ms: elapsed.as_millis().min(i64::MAX as u128) as i64,
+        tokens_est: ((output_text.len() + 3) / 4) as i64,
+        input_summary: format!("tool={tool_name} ws={workspace_id}"),
+        output_summary: output_text.chars().take(256).collect(),
+    };
+    let _ = trace_span_sender().try_send(payload);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RpcRequestContext<'a> {
@@ -936,6 +1009,13 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     })
                 }
             } else {
+                let trace_started = Instant::now();
+                let trace_ws = args
+                    .get("workspace")
+                    .and_then(|v| v.as_str())
+                    .or(pinned_ws)
+                    .unwrap_or("default")
+                    .to_string();
                 let rpc_timeout_secs = state
                     .config
                     .read()
@@ -994,6 +1074,14 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                     Ok(out) => out,
                     Err(()) => timeout_err(),
                 };
+                emit_trace_span_nonblocking(
+                    ctx.session_id,
+                    &trace_ws,
+                    tool_name,
+                    output.is_error,
+                    trace_started.elapsed(),
+                    &output.text,
+                );
                 json!({
                     "jsonrpc": "2.0",
                     "id": rpc_id,

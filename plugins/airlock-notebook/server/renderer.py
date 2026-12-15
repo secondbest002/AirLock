@@ -14,7 +14,8 @@ MAX_DPI = 150
 MIN_DPI = 72
 MAX_DIM_PX = 1568
 DEFAULT_CACHE_MAX_BYTES = 250 * 1024 * 1024
-WEBP_QUALITY = 82
+MAX_RENDER_CACHE_FILES = 120
+WEBP_QUALITY = 80
 
 
 class RenderError(ValueError):
@@ -41,33 +42,39 @@ def _validate_crop_norm(crop_norm: Sequence[float]) -> tuple[float, float, float
     return (x0, y0, x1, y1)
 
 
-def evict_lru_cache(cache_dir: Path, max_bytes: int = DEFAULT_CACHE_MAX_BYTES) -> int:
-    """Evict oldest-accessed cache files until total size <= max_bytes. Returns evicted count."""
+def evict_lru_cache(
+    cache_dir: Path,
+    max_bytes: int = DEFAULT_CACHE_MAX_BYTES,
+    max_files: int = MAX_RENDER_CACHE_FILES,
+) -> int:
+    """Evict oldest-accessed cache files until total size <= max_bytes and file count <= max_files."""
     if not cache_dir.is_dir():
         return 0
-    files: list[tuple[float, int, Path]] = []
+    files: list[tuple[float, float, int, Path]] = []
     total_size = 0
     for entry in cache_dir.iterdir():
         if entry.is_file():
             try:
                 st = entry.stat()
                 total_size += st.st_size
-                files.append((st.st_atime, st.st_size, entry))
+                files.append((st.st_atime, st.st_mtime, st.st_size, entry))
             except OSError:
                 continue
 
-    if total_size <= max_bytes:
+    remaining_files = len(files)
+    if total_size <= max_bytes and remaining_files <= max_files:
         return 0
 
-    # Oldest access time first
-    files.sort(key=lambda item: item[0])
+    # Oldest access time (then mtime) first
+    files.sort(key=lambda item: (item[0], item[1]))
     evicted = 0
-    for _, size, path in files:
-        if total_size <= max_bytes:
+    for _, _, size, path in files:
+        if total_size <= max_bytes and remaining_files <= max_files:
             break
         try:
             path.unlink()
             total_size -= size
+            remaining_files -= 1
             evicted += 1
         except OSError:
             continue
@@ -83,13 +90,19 @@ def render_pdf_page(
     dpi: int = MAX_DPI,
     crop_norm: Sequence[float] | None = None,
     max_cache_bytes: int = DEFAULT_CACHE_MAX_BYTES,
+    image_format: str = "png",
+    max_cache_files: int = MAX_RENDER_CACHE_FILES,
 ) -> dict[str, Any]:
-    """Render a 1-based PDF page (or normalized crop) to WebP (PNG fallback) in LRU cache."""
+    """Render a 1-based PDF page (or normalized crop) to PNG (default) or WebP in bounded LRU cache."""
     pdf_file = Path(pdf_path).resolve()
     if not pdf_file.is_file():
         raise RenderError(f"PDF file not found: {pdf_file}")
     if pdf_file.suffix.lower() != ".pdf":
         raise RenderError(f"Only PDF files can be rendered, got: {pdf_file.suffix}")
+
+    req_fmt = (image_format or "png").strip().lower()
+    if req_fmt not in ("png", "webp"):
+        raise RenderError(f"Unsupported image_format: {image_format!r} (expected 'png' or 'webp')")
 
     clamped_dpi = max(MIN_DPI, min(MAX_DPI, int(dpi)))
     norm_crop = _validate_crop_norm(crop_norm) if crop_norm is not None else None
@@ -102,7 +115,8 @@ def render_pdf_page(
     webp_path = cdir / f"{stem}.webp"
     png_path = cdir / f"{stem}.png"
 
-    for cached_file, fmt in ((webp_path, "webp"), (png_path, "png")):
+    cache_candidates = ((webp_path, "webp"),) if req_fmt == "webp" else ((png_path, "png"),)
+    for cached_file, fmt in cache_candidates:
         if cached_file.is_file():
             try:
                 os.utime(cached_file, None)
@@ -151,16 +165,21 @@ def render_pdf_page(
         pix = page.get_pixmap(matrix=mat, clip=clip, alpha=False)
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
-    out_path = webp_path
-    out_fmt = "webp"
-    try:
-        img.save(webp_path, format="WEBP", quality=WEBP_QUALITY, method=4)
-    except Exception:
+    if req_fmt == "webp":
+        out_path = webp_path
+        out_fmt = "webp"
+        try:
+            img.save(webp_path, format="WEBP", quality=WEBP_QUALITY, method=4)
+        except Exception:
+            out_path = png_path
+            out_fmt = "png"
+            img.save(png_path, format="PNG", optimize=True)
+    else:
         out_path = png_path
         out_fmt = "png"
         img.save(png_path, format="PNG", optimize=True)
 
-    evict_lru_cache(cdir, max_bytes=max_cache_bytes)
+    evict_lru_cache(cdir, max_bytes=max_cache_bytes, max_files=max_cache_files)
 
     rel_out = out_path.relative_to(Path(workspace_root).resolve()).as_posix()
     return {

@@ -1488,7 +1488,7 @@ async fn exec_memory_ops(
                     .map(|n| n.clamp(64, crate::memory_store::HARD_RECALL_MAX_CHARS as u64) as usize)
                     .unwrap_or(crate::memory_store::HARD_RECALL_MAX_CHARS);
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 if query.is_empty() {
                     let items: Vec<crate::memory_store::MemoryRecord> = store
                         .list_memories(Some(&ws_id), false)?
@@ -1562,7 +1562,7 @@ async fn exec_memory_ops(
                     })
                     .unwrap_or_default();
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let saved = store.upsert_memory(crate::memory_store::MemoryRecord {
                     id: String::new(),
                     workspace_id: Some(ws_id),
@@ -1603,7 +1603,7 @@ async fn exec_memory_ops(
                     .and_then(|v| v.as_f64())
                     .unwrap_or(crate::memory_store::REINFORCE_DEFAULT_DELTA);
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let updated = store.reinforce_memory(id, delta)?;
                 let payload = serde_json::json!({
                     "op": "reinforce",
@@ -1621,7 +1621,7 @@ async fn exec_memory_ops(
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "Parameter 'id' wajib diisi untuk op='deprecate'.".to_string())?;
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let updated = store.deprecate_memory(id)?;
                 let payload = serde_json::json!({
                     "op": "deprecate",
@@ -1637,7 +1637,7 @@ async fn exec_memory_ops(
                     .and_then(|v| v.as_u64())
                     .map(|n| n.clamp(1, 50) as usize)
                     .unwrap_or(20);
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
 
                 if let Some(raw_json) = args_cloned
                     .get("reflection_json")
@@ -1758,7 +1758,7 @@ async fn exec_memory_ops(
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let traces = store.query_traces(&ws_id, limit, status_filter)?;
                 let payload = serde_json::json!({
                     "op": "query_traces",
@@ -1777,7 +1777,7 @@ async fn exec_memory_ops(
                     .map(|n| n.clamp(64, 1200) as usize)
                     .unwrap_or(350);
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let compact = store.render_compact_profile(&ws_id, max_chars)?;
                 let entries: Vec<crate::memory_store::MemoryRecord> = store
                     .list_memories(Some(&ws_id), false)?
@@ -1855,7 +1855,7 @@ async fn exec_memory_ops(
                     }
                 };
 
-                let store = crate::memory_store::MemoryStore::open_default()?;
+                let store = crate::memory_store::MemoryStore::shared_default()?;
                 let saved = store.upsert_memory(crate::memory_store::MemoryRecord {
                     id: String::new(),
                     workspace_id: target_ws_id,

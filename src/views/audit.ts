@@ -45,11 +45,13 @@ const narrowDiffQuery =
     ? window.matchMedia("(max-width: 1040px)")
     : null;
 
+const DEFAULT_AUDIT_RENDER_LIMIT = 60;
 let selectedAuditId: string | null = null;
 let auditSearchQuery = "";
 let auditSourceFilter = "ALL";
 let auditPackFilter = "ALL";
 let auditRevertableOnly = false;
+let auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
 let snapGetterRef: (() => DashboardSnapshot | null) | null = null;
 let diffViewMode: DiffViewMode = (() => {
   try {
@@ -580,8 +582,34 @@ export function renderAuditList(
     selectedAuditId = filtered[0].id;
   }
 
-  for (const entry of filtered) {
+  const displayed =
+    filtered.length > auditRenderLimit ? filtered.slice(0, auditRenderLimit) : filtered;
+
+  for (const entry of displayed) {
     container.appendChild(buildAuditItem(entry, getSnap));
+  }
+
+  if (filtered.length > displayed.length) {
+    const hiddenCount = filtered.length - displayed.length;
+    const footer = document.createElement("div");
+    footer.className = "list-cap-footer";
+    footer.dataset.auditCapNotice = "true";
+
+    const label = document.createElement("span");
+    label.textContent = `Showing ${displayed.length} of ${filtered.length} entries`;
+
+    const showAllBtn = document.createElement("button");
+    showAllBtn.type = "button";
+    showAllBtn.className = "btn btn-secondary btn-xs";
+    showAllBtn.dataset.auditShowAll = "true";
+    showAllBtn.textContent = `Show all (${hiddenCount} more)`;
+    showAllBtn.addEventListener("click", () => {
+      auditRenderLimit = Number.POSITIVE_INFINITY;
+      renderAuditList(snapGetterRef?.()?.audit_logs ?? logs, getSnap);
+    });
+
+    footer.append(label, showAllBtn);
+    container.appendChild(footer);
   }
 
   const selected = logs.find((e) => e.id === selectedAuditId) ?? null;
@@ -625,7 +653,8 @@ export function appendAuditIncremental(
   container.prepend(buildAuditItem(entry, getSnap));
 
   const items = container.querySelectorAll(".audit-item");
-  for (let i = 200; i < items.length; i++) {
+  const maxVisible = Number.isFinite(auditRenderLimit) ? auditRenderLimit : 200;
+  for (let i = maxVisible; i < items.length; i++) {
     items[i].remove();
   }
 
@@ -670,18 +699,21 @@ export function initAuditView(
 
   $("audit-search-input").addEventListener("input", (e) => {
     auditSearchQuery = (e.target as HTMLInputElement).value;
+    auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
     const snap = getSnap();
     if (snap) renderAuditList(snap.audit_logs, getSnap);
   });
 
   $("audit-source-filter").addEventListener("change", (e) => {
     auditSourceFilter = (e.target as HTMLSelectElement).value;
+    auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
     const snap = getSnap();
     if (snap) renderAuditList(snap.audit_logs, getSnap);
   });
 
   $("audit-revertable-only").addEventListener("change", (e) => {
     auditRevertableOnly = (e.target as HTMLInputElement).checked;
+    auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
     const snap = getSnap();
     if (snap) renderAuditList(snap.audit_logs, getSnap);
   });
@@ -693,6 +725,7 @@ export function initAuditView(
       chip.addEventListener("click", () => {
         const nextPack = chip.dataset.packFilter || "ALL";
         auditPackFilter = nextPack;
+        auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
         chips.forEach((btn) => {
           const isActive = (btn.dataset.packFilter || "ALL") === nextPack;
           btn.classList.toggle("active", isActive);

@@ -37,6 +37,7 @@ Local CI verification workflow powered by the native Rust `greenci` downstream M
 
 ## Guardrails & Manual Hook Policy
 
+- **Low-End Hardware guardrails**: Target a single `job` (e.g., `job: "rust"` or `job: "frontend"`) instead of full-workflow parallel runs, pass `wait_seconds: 15` and poll `greenci_status`, and prefer `host: true` for `frontend` on `<6 GB` RAM Windows hosts to avoid 2+ GB WSL2 `vmmem` overhead.
 - **Non-read-only execution**: Local CI runs execute shell commands on the Windows host (`windows-latest`) or inside WSL/Docker (`ubuntu-latest`). Treat `greenci` execution tools as mutative and subject to AirLock's workspace guardrail and Safe Edit confirmation.
 - **Manual pre-push hook policy**: `greenci hook install` is strictly opt-in. Run it **only** when the user explicitly requests installing a local git hook—AirLock never modifies `.git/hooks` automatically.
 

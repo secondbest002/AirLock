@@ -375,6 +375,7 @@ pub struct DashboardSnapshot {
     pub agy_installed: bool,
     pub automations_active_count: usize,
     pub usage_summary: crate::usage_ledger::UsageLedgerSummary,
+    pub perf_tier: String,
 }
 
 pub struct AppState {
@@ -440,6 +441,7 @@ pub struct AppState {
     pub openai_history: RwLock<Vec<Value>>,
     pub anthropic_history: RwLock<Vec<Value>>,
     pub app_handle: RwLock<Option<AppHandle>>,
+    pub last_dashboard_emit_ms: AtomicU64,
     pub oauth_clients: RwLock<HashMap<String, OAuthClient>>,
     pub oauth_codes: RwLock<HashMap<String, OAuthCode>>,
     pub oauth_access_tokens: RwLock<HashMap<String, OAuthTokenRecord>>,
@@ -841,6 +843,7 @@ impl AppState {
             openai_history: RwLock::new(Vec::new()),
             anthropic_history: RwLock::new(Vec::new()),
             app_handle: RwLock::new(None),
+            last_dashboard_emit_ms: AtomicU64::new(0),
             oauth_clients: RwLock::new(oauth_clients),
             oauth_codes: RwLock::new(HashMap::new()),
             oauth_access_tokens: RwLock::new(oauth_access_tokens),
@@ -1702,15 +1705,59 @@ impl AppState {
             agy_installed,
             automations_active_count,
             usage_summary,
+            perf_tier: crate::system_profile::SystemProfile::current()
+                .as_str()
+                .to_string(),
+        }
+    }
+
+    fn dashboard_emit_min_interval_ms() -> u64 {
+        if crate::system_profile::SystemProfile::current().is_eco() {
+            250
+        } else {
+            100
+        }
+    }
+
+    fn current_epoch_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// Emits `dashboard-updated` immediately without coalescing/throttling.
+    pub async fn emit_dashboard_force(&self) {
+        let handle = self.app_handle.read().await.clone();
+        if let Some(app) = handle {
+            let now_ms = Self::current_epoch_ms();
+            self.last_dashboard_emit_ms.store(now_ms, Ordering::Relaxed);
+            let snap = self.snapshot().await;
+            let _ = app.emit("dashboard-updated", snap);
         }
     }
 
     pub async fn emit_dashboard(&self) {
         let handle = self.app_handle.read().await.clone();
-        if let Some(app) = handle {
-            let snap = self.snapshot().await;
-            let _ = app.emit("dashboard-updated", snap);
+        let Some(app) = handle else {
+            return;
+        };
+        let now_ms = Self::current_epoch_ms();
+        let min_interval = Self::dashboard_emit_min_interval_ms();
+        let last = self.last_dashboard_emit_ms.load(Ordering::Relaxed);
+        if last != 0 && now_ms.saturating_sub(last) < min_interval {
+            return;
         }
+        if self
+            .last_dashboard_emit_ms
+            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let snap = self.snapshot().await;
+        let _ = app.emit("dashboard-updated", snap);
     }
 
     pub async fn record_http_traffic(&self, entry: HttpTrafficEntry) {

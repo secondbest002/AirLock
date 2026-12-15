@@ -1,11 +1,13 @@
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_tasks::McpTaskStatus;
+use crate::os_sandbox::{attach_child_containment, ProcessContainmentGuard};
 use crate::process_util::{configure_child_process_group, kill_pid_tree};
 use crate::security::{compress_output, sanitize_invisible_unicode};
 use crate::state::{
     AppState, AuditEntry, DownstreamMcpSummary, ElicitationAction, ElicitationResponse,
     PendingElicitation,
 };
+use crate::system_profile::SystemProfile;
 use crate::tools::{enforce_guardrail_gate_for_workspace, ToolContentBlock, ToolOutput};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -42,6 +44,7 @@ pub struct StdioMcpProcess {
     stderr_tail: Arc<Mutex<Vec<String>>>,
     next_id: u64,
     stream_dirty: bool,
+    _containment: Option<ProcessContainmentGuard>,
 }
 
 fn spawn_stderr_collector(
@@ -99,9 +102,11 @@ impl StdioMcpProcess {
             c
         };
 
+        let profile = SystemProfile::current();
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .env("AIRLOCK_PERF_TIER", profile.as_str());
         for (k, v) in &cfg.env {
             if !k.trim().is_empty() {
                 cmd.env(k, v);
@@ -112,6 +117,9 @@ impl StdioMcpProcess {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Gagal menjalankan stdio MCP '{}': {e}", cfg.name))?;
+
+        let containment =
+            attach_child_containment(child.id(), Some(profile.max_job_memory_mb()), Some(32));
 
         let stdin = child
             .stdin
@@ -130,6 +138,7 @@ impl StdioMcpProcess {
             stderr_tail,
             next_id: 1,
             stream_dirty: false,
+            _containment: containment,
         })
     }
 
@@ -388,6 +397,38 @@ impl StdioMcpProcess {
     }
 }
 
+pub(crate) fn is_heavy_downstream_server(cfg: &DownstreamMcpConfig) -> bool {
+    if !cfg.transport.eq_ignore_ascii_case("stdio") {
+        return false;
+    }
+    if cfg.lazy || cfg.idle_timeout_secs > 0 {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {}",
+        cfg.id,
+        cfg.namespace,
+        cfg.command,
+        cfg.args.join(" ")
+    )
+    .to_ascii_lowercase();
+    [
+        "scrapling",
+        "playwright",
+        "browser",
+        "chromium",
+        "codebase-memory",
+        "notebook",
+        "image",
+        "python",
+        "uvx",
+        "npx",
+        "node",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+}
+
 pub struct DownstreamServerRuntime {
     pub status: String,
     pub tools: Vec<Value>,
@@ -395,6 +436,7 @@ pub struct DownstreamServerRuntime {
     pub http_session_id: Option<String>,
     pub stdio: Arc<Mutex<Option<StdioMcpProcess>>>,
     pub last_used_at: Option<Instant>,
+    pub is_heavy: bool,
 }
 
 impl Default for DownstreamServerRuntime {
@@ -406,6 +448,7 @@ impl Default for DownstreamServerRuntime {
             http_session_id: None,
             stdio: Arc::new(Mutex::new(None)),
             last_used_at: None,
+            is_heavy: false,
         }
     }
 }
@@ -553,6 +596,59 @@ async fn http_rpc_post(
 }
 
 impl McpHubManager {
+    /// Evicts least-recently-used resident heavy stdio downstream MCP servers before spawning
+    /// a new heavy server so resident count stays within `SystemProfile::max_resident_heavy_mcps()`.
+    /// Cached `tools/list` schemas are preserved so evicted servers transparently respawn on next call.
+    async fn evict_lru_heavy_servers(&self, incoming_id: &str) -> usize {
+        let cap = SystemProfile::current().max_resident_heavy_mcps();
+        let candidates: Vec<(String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>)> = {
+            let rt_map = self.runtimes.read().await;
+            rt_map
+                .iter()
+                .filter(|(id, rt)| id.as_str() != incoming_id && rt.is_heavy)
+                .map(|(id, rt)| (id.clone(), rt.last_used_at, rt.stdio.clone()))
+                .collect()
+        };
+
+        let mut resident: Vec<(String, Option<Instant>, Arc<Mutex<Option<StdioMcpProcess>>>)> =
+            Vec::new();
+        for (id, last_used, stdio_arc) in candidates {
+            if let Ok(guard) = stdio_arc.try_lock() {
+                if guard.is_some() {
+                    drop(guard);
+                    resident.push((id, last_used, stdio_arc));
+                }
+            }
+        }
+
+        if resident.len() < cap {
+            return 0;
+        }
+
+        // Sort oldest-first (`None` treated as oldest).
+        resident.sort_by_key(|(_, ts, _)| *ts);
+        let to_evict = resident.len().saturating_sub(cap.saturating_sub(1));
+        let mut evicted_ids = Vec::new();
+        for (id, _, stdio_arc) in resident.into_iter().take(to_evict) {
+            if let Ok(mut guard) = stdio_arc.try_lock() {
+                if guard.take().is_some() {
+                    evicted_ids.push(id);
+                }
+            }
+        }
+
+        if !evicted_ids.is_empty() {
+            let mut rt_map = self.runtimes.write().await;
+            for id in &evicted_ids {
+                if let Some(rt) = rt_map.get_mut(id) {
+                    rt.status = "idle".to_string();
+                }
+            }
+        }
+
+        evicted_ids.len()
+    }
+
     pub async fn refresh_server(
         &self,
         client: &reqwest::Client,
@@ -573,13 +669,18 @@ impl McpHubManager {
 
         let res: Result<(Vec<Value>, Option<String>), String> =
             if cfg.transport.eq_ignore_ascii_case("stdio") {
+                let is_heavy = is_heavy_downstream_server(cfg);
                 let stdio_arc = {
                     let mut rt_map = self.runtimes.write().await;
                     let entry = rt_map.entry(cfg.id.clone()).or_default();
+                    entry.is_heavy = is_heavy;
                     entry.stdio.clone()
                 };
                 let mut guard = stdio_arc.lock().await;
                 *guard = None;
+                if is_heavy {
+                    self.evict_lru_heavy_servers(&cfg.id).await;
+                }
                 match StdioMcpProcess::spawn(cfg).await {
                     Ok(mut proc) => match proc.handshake_and_list_tools().await {
                         Ok(tools) => {
@@ -1091,9 +1192,11 @@ impl McpHubManager {
             45
         };
         let rpc_res = if cfg.transport.eq_ignore_ascii_case("stdio") {
+            let is_heavy = is_heavy_downstream_server(&cfg);
             let stdio_arc = {
                 let mut rt_map = self.runtimes.write().await;
                 let entry = rt_map.entry(cfg.id.clone()).or_default();
+                entry.is_heavy = is_heavy;
                 entry.stdio.clone()
             };
             let mut guard = stdio_arc.lock().await;
@@ -1103,6 +1206,9 @@ impl McpHubManager {
                 *guard = None;
             }
             if guard.is_none() {
+                if is_heavy {
+                    self.evict_lru_heavy_servers(&cfg.id).await;
+                }
                 match StdioMcpProcess::spawn(&cfg).await {
                     Ok(mut p) => {
                         if let Err(e) = p.handshake_and_list_tools().await {

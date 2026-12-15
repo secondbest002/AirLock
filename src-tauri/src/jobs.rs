@@ -524,7 +524,11 @@ async fn register_and_watch_managed_job(
     )>,
 ) -> (JobSummary, watch::Receiver<bool>) {
     let pid = child.id();
-    let containment_guard = crate::os_sandbox::attach_child_containment(pid, Some(2048), Some(64));
+    let containment_guard = crate::os_sandbox::attach_child_containment(
+        pid,
+        Some(crate::system_profile::SystemProfile::current().max_job_memory_mb()),
+        Some(64),
+    );
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -986,8 +990,11 @@ pub async fn start_pipeline_job_for_source_with_verify(
             };
 
             let step_pid = child.id();
-            let _step_containment =
-                crate::os_sandbox::attach_child_containment(step_pid, Some(2048), Some(64));
+            let _step_containment = crate::os_sandbox::attach_child_containment(
+                step_pid,
+                Some(crate::system_profile::SystemProfile::current().max_job_memory_mb()),
+                Some(64),
+            );
             {
                 let mut guard = jobs_map.write().await;
                 if let Some(job) = guard.get_mut(&jid_watch) {

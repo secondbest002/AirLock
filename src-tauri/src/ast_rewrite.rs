@@ -330,6 +330,22 @@ fn find_matches_in_source(
     ext: &str,
     source: &str,
 ) -> Vec<RawMatch> {
+    let prefilter_anchor = pattern
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            PatternPart::Literal(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .flat_map(|lit| lit.split_whitespace())
+        .filter(|tok| !tok.is_empty())
+        .max_by_key(|tok| tok.len());
+    if let Some(anchor) = prefilter_anchor {
+        if !source.contains(anchor) {
+            return Vec::new();
+        }
+    }
+
     let ctx = SourceAstContext::build(ext, source);
     let mut matches = Vec::new();
     let bytes = source.as_bytes();
@@ -974,6 +990,12 @@ impl SourceAstContext {
 }
 
 #[cfg(feature = "semantic-ast")]
+thread_local! {
+    static AST_PARSER: std::cell::RefCell<tree_sitter::Parser> =
+        std::cell::RefCell::new(tree_sitter::Parser::new());
+}
+
+#[cfg(feature = "semantic-ast")]
 fn parse_with_tree_sitter(ext: &str, source: &str) -> Option<tree_sitter::Tree> {
     let ts_lang: tree_sitter::Language = match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
@@ -984,9 +1006,11 @@ fn parse_with_tree_sitter(ext: &str, source: &str) -> Option<tree_sitter::Tree> 
         "go" => tree_sitter_go::LANGUAGE.into(),
         _ => return None,
     };
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&ts_lang).ok()?;
-    parser.parse(source, None)
+    AST_PARSER.with(|cell| {
+        let mut parser = cell.borrow_mut();
+        parser.set_language(&ts_lang).ok()?;
+        parser.parse(source, None)
+    })
 }
 
 #[cfg(feature = "semantic-ast")]

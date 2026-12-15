@@ -7,7 +7,13 @@
         "mcp"
       ],
       "lazy": true,
-      "idle_timeout_secs": 300
+      "idle_timeout_secs": 300,
+      "env": {
+        "CARGO_BUILD_JOBS": "1",
+        "RAYON_NUM_THREADS": "1",
+        "NODE_OPTIONS": "--max-old-space-size=1024",
+        "UV_CONCURRENT_DOWNLOADS": "2"
+      }
     }
   }
 }

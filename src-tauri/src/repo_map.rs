@@ -2,14 +2,41 @@
 
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 /// Default token budget for the rendered repository map.
 pub const DEFAULT_REPO_MAP_MAX_TOKENS: usize = 1500;
 
 const MAX_SOURCE_READ_BYTES: u64 = 256 * 1024;
 const MAX_SYMBOLS_PER_FILE: usize = 12;
+const MAX_REPO_SYMBOL_CACHE_ENTRIES: usize = 5_000;
+const MAX_REF_RANK_CANDIDATES: usize = 128;
+
+#[derive(Debug, Clone)]
+struct CachedRepoSymbols {
+    mtime_ns: u128,
+    len: u64,
+    est_tokens: usize,
+    symbols: Vec<String>,
+}
+
+static REPO_SYMBOL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRepoSymbols>>> = OnceLock::new();
+
+fn repo_symbol_cache() -> &'static Mutex<HashMap<PathBuf, CachedRepoSymbols>> {
+    REPO_SYMBOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_mtime_ns(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
 
 /// Single file entry included in a [`RepoMapReport`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,7 +73,9 @@ struct ScannedFile {
     rel_path: String,
     abs_path: PathBuf,
     bytes: u64,
+    mtime_ns: u128,
     priority: u8,
+    ref_score: usize,
 }
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -351,6 +380,19 @@ fn extract_public_symbols(ext: &str, content: &str) -> Vec<String> {
 }
 
 fn build_entry(file: &ScannedFile) -> RepoMapEntry {
+    if let Ok(guard) = repo_symbol_cache().lock() {
+        if let Some(cached) = guard.get(&file.abs_path) {
+            if cached.mtime_ns == file.mtime_ns && cached.len == file.bytes {
+                return RepoMapEntry {
+                    rel_path: file.rel_path.clone(),
+                    bytes: file.bytes,
+                    est_tokens: cached.est_tokens,
+                    symbols: cached.symbols.clone(),
+                };
+            }
+        }
+    }
+
     let ext = file
         .abs_path
         .extension()
@@ -375,11 +417,133 @@ fn build_entry(file: &ScannedFile) -> RepoMapEntry {
         }
     }
 
+    if let Ok(mut guard) = repo_symbol_cache().lock() {
+        if guard.len() >= MAX_REPO_SYMBOL_CACHE_ENTRIES && !guard.contains_key(&file.abs_path) {
+            guard.clear();
+        }
+        guard.insert(
+            file.abs_path.clone(),
+            CachedRepoSymbols {
+                mtime_ns: file.mtime_ns,
+                len: file.bytes,
+                est_tokens,
+                symbols: symbols.clone(),
+            },
+        );
+    }
+
     RepoMapEntry {
         rel_path: file.rel_path.clone(),
         bytes: file.bytes,
         est_tokens,
         symbols,
+    }
+}
+
+fn extract_symbol_ident(label: &str) -> Option<&str> {
+    let raw = label.split_whitespace().last()?;
+    let ident = raw
+        .rsplit(|c| c == ':' || c == '.')
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    if ident.len() >= 3
+        && ident
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        Some(ident)
+    } else {
+        None
+    }
+}
+
+fn accumulate_cross_file_refs(
+    file_idx: usize,
+    text: &str,
+    sym_to_defs: &HashMap<String, Vec<usize>>,
+    ref_scores: &mut [usize],
+) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut seen_in_file: HashSet<&str> = HashSet::new();
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i - start >= 3 {
+                let tok = &text[start..i];
+                if let Some(defs) = sym_to_defs.get(tok) {
+                    if seen_in_file.insert(tok) {
+                        for &def_idx in defs {
+                            if def_idx != file_idx {
+                                ref_scores[def_idx] = ref_scores[def_idx].saturating_add(1);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn apply_cross_file_ref_boost(scanned: &mut [ScannedFile]) {
+    let candidate_indices: Vec<usize> = scanned
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.priority <= 2
+                && f.bytes > 0
+                && f.bytes <= MAX_SOURCE_READ_BYTES
+                && !is_sensitive_file(&f.rel_path)
+        })
+        .take(MAX_REF_RANK_CANDIDATES)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if candidate_indices.len() < 2 {
+        return;
+    }
+
+    let mut sym_to_defs: HashMap<String, Vec<usize>> = HashMap::new();
+    for &idx in &candidate_indices {
+        let entry = build_entry(&scanned[idx]);
+        for label in &entry.symbols {
+            if let Some(ident) = extract_symbol_ident(label) {
+                let defs = sym_to_defs.entry(ident.to_string()).or_default();
+                if !defs.contains(&idx) {
+                    defs.push(idx);
+                }
+            }
+        }
+    }
+
+    if sym_to_defs.is_empty() {
+        return;
+    }
+
+    let mut ref_scores = vec![0usize; scanned.len()];
+    for &idx in &candidate_indices {
+        if let Ok(raw_bytes) = fs::read(&scanned[idx].abs_path) {
+            let sample_len = raw_bytes.len().min(1024);
+            if raw_bytes[..sample_len].contains(&0) {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(&raw_bytes) {
+                accumulate_cross_file_refs(idx, text, &sym_to_defs, &mut ref_scores);
+            }
+        }
+    }
+
+    for &idx in &candidate_indices {
+        scanned[idx].ref_score = ref_scores[idx];
     }
 }
 
@@ -459,13 +623,17 @@ pub fn build_repo_map(root_dir: &Path, max_tokens: usize) -> Result<RepoMapRepor
         if rel_path.is_empty() {
             continue;
         }
-        let bytes = fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0);
+        let (bytes, mtime_ns) = fs::metadata(&abs_path)
+            .map(|m| (m.len(), file_mtime_ns(&m)))
+            .unwrap_or((0, 0));
         let priority = file_priority(&rel_path);
         scanned.push(ScannedFile {
             rel_path,
             abs_path,
             bytes,
+            mtime_ns,
             priority,
+            ref_score: 0,
         });
     }
 
@@ -474,6 +642,16 @@ pub fn build_repo_map(root_dir: &Path, max_tokens: usize) -> Result<RepoMapRepor
             .cmp(&b.priority)
             .then_with(|| a.rel_path.cmp(&b.rel_path))
     });
+
+    if max_tokens > 0 {
+        apply_cross_file_ref_boost(&mut scanned);
+        scanned.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| b.ref_score.cmp(&a.ref_score))
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+    }
 
     let total_files_scanned = scanned.len();
     let mut included_entries = Vec::new();
@@ -730,6 +908,68 @@ function internalOnly() {}
                 "src/zeta.rs",
                 "docs/notes.txt",
             ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_symbol_cache_reuses_and_invalidates_on_change() {
+        let dir = fresh_temp_dir("symbol_cache");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let file_path = dir.join("src/cached_mod.rs");
+        fs::write(&file_path, "pub fn initial_symbol() {}\n").unwrap();
+
+        let first = build_repo_map(&dir, DEFAULT_REPO_MAP_MAX_TOKENS).unwrap();
+        assert_eq!(first.entries.len(), 1);
+        assert!(first.entries[0]
+            .symbols
+            .iter()
+            .any(|s| s.contains("initial_symbol")));
+
+        let warm = build_repo_map(&dir, DEFAULT_REPO_MAP_MAX_TOKENS).unwrap();
+        assert_eq!(first, warm);
+
+        fs::write(
+            &file_path,
+            "pub fn updated_symbol_with_different_len() {}\n",
+        )
+        .unwrap();
+        let refreshed = build_repo_map(&dir, DEFAULT_REPO_MAP_MAX_TOKENS).unwrap();
+        assert!(refreshed.entries[0]
+            .symbols
+            .iter()
+            .any(|s| s.contains("updated_symbol_with_different_len")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cross_file_reference_frequency_boosts_core_module() {
+        let dir = fresh_temp_dir("ref_boost");
+        fs::create_dir_all(dir.join("src")).unwrap();
+
+        fs::write(
+            dir.join("src/alpha.rs"),
+            "pub fn run_alpha(k: SharedKernel) { let _ = k; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/beta.rs"),
+            "pub fn run_beta(k: SharedKernel) { let _ = k; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/zeta_core.rs"),
+            "pub struct SharedKernel { pub id: u64 }\n",
+        )
+        .unwrap();
+
+        let report = build_repo_map(&dir, DEFAULT_REPO_MAP_MAX_TOKENS).unwrap();
+        let paths: Vec<&str> = report.entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["src/zeta_core.rs", "src/alpha.rs", "src/beta.rs"]
         );
 
         let _ = fs::remove_dir_all(&dir);

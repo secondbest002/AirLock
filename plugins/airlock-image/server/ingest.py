@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import io
+import json
+import math
+import re
 import shutil
 import sys
 import threading
@@ -29,6 +32,439 @@ def _get_win32_clipboard_seq() -> int:
         return int(ctypes.windll.user32.GetClipboardSequenceNumber())
     except Exception:
         return 0
+
+
+_EXIF_TAG_IMAGE_DESCRIPTION = 270
+_EXIF_TAG_USER_COMMENT = 37510
+_EXIF_IFD_OFFSET = 0x8769
+
+_A1111_FOOTER_RE = re.compile(r"(?:^|\n)(Steps:\s*\d+.*)$", re.DOTALL)
+_A1111_KV_RE = re.compile(r"([A-Za-z0-9 _/\-]+?):\s*(\"[^\"]*\"|[^,]+)(?:,\s*|$)")
+
+
+def _empty_ai_metadata() -> dict[str, Any]:
+    return {
+        "generator_app": "",
+        "positive_prompt": "",
+        "negative_prompt": "",
+        "model": "",
+        "seed": None,
+        "steps": None,
+        "cfg": None,
+        "sampler": "",
+    }
+
+
+def _safe_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(str(value).strip().strip('"'))
+    except (ValueError, TypeError):
+        return None
+
+
+def _safe_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(str(value).strip().strip('"'))
+    except (ValueError, TypeError):
+        return None
+
+
+def _decode_exif_user_comment(raw: Any) -> str:
+    """Decode EXIF UserComment (tag 37510) bytes or string safely."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw.strip("\x00 ").strip()
+    if not isinstance(raw, (bytes, bytearray)):
+        return str(raw).strip()
+    data = bytes(raw)
+    if len(data) >= 8:
+        prefix = data[:8]
+        payload = data[8:]
+        if prefix.startswith(b"UNICODE"):
+            # Try UTF-16BE first (EXIF standard), fall back to UTF-16LE / UTF-8
+            for enc in ("utf-16-be", "utf-16-le", "utf-8"):
+                try:
+                    decoded = payload.decode(enc).strip("\x00 ").strip()
+                    if decoded and ("\x00" not in decoded):
+                        return decoded
+                except UnicodeDecodeError:
+                    continue
+        elif prefix.startswith(b"ASCII"):
+            return payload.decode("utf-8", errors="replace").strip("\x00 ").strip()
+        elif prefix == b"\x00" * 8:
+            return payload.decode("utf-8", errors="replace").strip("\x00 ").strip()
+    return data.decode("utf-8", errors="replace").strip("\x00 ").strip()
+
+
+def _parse_a1111_parameters(raw_text: str) -> dict[str, Any]:
+    """Parse A1111 / Forge generation parameters text into normalized metadata."""
+    meta = _empty_ai_metadata()
+    text = (raw_text or "").strip()
+    if not text:
+        return meta
+
+    footer = ""
+    body = text
+    footer_match = _A1111_FOOTER_RE.search(text)
+    if footer_match:
+        footer = footer_match.group(1).strip()
+        body = text[: footer_match.start()].strip()
+
+    neg_marker = "Negative prompt:"
+    if neg_marker in body:
+        pos_part, neg_part = body.split(neg_marker, 1)
+        meta["positive_prompt"] = pos_part.strip()
+        meta["negative_prompt"] = neg_part.strip()
+    else:
+        meta["positive_prompt"] = body.strip()
+
+    kv: dict[str, str] = {}
+    if footer:
+        for match in _A1111_KV_RE.finditer(footer):
+            k = match.group(1).strip().lower()
+            v = match.group(2).strip().strip('"')
+            kv[k] = v
+
+    meta["steps"] = _safe_int(kv.get("steps"))
+    meta["sampler"] = kv.get("sampler", "")
+    meta["cfg"] = _safe_float(kv.get("cfg scale") or kv.get("cfg"))
+    meta["seed"] = _safe_int(kv.get("seed"))
+    meta["model"] = kv.get("model") or kv.get("model hash") or ""
+
+    version_str = kv.get("version", "").lower()
+    if "forge" in version_str or "forge" in footer.lower():
+        meta["generator_app"] = "forge"
+    elif footer or neg_marker in text:
+        meta["generator_app"] = "a1111"
+
+    return meta
+
+
+def _extract_comfy_node_text(nodes: dict[str, Any], node_ref: Any, depth: int = 0) -> str:
+    """Resolve a ComfyUI link `[node_id, slot]` or literal string to its prompt text."""
+    if depth > 6 or node_ref is None:
+        return ""
+    if isinstance(node_ref, str):
+        return node_ref.strip()
+    if isinstance(node_ref, (list, tuple)) and node_ref:
+        node_id = str(node_ref[0])
+        node = nodes.get(node_id)
+        if not isinstance(node, dict):
+            return ""
+        inputs = node.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            return ""
+        for key in ("text", "text_g", "text_l", "t5xxl", "clip_l", "prompt", "string"):
+            val = inputs.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+            if isinstance(val, (list, tuple)):
+                resolved = _extract_comfy_node_text(nodes, val, depth + 1)
+                if resolved:
+                    return resolved
+        for key in ("conditioning", "conditioning_1", "conditioning_to", "positive"):
+            if key in inputs:
+                resolved = _extract_comfy_node_text(nodes, inputs[key], depth + 1)
+                if resolved:
+                    return resolved
+    return ""
+
+
+def _parse_comfyui_prompt(prompt_raw: Any, workflow_raw: Any = None) -> dict[str, Any]:
+    """Parse ComfyUI prompt/workflow JSON into normalized AI metadata."""
+    meta = _empty_ai_metadata()
+    nodes: dict[str, Any] | None = None
+    if isinstance(prompt_raw, dict):
+        nodes = prompt_raw
+    elif isinstance(prompt_raw, str) and prompt_raw.strip():
+        try:
+            parsed = json.loads(prompt_raw)
+            if isinstance(parsed, dict):
+                nodes = parsed
+        except (ValueError, TypeError):
+            nodes = None
+
+    if not nodes:
+        if workflow_raw:
+            meta["generator_app"] = "comfyui"
+        return meta
+
+    meta["generator_app"] = "comfyui"
+    clip_texts: list[str] = []
+
+    for node in nodes.values():
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type") or "")
+        cls_lower = cls.lower()
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+
+        if "sampler" in cls_lower:
+            if meta["seed"] is None:
+                meta["seed"] = _safe_int(inputs.get("seed") if "seed" in inputs else inputs.get("noise_seed"))
+            if meta["steps"] is None:
+                meta["steps"] = _safe_int(inputs.get("steps"))
+            if meta["cfg"] is None:
+                meta["cfg"] = _safe_float(inputs.get("cfg"))
+            if not meta["sampler"] and isinstance(inputs.get("sampler_name"), str):
+                meta["sampler"] = inputs["sampler_name"].strip()
+            if not meta["positive_prompt"] and "positive" in inputs:
+                meta["positive_prompt"] = _extract_comfy_node_text(nodes, inputs.get("positive"))
+            if not meta["negative_prompt"] and "negative" in inputs:
+                meta["negative_prompt"] = _extract_comfy_node_text(nodes, inputs.get("negative"))
+
+        if not meta["model"] and any(tok in cls_lower for tok in ("checkpointloader", "unetloader", "diffusionmodelloader")):
+            for key in ("ckpt_name", "unet_name", "model_name"):
+                val = inputs.get(key)
+                if isinstance(val, str) and val.strip():
+                    meta["model"] = val.strip()
+                    break
+
+        if meta["seed"] is None and "noise" in cls_lower and "noise_seed" in inputs:
+            meta["seed"] = _safe_int(inputs.get("noise_seed"))
+
+        if "cliptextencode" in cls_lower:
+            for key in ("text", "text_g", "t5xxl", "clip_l"):
+                val = inputs.get(key)
+                if isinstance(val, str) and val.strip():
+                    clip_texts.append(val.strip())
+                    break
+
+    if not meta["positive_prompt"] and clip_texts:
+        meta["positive_prompt"] = clip_texts[0]
+    if not meta["negative_prompt"] and len(clip_texts) > 1:
+        meta["negative_prompt"] = clip_texts[1]
+
+    return meta
+
+
+def _parse_novelai_metadata(info: dict[str, Any]) -> dict[str, Any]:
+    """Parse NovelAI PNG text chunk metadata (Description + JSON Comment)."""
+    meta = _empty_ai_metadata()
+    comment_raw = info.get("Comment") or info.get("comment") or ""
+    comment_obj: dict[str, Any] = {}
+    if isinstance(comment_raw, str) and comment_raw.strip().startswith("{"):
+        try:
+            parsed = json.loads(comment_raw)
+            if isinstance(parsed, dict):
+                comment_obj = parsed
+        except (ValueError, TypeError):
+            comment_obj = {}
+
+    software = str(info.get("Software") or "").lower()
+    source = str(info.get("Source") or "")
+    is_novelai = (
+        "novelai" in software
+        or "novelai" in source.lower()
+        or ("uc" in comment_obj and ("steps" in comment_obj or "scale" in comment_obj))
+    )
+    if not is_novelai:
+        return meta
+
+    meta["generator_app"] = "novelai"
+    meta["positive_prompt"] = str(comment_obj.get("prompt") or info.get("Description") or "").strip()
+    meta["negative_prompt"] = str(comment_obj.get("uc") or "").strip()
+    meta["steps"] = _safe_int(comment_obj.get("steps"))
+    meta["cfg"] = _safe_float(comment_obj.get("scale"))
+    meta["seed"] = _safe_int(comment_obj.get("seed"))
+    meta["sampler"] = str(comment_obj.get("sampler") or "").strip()
+    meta["model"] = str(source or comment_obj.get("model") or "").strip()
+    return meta
+
+
+def extract_ai_metadata_header_only(path: Path | str) -> dict[str, Any]:
+    """Extract normalized AI generation metadata from image headers WITHOUT decoding pixels (no img.load())."""
+    p = Path(path)
+    if not p.is_file() or p.suffix.lower() == ".svg":
+        return _empty_ai_metadata()
+
+    try:
+        with Image.open(p) as img:
+            # Header-only inspection: strictly do NOT call img.load()
+            info: dict[str, Any] = dict(img.info or {})
+            exif_user_comment = ""
+            exif_image_desc = ""
+            try:
+                exif = img.getexif()
+                if exif:
+                    raw_desc = exif.get(_EXIF_TAG_IMAGE_DESCRIPTION)
+                    if raw_desc is not None:
+                        exif_image_desc = _decode_exif_user_comment(raw_desc)
+                    raw_uc = exif.get(_EXIF_TAG_USER_COMMENT)
+                    if raw_uc is None:
+                        exif_ifd = exif.get_ifd(_EXIF_IFD_OFFSET)
+                        if isinstance(exif_ifd, dict):
+                            raw_uc = exif_ifd.get(_EXIF_TAG_USER_COMMENT)
+                    if raw_uc is not None:
+                        exif_user_comment = _decode_exif_user_comment(raw_uc)
+            except Exception:
+                pass
+    except Exception:
+        return _empty_ai_metadata()
+
+    # 1. ComfyUI JSON in PNG/WebP info chunks
+    if "prompt" in info or "workflow" in info:
+        comfy = _parse_comfyui_prompt(info.get("prompt"), info.get("workflow"))
+        if comfy["generator_app"]:
+            return comfy
+
+    # 2. A1111 / Forge in `parameters` info chunk
+    params_text = info.get("parameters")
+    if isinstance(params_text, str) and params_text.strip():
+        a1111 = _parse_a1111_parameters(params_text)
+        if a1111["generator_app"] or a1111["positive_prompt"]:
+            if not a1111["generator_app"]:
+                a1111["generator_app"] = "a1111"
+            return a1111
+
+    # 3. NovelAI in `Description` + `Comment` JSON
+    novelai = _parse_novelai_metadata(info)
+    if novelai["generator_app"]:
+        return novelai
+
+    # 4. EXIF UserComment (tag 37510) — A1111/Forge JPEG/WebP or ComfyUI JSON
+    if exif_user_comment:
+        if exif_user_comment.lstrip().startswith("{"):
+            try:
+                parsed_uc = json.loads(exif_user_comment)
+                if isinstance(parsed_uc, dict):
+                    if "uc" in parsed_uc and ("steps" in parsed_uc or "scale" in parsed_uc):
+                        return _parse_novelai_metadata({"Comment": exif_user_comment, "Description": exif_image_desc})
+                    comfy_uc = _parse_comfyui_prompt(parsed_uc)
+                    if comfy_uc["positive_prompt"] or comfy_uc["model"] or comfy_uc["steps"] is not None:
+                        return comfy_uc
+            except (ValueError, TypeError):
+                pass
+        a1111_uc = _parse_a1111_parameters(exif_user_comment)
+        if a1111_uc["generator_app"] or a1111_uc["positive_prompt"]:
+            if not a1111_uc["generator_app"]:
+                a1111_uc["generator_app"] = "a1111"
+            return a1111_uc
+
+    # 5. EXIF ImageDescription (tag 270) or generic Description/Comment fallback
+    desc_candidate = exif_image_desc or str(info.get("Description") or "").strip()
+    if desc_candidate:
+        parsed_desc = _parse_a1111_parameters(desc_candidate)
+        if parsed_desc["generator_app"]:
+            return parsed_desc
+        meta = _empty_ai_metadata()
+        meta["positive_prompt"] = desc_candidate
+        return meta
+
+    return _empty_ai_metadata()
+
+
+def format_ai_metadata_for_fts(ai_meta: dict[str, Any]) -> str:
+    """Format normalized AI metadata fields into a single FTS5-indexable string."""
+    if not ai_meta:
+        return ""
+    parts = [
+        str(ai_meta.get("positive_prompt") or "").strip(),
+        str(ai_meta.get("negative_prompt") or "").strip(),
+        str(ai_meta.get("model") or "").strip(),
+        str(ai_meta.get("sampler") or "").strip(),
+        str(ai_meta.get("generator_app") or "").strip(),
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def _srgb_to_linear(channel_0_255: float) -> float:
+    c = max(0.0, min(1.0, float(channel_0_255) / 255.0))
+    if c <= 0.04045:
+        return c / 12.92
+    return ((c + 0.055) / 1.055) ** 2.4
+
+
+def _cbrt(x: float) -> float:
+    return math.copysign(abs(x) ** (1.0 / 3.0), x)
+
+
+def rgb_to_oklch(r: int | float, g: int | float, b: int | float) -> tuple[float, float, float]:
+    """Pure-Python sRGB (0..255) to OKLCH (L in [0,1], C >= 0, H in [0,360)) conversion."""
+    lr = _srgb_to_linear(r)
+    lg = _srgb_to_linear(g)
+    lb = _srgb_to_linear(b)
+
+    l_ = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
+    m_ = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
+    s_ = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
+
+    l_c = _cbrt(l_)
+    m_c = _cbrt(m_)
+    s_c = _cbrt(s_)
+
+    L = 0.2104542553 * l_c + 0.7936177850 * m_c - 0.0040720468 * s_c
+    a = 1.9779984951 * l_c - 2.4285922050 * m_c + 0.4505937099 * s_c
+    b_val = 0.0259040371 * l_c + 0.7827717662 * m_c - 0.8086757660 * s_c
+
+    C = math.hypot(a, b_val)
+    H = (math.degrees(math.atan2(b_val, a)) + 360.0) % 360.0 if C > 1e-7 else 0.0
+    return (round(max(0.0, min(1.0, L)), 6), round(C, 6), round(H, 4))
+
+
+def extract_dominant_palette(
+    img_or_path: Path | str | Image.Image,
+    max_colors: int = 5,
+) -> list[dict[str, Any]]:
+    """Extract up to `max_colors` dominant OKLCH swatches via 32x32 thumbnail + MEDIANCUT quantization."""
+    count_limit = max(1, int(max_colors))
+    close_after = False
+    img: Image.Image | None = None
+
+    try:
+        if isinstance(img_or_path, Image.Image):
+            img = img_or_path
+        else:
+            p = Path(img_or_path)
+            if not p.is_file() or p.suffix.lower() == ".svg":
+                return []
+            img = Image.open(p)
+            close_after = True
+
+        work = img.convert("RGB")
+        work.thumbnail((32, 32), Image.Resampling.BOX)
+        quantized = work.quantize(colors=count_limit, method=Image.Quantize.MEDIANCUT)
+        raw_palette = quantized.getpalette() or []
+        color_counts = quantized.getcolors(maxcolors=max(256, count_limit * 4)) or []
+    except Exception:
+        return []
+    finally:
+        if close_after and img is not None:
+            try:
+                img.close()
+            except Exception:
+                pass
+
+    color_counts.sort(key=lambda item: item[0], reverse=True)
+    swatches: list[dict[str, Any]] = []
+    seen_hex: set[str] = set()
+    for _, pal_idx in color_counts:
+        base = int(pal_idx) * 3
+        if base + 2 >= len(raw_palette):
+            continue
+        r, g, b = int(raw_palette[base]), int(raw_palette[base + 1]), int(raw_palette[base + 2])
+        hex_code = f"#{r:02x}{g:02x}{b:02x}"
+        if hex_code in seen_hex:
+            continue
+        seen_hex.add(hex_code)
+        l_val, c_val, h_val = rgb_to_oklch(r, g, b)
+        swatches.append(
+            {
+                "rank": len(swatches) + 1,
+                "hex": hex_code,
+                "l": l_val,
+                "c": c_val,
+                "h": h_val,
+            }
+        )
+        if len(swatches) >= count_limit:
+            break
+    return swatches
 
 
 class _DownloadsHandler(FileSystemEventHandler):
@@ -104,6 +540,12 @@ class IngestManager:
 
         src = Path(src_path)
         info = validate_and_inspect(src)
+        ai_meta = extract_ai_metadata_header_only(src)
+        detected_generator = (
+            ai_meta["generator_app"]
+            if (info.generator_tag == "manual" and ai_meta.get("generator_app"))
+            else info.generator_tag
+        )
         phash = compute_phash(src, info.format)
         self.staging_dir.mkdir(parents=True, exist_ok=True)
 
@@ -143,7 +585,7 @@ class IngestManager:
                     rel_staged,
                     info.sha256,
                     phash,
-                    info.generator_tag,
+                    detected_generator,
                     info.c2pa_summary,
                     info.width,
                     info.height,

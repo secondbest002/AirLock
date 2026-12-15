@@ -12,9 +12,14 @@ import {
 import {
   collectAppearancePayload,
   onAppearanceChange,
+  setPerfTier,
   type ResolvedAppearancePayload,
 } from "../effects";
 import type { DashboardSnapshot, PackToolCallResult, PluginSummary } from "../types";
+import {
+  registerCommandPaletteActions,
+  type UnifiedPaletteAction,
+} from "./command-palette";
 import { openCrossPackHandoffModal } from "./handoff-modal";
 import { getBuiltinTools, renderToolCatalogList } from "./bridge/tools-catalog";
 import { startPluginRuntimeSetup } from "./plugins";
@@ -66,6 +71,7 @@ let unsubTabChange: (() => void) | null = null;
 let unsubAppearanceChange: (() => void) | null = null;
 let bridgeMessageListener: ((event: MessageEvent) => void) | null = null;
 let openPackAppListener: ((event: Event) => void) | null = null;
+let visibilityChangeListener: (() => void) | null = null;
 let emptyPlaceholderEl: HTMLElement | null = null;
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -581,13 +587,59 @@ function ensureEmptyPlaceholder(): HTMLElement | null {
   return emptyPlaceholderEl;
 }
 
+function postVisibilityToActiveIframe(): void {
+  if (!activeIframe?.contentWindow || !activeNonce) return;
+  const hidden = typeof document !== "undefined" ? document.hidden : false;
+  const visibilityState =
+    typeof document !== "undefined" ? document.visibilityState : "visible";
+  try {
+    activeIframe.contentWindow.postMessage(
+      {
+        type: "airlock:visibility",
+        nonce: activeNonce,
+        hidden,
+        visibilityState,
+      },
+      "*"
+    );
+  } catch {
+    // Non-blocking best-effort visibility notification
+  }
+}
+
+function teardownActiveIframe(): void {
+  const iframe = activeIframe;
+  const nonce = activeNonce;
+  activeIframe = null;
+  activeNonce = null;
+  pinnedSandboxOrigin = null;
+  if (!iframe) return;
+  if (iframe.contentWindow && nonce) {
+    try {
+      iframe.contentWindow.postMessage(
+        {
+          type: "airlock:suspend",
+          nonce,
+        },
+        "*"
+      );
+    } catch {
+      // Non-blocking best-effort suspend notification before teardown
+    }
+  }
+  try {
+    iframe.src = "about:blank";
+  } catch {
+    // Ignore cross-realm src reset errors
+  }
+  iframe.remove();
+}
+
 function unmountActivePack(): void {
   const stage = document.getElementById("pack-host-stage");
   const placeholder = ensureEmptyPlaceholder();
   activePluginId = null;
-  activeNonce = null;
-  activeIframe = null;
-  pinnedSandboxOrigin = null;
+  teardownActiveIframe();
   if (stage && placeholder) {
     stage.replaceChildren(placeholder);
   }
@@ -605,6 +657,10 @@ function mountPackPlugin(plugin: PluginSummary, forceReload = false): void {
   if (!stage) return;
   if (!emptyPlaceholderEl) {
     emptyPlaceholderEl = document.getElementById("pack-host-empty");
+  }
+
+  if (activeIframe) {
+    teardownActiveIframe();
   }
 
   const mountNonce = generateBridgeNonce();
@@ -896,6 +952,9 @@ function handlePackBridgeMessage(event: MessageEvent): void {
 
 function handleTabActivated(tabName: string): void {
   if (!tabName.startsWith("pack:")) {
+    if (activeIframe || activePluginId) {
+      unmountActivePack();
+    }
     return;
   }
   const pluginId = tabName.slice("pack:".length);
@@ -908,11 +967,57 @@ function handleTabActivated(tabName: string): void {
   mountPackPlugin(plugin, false);
 }
 
+function syncPackCommandPaletteActions(snap: DashboardSnapshot | null): void {
+  const uiPlugins = getUiCapablePlugins(snap);
+  const actions: UnifiedPaletteAction[] = [];
+
+  for (const plg of uiPlugins) {
+    const appTitle = resolvePluginTitle(plg);
+    const packId = plg.pack_id?.trim() || null;
+
+    actions.push({
+      id: `pack-launch-${plg.id}`,
+      label: `Open AirPack: ${appTitle}`,
+      hint: packId ? `Pack: ${packId}` : "AirPack",
+      group: "AirPacks",
+      keywords: [plg.id, plg.name, packId ?? "", "airpack", "pack", "app"],
+      run: () => openPackApp(plg.id),
+    });
+
+    actions.push({
+      id: `pack-handoff-${plg.id}`,
+      label: `Cross-Pack Handoff from ${appTitle}`,
+      hint: packId ? `Handoff (${packId})` : "Handoff",
+      group: "Cross-Pack Handoff",
+      keywords: [
+        "handoff",
+        "cross-pack",
+        "send",
+        "transfer",
+        appTitle,
+        plg.name,
+        packId ?? "",
+      ],
+      run: () => {
+        void openCrossPackHandoffModal({
+          sourcePackId: packId || "notebook",
+        });
+      },
+    });
+  }
+
+  registerCommandPaletteActions("pack-host", actions);
+}
+
 export function openPackApp(pluginId: string): void {
   switchTab(`pack:${pluginId}`);
 }
 
 export function renderPackHostView(snap: DashboardSnapshot): void {
+  if (snap.perf_tier === "eco" || snap.perf_tier === "standard") {
+    setPerfTier(snap.perf_tier);
+  }
+  syncPackCommandPaletteActions(snap);
   const uiPlugins = getUiCapablePlugins(snap);
   const section = document.getElementById("rail-apps-section");
   const listEl = document.getElementById("rail-apps-list");
@@ -976,6 +1081,7 @@ export function renderPackHostView(snap: DashboardSnapshot): void {
 
 export function initPackHost(getSnap: () => DashboardSnapshot | null): void {
   getSnapRef = getSnap;
+  syncPackCommandPaletteActions(getSnap());
   if (initialized) return;
   initialized = true;
 
@@ -1002,6 +1108,11 @@ export function initPackHost(getSnap: () => DashboardSnapshot | null): void {
     openPackApp(pluginId);
   };
   window.addEventListener("airlock:open-pack-app", openPackAppListener);
+
+  visibilityChangeListener = () => {
+    postVisibilityToActiveIframe();
+  };
+  document.addEventListener("visibilitychange", visibilityChangeListener);
 
   document.getElementById("btn-pack-tools")?.addEventListener("click", () => {
     packToolsDrawerOpen = !packToolsDrawerOpen;
@@ -1058,7 +1169,12 @@ export function resetPackHostForTests(): void {
     window.removeEventListener("airlock:open-pack-app", openPackAppListener);
     openPackAppListener = null;
   }
+  if (visibilityChangeListener) {
+    document.removeEventListener("visibilitychange", visibilityChangeListener);
+    visibilityChangeListener = null;
+  }
   unmountActivePack();
+  registerCommandPaletteActions("pack-host", []);
   emptyPlaceholderEl = null;
   initialized = false;
   getSnapRef = () => null;

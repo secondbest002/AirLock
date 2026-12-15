@@ -162,3 +162,14 @@
 :root[data-accent="amber"] { --accent: #F59E0B; --accent-hover: #D97706; --accent-fg: #FBBF24; --accent-2: #FB7185; --on-accent: #1C1002; }
 :root[data-accent="rose"] { --accent: #F43F5E; --accent-hover: #E11D48; --accent-fg: #FB7185; --accent-2: #F59E0B; --on-accent: #FFF1F2; }
 :root[data-accent="mono"] { --accent: #E4E4E7; --accent-hover: #D4D4D8; --accent-fg: #FAFAFA; --accent-2: #A1A1AA; --on-accent: #0C0D10; }
+
+/* Adaptive Eco / Low-End Hardware Tier (Celeron / <=8GB RAM / Reduced Motion) */
+:root[data-perf-tier="eco"] {
+  --bg-glass: var(--bg-surface);
+  --bg-glass-elevated: var(--bg-elevated);
+  --shadow-card: 0 0 0 1px var(--border-subtle);
+  --shadow-elevated: 0 0 0 1px var(--border-strong);
+  --dur-fast: 0ms;
+  --dur-med: 0ms;
+  --dur-slow: 0ms;
+}

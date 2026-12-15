@@ -50,6 +50,7 @@ export interface MemoryLedgerController {
 }
 
 const MAX_STRENGTH_SCALE = 5;
+export const DEFAULT_MEMORY_RENDER_LIMIT = 60;
 
 const MEMORY_TIER_FILTERS: ReadonlyArray<{ value: MemoryTierFilter; label: string }> = [
   { value: "all", label: "All" },
@@ -183,7 +184,8 @@ export function renderVerificationLedgerStrip(entries: VerificationEntry[]): str
 export function renderMemoryPanel(
   memories: MemoryRecord[],
   activeTier: MemoryTierFilter = "all",
-  searchQuery = ""
+  searchQuery = "",
+  renderLimit: number = DEFAULT_MEMORY_RENDER_LIMIT
 ): string {
   const counts: Record<MemoryTierFilter, number> = {
     all: memories.length,
@@ -243,7 +245,11 @@ export function renderMemoryPanel(
     ].join("");
   }
 
-  const cardsHtml = visibleMemories
+  const displayedMemories =
+    visibleMemories.length > renderLimit ? visibleMemories.slice(0, renderLimit) : visibleMemories;
+  const hiddenCount = visibleMemories.length - displayedMemories.length;
+
+  const cardsHtml = displayedMemories
     .map((memory) => {
       const badge = resolveMemoryBadge(memory);
       const safeId = escapeHtml(memory.id);
@@ -306,10 +312,16 @@ export function renderMemoryPanel(
     })
     .join("");
 
+  const capNoticeHtml =
+    hiddenCount > 0
+      ? `<div class="list-cap-footer" data-memory-cap-notice="true"><span>Showing ${displayedMemories.length} of ${visibleMemories.length} memories</span><button type="button" class="btn btn-secondary btn-xs" data-memory-show-all="true">Show all (${hiddenCount} more)</button></div>`
+      : "";
+
   return [
     `<section class="memory-ledger-panel" role="region" aria-label="Procedural Memory">`,
     filterBarHtml,
     cardsHtml,
+    capNoticeHtml,
     `</section>`,
   ].join("");
 }
@@ -333,6 +345,7 @@ export function mountMemoryLedgerController(
   };
 
   let searchQuery = "";
+  let memoryRenderLimit = DEFAULT_MEMORY_RENDER_LIMIT;
 
   const render = (): void => {
     if (options.ledgerContainer) {
@@ -349,7 +362,8 @@ export function mountMemoryLedgerController(
       options.memoryContainer.innerHTML = renderMemoryPanel(
         state.memories,
         state.activeTier,
-        searchQuery
+        searchQuery,
+        memoryRenderLimit
       );
 
       if (hadFocus) {
@@ -436,11 +450,18 @@ export function mountMemoryLedgerController(
   const handleClick = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const showAllBtn = target.closest<HTMLButtonElement>("button[data-memory-show-all]");
+    if (showAllBtn) {
+      memoryRenderLimit = Number.POSITIVE_INFINITY;
+      render();
+      return;
+    }
     const filterButton = target.closest<HTMLButtonElement>("button[data-memory-tier-filter]");
     if (filterButton) {
       const nextTier = filterButton.getAttribute("data-memory-tier-filter");
       if (isMemoryTierFilter(nextTier) && nextTier !== state.activeTier) {
         state.activeTier = nextTier;
+        memoryRenderLimit = DEFAULT_MEMORY_RENDER_LIMIT;
         render();
       }
       return;
@@ -458,6 +479,7 @@ export function mountMemoryLedgerController(
     if (!(target instanceof HTMLInputElement)) return;
     if (target.dataset.memorySearch !== "true") return;
     searchQuery = target.value;
+    memoryRenderLimit = DEFAULT_MEMORY_RENDER_LIMIT;
     render();
   };
 

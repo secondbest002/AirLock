@@ -20,7 +20,13 @@ Always follow this 2-tier routing order to minimize browser overhead and latency
 
 - **Prefer Markdown & scoped selectors**: Request clean Markdown output (`page.markdown()` / Markdown mode) or narrow CSS/XPath selectors targeting the main content container (`main`, `article`, specific table/list selectors) rather than dumping full raw HTML.
 - **Respect AirLock Token Guard**: Keep extracted payloads concise and focused so WebMCP responses stay well below AirLock's Token Guard ceiling.
-- **Lazy lifecycle**: The `scrapling` MCP server starts on demand and shuts down automatically after `300s` idle (0 MB idle footprint).
+- **Lazy lifecycle**: The `scrapling` MCP server starts on demand and shuts down automatically after `90s` idle (0 MB idle footprint).
+
+## Low-RAM / Celeron N4000 Guardrails
+
+- **HTTP-first (`make_request`)**: Always try `make_request` (HTTP TLS-impersonated, 0 Chromium RAM) before launching a headless browser.
+- **Strip heavy assets on browser escalation**: When escalating to `browser_fetch_once`, always pass `disable_resources: true` unless visual/CSS rendering is explicitly required.
+- **Single browser concurrency & immediate teardown**: Keep concurrent browser fetches to `1` and close any browser session immediately after extraction.
 
 ## Hard Safety & Anti-Injection Guardrails
 

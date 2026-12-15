@@ -143,7 +143,10 @@ fn main() {
                     .await;
                     state_for_idle
                         .lsp_manager
-                        .reap_idle_servers(Duration::from_secs(300))
+                        .reap_idle_servers(Duration::from_secs(
+                            tauri_mcp_hub::system_profile::SystemProfile::current()
+                                .lsp_idle_timeout_secs(),
+                        ))
                         .await;
                     let downstream_cfgs = state_for_idle.resolved_downstream_mcps().await;
                     let _ = state_for_idle

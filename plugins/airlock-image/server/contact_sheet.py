@@ -107,6 +107,33 @@ def _norm_or_px(val: float, dim: int) -> int:
     return int(round(val))
 
 
+def _load_tile_image(blob_path: Path, box_size: tuple[int, int]) -> Image.Image:
+    """Decode and downscale a contact-sheet tile with low-RAM draft/reduce decoding."""
+    tile_w, tile_h = box_size
+    with Image.open(blob_path) as im:
+        if (im.format or "").upper() == "JPEG":
+            im.draft("RGB", (tile_w * 2, tile_h * 2))
+        w, h = im.size
+        factor = min(w // max(1, tile_w), h // max(1, tile_h)) if (tile_w > 0 and tile_h > 0) else 1
+        src = im.reduce(factor) if factor >= 2 else im
+        has_alpha = src.mode in ("RGBA", "LA", "PA") or (
+            src.mode == "P" and "transparency" in src.info
+        )
+        if has_alpha:
+            if src.mode != "RGBA":
+                src = src.convert("RGBA")
+        elif src.mode != "RGB":
+            src = src.convert("RGB")
+        return ImageOps.contain(src, (tile_w, tile_h), method=Image.Resampling.HAMMING)
+
+
+def _paste_tile(canvas: Image.Image, tile: Image.Image, xy: tuple[int, int]) -> None:
+    if tile.mode == "RGBA":
+        canvas.paste(tile, xy, tile)
+    else:
+        canvas.paste(tile, xy)
+
+
 def create_grid(
     svc: dict[str, Any],
     asset_ids: list[str],
@@ -136,7 +163,7 @@ def create_grid(
     prev_limit = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
-        canvas = Image.new("RGBA", (canvas_w, canvas_h), _DEFAULT_BG + (255,))
+        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
         draw = ImageDraw.Draw(canvas, "RGBA")
         font = _load_font(18)
 
@@ -152,12 +179,10 @@ def create_grid(
             y0 = header_h + row * (cell_px + gutter)
 
             draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            with Image.open(blob_path) as im:
-                im.load()
-                contained = ImageOps.contain(im.convert("RGBA"), (cell_px - 16, cell_px - 16), method=Image.Resampling.LANCZOS)
-                px = x0 + (cell_px - contained.width) // 2
-                py = y0 + (cell_px - contained.height) // 2
-                canvas.paste(contained, (px, py), contained)
+            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+            px = x0 + (cell_px - contained.width) // 2
+            py = y0 + (cell_px - contained.height) // 2
+            _paste_tile(canvas, contained, (px, py))
 
             role_label = (roles[idx] if (roles and idx < len(roles) and roles[idx].strip()) else f"REF_{idx + 1}").upper()
             badge_text = f"[{idx + 1}: {role_label}]"
@@ -168,7 +193,7 @@ def create_grid(
         out_dir.mkdir(parents=True, exist_ok=True)
         out_name = f"sheet_{grid}_{new_id('cs')}.png"
         out_path = out_dir / out_name
-        canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
+        canvas.save(out_path, format="PNG", optimize=True)
     finally:
         Image.MAX_IMAGE_PIXELS = prev_limit
 
@@ -214,7 +239,7 @@ def create_turnaround(
     prev_limit = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
-        canvas = Image.new("RGBA", (canvas_w, canvas_h), _DEFAULT_BG + (255,))
+        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
         draw = ImageDraw.Draw(canvas, "RGBA")
         draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
         font = _load_font(18)
@@ -225,10 +250,8 @@ def create_turnaround(
             x0 = gutter + idx * (cell_px + gutter)
             y0 = header_h
             draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            with Image.open(blob_path) as im:
-                im.load()
-                contained = ImageOps.contain(im.convert("RGBA"), (cell_px - 16, cell_px - 16), method=Image.Resampling.LANCZOS)
-                canvas.paste(contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2), contained)
+            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+            _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
             badge = f"[{idx + 1}: {roles[idx]}]"
             _draw_badge(draw, (x0 + 10, y0 + 10), badge, font)
             slots.append({"slot": idx + 1, "role": roles[idx], "badge": badge, "asset_id": aid, "title": dto["title"]})
@@ -236,7 +259,7 @@ def create_turnaround(
         out_dir = svc["db"].library_root / "_contact_sheets"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"turnaround_{new_id('ta')}.png"
-        canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
+        canvas.save(out_path, format="PNG", optimize=True)
     finally:
         Image.MAX_IMAGE_PIXELS = prev_limit
 
@@ -380,7 +403,7 @@ def compare_side_by_side(
     prev_limit = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
-        canvas = Image.new("RGBA", (canvas_w, canvas_h), _DEFAULT_BG + (255,))
+        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
         draw = ImageDraw.Draw(canvas, "RGBA")
         draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
         font = _load_font(18)
@@ -391,10 +414,8 @@ def compare_side_by_side(
             x0 = gutter + idx * (cell_px + gutter)
             y0 = header_h
             draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            with Image.open(blob_path) as im:
-                im.load()
-                contained = ImageOps.contain(im.convert("RGBA"), (cell_px - 16, cell_px - 16), method=Image.Resampling.LANCZOS)
-                canvas.paste(contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2), contained)
+            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+            _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
             lbl = eff_labels[idx] if idx < len(eff_labels) else f"ITEM_{idx + 1}"
             _draw_badge(draw, (x0 + 10, y0 + 10), f"{lbl} ({dto['width']}x{dto['height']})", font)
             items.append({"asset_id": aid, "label": lbl, "width": dto["width"], "height": dto["height"]})
@@ -402,7 +423,7 @@ def compare_side_by_side(
         out_dir = svc["db"].library_root / "_contact_sheets"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"compare_{new_id('cmp')}.png"
-        canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
+        canvas.save(out_path, format="PNG", optimize=True)
     finally:
         Image.MAX_IMAGE_PIXELS = prev_limit
 

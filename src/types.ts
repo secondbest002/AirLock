@@ -6,6 +6,7 @@ export type AgentProvider = "antigravity" | "gemini" | "openai_compat" | "anthro
 export type AgyEffort = "" | "low" | "medium" | "high" | "xhigh" | "max";
 export type GeminiThinkingMode = "auto" | "off" | "low" | "medium" | "high";
 export type ExecutionMode = "direct" | "plan_first";
+export type PerfTier = "eco" | "standard";
 export type ArtifactKind = "implementation_plan" | "task_list" | "walkthrough" | "review_note";
 export type ArtifactStatus =
   | "draft"
@@ -626,6 +627,7 @@ export interface DashboardSnapshot {
   agy_sandbox?: boolean;
   agy_installed?: boolean;
   automations_active_count?: number;
+  perf_tier?: PerfTier;
 }
 
 export interface AgyStatusSummary {

@@ -7,13 +7,18 @@ Speaks newline-delimited JSON-RPC 2.0 compatible with Airlock McpHubManager.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import copy
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SERVER_NAME = "airlock-agent-reach"
 SERVER_VERSION = "0.1.0"
@@ -47,6 +52,18 @@ DEFAULT_MAX_CHARS = 12000
 MIN_MAX_CHARS = 500
 MAX_MAX_CHARS = 50000
 DEFAULT_TIMEOUT_SECS = 90
+
+CACHE_TTL_SECS = 300
+CACHE_MAX_ENTRIES = 32
+
+_CACHE_LOCK = threading.Lock()
+_RESPONSE_CACHE: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+
+_SEMAPHORE_LOCK = threading.Lock()
+_CHANNEL_SEMAPHORES: dict[tuple[str, int], threading.Semaphore] = {}
+
+_WIN_CREATE_NO_WINDOW = 0x08000000
+_WIN_CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 INSTALL_GUIDE = (
     "Agent Reach CLI is not installed on this machine. Install it from the official "
@@ -102,10 +119,104 @@ def truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
     return f"{text[:max_chars]}\n\n... [truncated {omitted} chars; increase max_chars if needed]", True
 
 
+def clear_response_cache() -> None:
+    """Clear the in-memory LRU+TTL response cache."""
+    with _CACHE_LOCK:
+        _RESPONSE_CACHE.clear()
+
+
+def _normalize_cache_key(tool_name: str, normalized_args: dict[str, Any]) -> tuple[str, str]:
+    encoded = json.dumps(normalized_args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return (tool_name, encoded)
+
+
+def _cache_get(key: tuple[str, str]) -> dict[str, Any] | None:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _RESPONSE_CACHE.get(key)
+        if entry is None:
+            return None
+        expires_at, payload = entry
+        if now >= expires_at:
+            _RESPONSE_CACHE.pop(key, None)
+            return None
+        _RESPONSE_CACHE.move_to_end(key)
+        return copy.deepcopy(payload)
+
+
+def _cache_set(key: tuple[str, str], payload: dict[str, Any]) -> None:
+    if payload.get("isError"):
+        return
+    expires_at = time.monotonic() + CACHE_TTL_SECS
+    with _CACHE_LOCK:
+        _RESPONSE_CACHE[key] = (expires_at, copy.deepcopy(payload))
+        _RESPONSE_CACHE.move_to_end(key)
+        while len(_RESPONSE_CACHE) > CACHE_MAX_ENTRIES:
+            _RESPONSE_CACHE.popitem(last=False)
+
+
+def _concurrency_limit() -> int:
+    tier = os.environ.get("AIRLOCK_PERF_TIER", "").strip().lower()
+    return 1 if tier == "eco" else 2
+
+
+def _get_channel_semaphore(channel: str) -> threading.Semaphore:
+    limit = _concurrency_limit()
+    key = (channel, limit)
+    with _SEMAPHORE_LOCK:
+        sem = _CHANNEL_SEMAPHORES.get(key)
+        if sem is None:
+            sem = threading.Semaphore(limit)
+            _CHANNEL_SEMAPHORES[key] = sem
+        return sem
+
+
+def _infer_channel_from_url(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    if "youtube.com" in host or host == "youtu.be":
+        return "youtube"
+    if "github.com" in host:
+        return "github"
+    if "reddit.com" in host or host == "redd.it":
+        return "reddit"
+    if "bilibili.com" in host or host == "b23.tv":
+        return "bilibili"
+    return "web"
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a timed-out subprocess and its entire process tree."""
+    if os.name == "nt":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", _WIN_CREATE_NO_WINDOW)
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=create_no_window,
+            )
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    else:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.communicate(timeout=5)
+    except Exception:
+        pass
+
+
 def run_cli(
     cli_args: list[str],
     timeout_secs: int = DEFAULT_TIMEOUT_SECS,
     max_chars: int = DEFAULT_MAX_CHARS,
+    channel: str | None = None,
 ) -> dict[str, Any]:
     """Invoke agent-reach CLI and return a normalized dict payload."""
     bin_path = find_agent_reach_bin()
@@ -118,36 +229,61 @@ def run_cli(
             },
         }
 
-    cmd = [bin_path, *cli_args]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_secs,
-            env=build_clean_env(),
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "ok": False,
-            "error": {
-                "code": "TIMEOUT",
-                "message": f"agent-reach timed out after {timeout_secs}s.",
-            },
-        }
-    except OSError as exc:
-        return {
-            "ok": False,
-            "error": {
-                "code": "EXEC_ERROR",
-                "message": f"Failed to execute agent-reach: {exc}",
-            },
-        }
+    sem_channel = channel
+    if not sem_channel:
+        first_arg = cli_args[0].strip().lower() if cli_args else ""
+        sem_channel = first_arg if first_arg in ALLOWED_CHANNELS else "default"
 
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
+    cmd = [bin_path, *cli_args]
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": build_clean_env(),
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", _WIN_CREATE_NO_WINDOW)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", _WIN_CREATE_NEW_PROCESS_GROUP)
+        )
+
+    with _get_channel_semaphore(sem_channel):
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except OSError as exc:
+            return {
+                "ok": False,
+                "error": {
+                    "code": "EXEC_ERROR",
+                    "message": f"Failed to execute agent-reach: {exc}",
+                },
+            }
+
+        try:
+            raw_stdout, raw_stderr = proc.communicate(timeout=timeout_secs)
+        except subprocess.TimeoutExpired:
+            _terminate_process_tree(proc)
+            return {
+                "ok": False,
+                "error": {
+                    "code": "TIMEOUT",
+                    "message": f"agent-reach timed out after {timeout_secs}s.",
+                },
+            }
+        except OSError as exc:
+            _terminate_process_tree(proc)
+            return {
+                "ok": False,
+                "error": {
+                    "code": "EXEC_ERROR",
+                    "message": f"Failed to execute agent-reach: {exc}",
+                },
+            }
+
+    stdout = (raw_stdout or "").strip()
+    stderr = (raw_stderr or "").strip()
 
     # Try parsing native Agent Reach JSON envelope first
     if stdout:
@@ -223,8 +359,18 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 "Invalid 'url': must start with http:// or https://.",
                 is_error=True,
             )
-        res = run_cli(["read", url], max_chars=max_chars)
-        return _format_cli_result(res)
+        bypass_cache = bool(args.get("bypass_cache", False))
+        cache_key = _normalize_cache_key("reach_read", {"url": url, "max_chars": max_chars})
+        if not bypass_cache:
+            cached = _cache_get(cache_key)
+            if cached is not None:
+                return cached
+        channel = _infer_channel_from_url(url)
+        res = run_cli(["read", url], max_chars=max_chars, channel=channel)
+        formatted = _format_cli_result(res)
+        if not formatted.get("isError", False):
+            _cache_set(cache_key, formatted)
+        return formatted
 
     if name == "reach_search":
         channel, err = validate_channel(args.get("channel"))
@@ -235,14 +381,27 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _mcp_text_result("Missing required 'query' string.", is_error=True)
         cli_args = [channel, "search", query]
         limit = args.get("limit")
+        limit_int: int | None = None
         if limit is not None:
             try:
                 limit_int = max(1, min(30, int(limit)))
                 cli_args.extend(["--limit", str(limit_int)])
             except (TypeError, ValueError):
                 return _mcp_text_result("'limit' must be an integer between 1 and 30.", is_error=True)
-        res = run_cli(cli_args, max_chars=max_chars)
-        return _format_cli_result(res)
+        bypass_cache = bool(args.get("bypass_cache", False))
+        cache_key = _normalize_cache_key(
+            "reach_search",
+            {"channel": channel, "query": query, "limit": limit_int, "max_chars": max_chars},
+        )
+        if not bypass_cache:
+            cached = _cache_get(cache_key)
+            if cached is not None:
+                return cached
+        res = run_cli(cli_args, max_chars=max_chars, channel=channel)
+        formatted = _format_cli_result(res)
+        if not formatted.get("isError", False):
+            _cache_set(cache_key, formatted)
+        return formatted
 
     if name == "reach_action":
         channel, err = validate_channel(args.get("channel"))
@@ -261,7 +420,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(extra_raw, list):
             return _mcp_text_result("'args' must be a list of strings.", is_error=True)
         extra = [str(item) for item in extra_raw if str(item).strip()]
-        res = run_cli([channel, action, *extra], max_chars=max_chars)
+        res = run_cli([channel, action, *extra], max_chars=max_chars, channel=channel)
         return _format_cli_result(res)
 
     return _mcp_text_result(f"Unknown tool: {name}", is_error=True)
@@ -302,6 +461,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Maximum output characters (500-50000, default 12000).",
                     "default": DEFAULT_MAX_CHARS,
                 },
+                "bypass_cache": {
+                    "type": "boolean",
+                    "description": "Skip the in-memory response cache and fetch fresh content.",
+                    "default": False,
+                },
             },
             "required": ["url"],
         },
@@ -338,6 +502,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Maximum output characters (500-50000, default 12000).",
                     "default": DEFAULT_MAX_CHARS,
+                },
+                "bypass_cache": {
+                    "type": "boolean",
+                    "description": "Skip the in-memory response cache and fetch fresh results.",
+                    "default": False,
                 },
             },
             "required": ["channel", "query"],

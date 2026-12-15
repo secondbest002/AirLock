@@ -10,7 +10,7 @@ from typing import Any
 from PIL import Image
 
 from db import new_id
-from hygiene import FORMAT_TO_EXT, MAX_IMAGE_PIXELS, validate_and_inspect
+from hygiene import FORMAT_TO_EXT, MAX_IMAGE_PIXELS, strip_metadata_header_only, validate_and_inspect
 from mdl_inspect import inspect_mdl
 
 EXPORT_PRESETS: dict[str, dict[str, Any]] = {
@@ -62,6 +62,18 @@ def _cleanup_alpha(img: Image.Image, threshold: int) -> Image.Image:
     return Image.merge("RGBA", (r, g, b, cleaned_a))
 
 
+def _downscale_reduced(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """Downscale using integer `reduce()` pre-pass when >= 2x to avoid full-res buffer duplication."""
+    orig_w, orig_h = img.size
+    if orig_w == target_w and orig_h == target_h:
+        return img
+    factor = min(orig_w // max(1, target_w), orig_h // max(1, target_h))
+    src = img.reduce(factor) if factor >= 2 else img
+    if src.size == (target_w, target_h):
+        return src
+    return src.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
 def _resize_aspect_lock(
     img: Image.Image,
     *,
@@ -71,23 +83,64 @@ def _resize_aspect_lock(
 ) -> Image.Image:
     orig_w, orig_h = img.size
     if width and height:
-        # Fit within box while preserving aspect ratio (no stretching)
-        copy = img.copy()
-        copy.thumbnail((int(width), int(height)), Image.Resampling.LANCZOS)
-        return copy
+        # Fit within box while preserving aspect ratio without full-res img.copy()
+        box_w, box_h = int(width), int(height)
+        if orig_w <= box_w and orig_h <= box_h:
+            return img
+        scale = min(box_w / orig_w, box_h / orig_h)
+        new_w = min(box_w, max(1, int(round(orig_w * scale))))
+        new_h = min(box_h, max(1, int(round(orig_h * scale))))
+        return _downscale_reduced(img, new_w, new_h)
     if width and not height:
         new_w = int(width)
         new_h = max(1, int(round(orig_h * (new_w / orig_w))))
-        return img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        return _downscale_reduced(img, new_w, new_h)
     if height and not width:
         new_h = int(height)
         new_w = max(1, int(round(orig_w * (new_h / orig_h))))
-        return img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        return _downscale_reduced(img, new_w, new_h)
     if max_dim and max(orig_w, orig_h) > max_dim:
-        copy = img.copy()
-        copy.thumbnail((int(max_dim), int(max_dim)), Image.Resampling.LANCZOS)
-        return copy
+        box = int(max_dim)
+        scale = box / max(orig_w, orig_h)
+        new_w = min(box, max(1, int(round(orig_w * scale))))
+        new_h = min(box, max(1, int(round(orig_h * scale))))
+        return _downscale_reduced(img, new_w, new_h)
     return img
+
+
+def build_edit_recipe(
+    *,
+    crop: list[int] | tuple[int, int, int, int] | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    max_dim: int | None = None,
+    alpha_threshold: int | None = None,
+    target_format: str | None = None,
+    quality: int | None = None,
+    strip_metadata: bool | None = None,
+) -> dict[str, Any]:
+    """Construct a declarative, JSON-serializable edit recipe from processing params."""
+    params: dict[str, Any] = {}
+    if crop is not None:
+        params["crop"] = list(crop)
+    if width is not None or height is not None:
+        resize: dict[str, int] = {}
+        if width is not None:
+            resize["width"] = int(width)
+        if height is not None:
+            resize["height"] = int(height)
+        params["resize"] = resize
+    if max_dim is not None:
+        params["max_dim"] = int(max_dim)
+    if alpha_threshold is not None:
+        params["alpha_threshold"] = int(alpha_threshold)
+    if target_format is not None:
+        params["format"] = str(target_format).upper()
+    if quality is not None:
+        params["quality"] = int(quality)
+    if strip_metadata is not None:
+        params["strip_metadata"] = bool(strip_metadata)
+    return params
 
 
 def process_assets(
@@ -102,6 +155,8 @@ def process_assets(
     strip_metadata: bool = True,
     quality: int = 90,
     output_dir: Path | str | None = None,
+    record_recipe: bool = False,
+    recipe_label: str = "",
 ) -> dict[str, Any]:
     """Batch resize (aspect-lock), convert format, clean alpha, and strip metadata."""
     if not asset_ids:
@@ -138,29 +193,47 @@ def process_assets(
             ext = FORMAT_TO_EXT[out_fmt]
             dst = out_root / f"{Path(dto['rel_path']).stem}{ext}"
 
-            with Image.open(src_path) as img:
-                img.load()
-                work = _resize_aspect_lock(img, width=width, height=height, max_dim=max_dim)
-                if alpha_threshold is not None and (info.has_alpha or work.mode in ("RGBA", "LA", "PA")):
-                    work = _cleanup_alpha(work, int(alpha_threshold))
+            used_header_only = False
+            no_pixel_transforms = (
+                width is None
+                and height is None
+                and max_dim is None
+                and alpha_threshold is None
+                and out_fmt == info.format
+            )
+            if strip_metadata and no_pixel_transforms and out_fmt in ("PNG", "JPG"):
+                if strip_metadata_header_only(src_path, dst):
+                    used_header_only = True
+                    out_w, out_h = info.width, info.height
+                    bpp = None
 
-                has_alpha_out = work.mode in ("RGBA", "LA", "PA")
-                if out_fmt == "JPG":
-                    work = work.convert("RGB")
-                    work.save(dst, format="JPEG", quality=quality, optimize=True)
-                elif out_fmt == "PNG":
-                    work = work.convert("RGBA" if has_alpha_out else "RGB")
-                    work.save(dst, format="PNG", optimize=True)
-                elif out_fmt == "WEBP":
-                    work = work.convert("RGBA" if has_alpha_out else "RGB")
-                    work.save(dst, format="WEBP", quality=quality)
-                elif out_fmt == "TGA":
-                    # Xash3D rule: 24-bit RGB for solid, 32-bit RGBA only when alpha is present
-                    work = work.convert("RGBA" if has_alpha_out else "RGB")
-                    work.save(dst, format="TGA", compression="tga_rle")
+            if not used_header_only:
+                with Image.open(src_path) as img:
+                    if (img.format or "").upper() == "JPEG" and (width or height or max_dim):
+                        draft_w = int(width or max_dim or img.width)
+                        draft_h = int(height or max_dim or img.height)
+                        img.draft("RGB", (draft_w * 2, draft_h * 2))
+                    work = _resize_aspect_lock(img, width=width, height=height, max_dim=max_dim)
+                    if alpha_threshold is not None and (info.has_alpha or work.mode in ("RGBA", "LA", "PA")):
+                        work = _cleanup_alpha(work, int(alpha_threshold))
 
-                out_w, out_h = work.size
-                bpp = 32 if (out_fmt == "TGA" and has_alpha_out) else (24 if out_fmt == "TGA" else None)
+                    has_alpha_out = work.mode in ("RGBA", "LA", "PA")
+                    if out_fmt == "JPG":
+                        work = work.convert("RGB")
+                        work.save(dst, format="JPEG", quality=quality, optimize=True)
+                    elif out_fmt == "PNG":
+                        work = work.convert("RGBA" if has_alpha_out else "RGB")
+                        work.save(dst, format="PNG", optimize=True)
+                    elif out_fmt == "WEBP":
+                        work = work.convert("RGBA" if has_alpha_out else "RGB")
+                        work.save(dst, format="WEBP", quality=quality)
+                    elif out_fmt == "TGA":
+                        # Xash3D rule: 24-bit RGB for solid, 32-bit RGBA only when alpha is present
+                        work = work.convert("RGBA" if has_alpha_out else "RGB")
+                        work.save(dst, format="TGA", compression="tga_rle")
+
+                    out_w, out_h = work.size
+                    bpp = 32 if (out_fmt == "TGA" and has_alpha_out) else (24 if out_fmt == "TGA" else None)
 
             item_out: dict[str, Any] = {
                 "asset_id": aid,
@@ -170,8 +243,27 @@ def process_assets(
                 "metadata_stripped": bool(strip_metadata),
                 "output_path": str(dst),
             }
+            if used_header_only:
+                item_out["fast_path"] = "header_only"
             if bpp is not None:
                 item_out["tga_bpp"] = bpp
+            if record_recipe and "versions" in svc:
+                recipe_params = build_edit_recipe(
+                    width=width,
+                    height=height,
+                    max_dim=max_dim,
+                    alpha_threshold=alpha_threshold,
+                    target_format=out_fmt,
+                    quality=quality,
+                    strip_metadata=strip_metadata,
+                )
+                saved_recipe = svc["versions"].save_edit_recipe(
+                    aid,
+                    recipe_params,
+                    version_id=ver.get("version_id"),
+                    label=recipe_label,
+                )
+                item_out["recipe_id"] = saved_recipe["recipe_id"]
             outputs.append(item_out)
     finally:
         Image.MAX_IMAGE_PIXELS = prev_limit

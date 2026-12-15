@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Default maximum number of memories returned in a single recall call.
 pub const DEFAULT_RECALL_MAX_ITEMS: usize = 5;
@@ -171,10 +171,31 @@ pub struct MemoryStore {
     conn: Mutex<Connection>,
 }
 
+static SHARED_DEFAULT_STORE: OnceLock<Mutex<Option<(PathBuf, Arc<MemoryStore>)>>> =
+    OnceLock::new();
+
 impl MemoryStore {
     /// Returns `<data_dir>/memory.db` (portable `airlock-data/memory.db` or `~/.smart-tauri-hub/memory.db`).
     pub fn default_db_path() -> PathBuf {
         crate::snapshots::default_data_dir().join("memory.db")
+    }
+
+    /// Returns a process-wide cached `Arc<MemoryStore>` for `Self::default_db_path()`,
+    /// avoiding repeated SQLite connection opens and `SCHEMA_SQL` execution on hot paths.
+    pub fn shared_default() -> Result<Arc<Self>, String> {
+        let target_path = Self::default_db_path();
+        let cache = SHARED_DEFAULT_STORE.get_or_init(|| Mutex::new(None));
+        let mut guard = cache
+            .lock()
+            .map_err(|e| format!("Shared MemoryStore cache lock poisoned: {}", e))?;
+        if let Some((cached_path, store)) = guard.as_ref() {
+            if cached_path == &target_path {
+                return Ok(Arc::clone(store));
+            }
+        }
+        let opened = Arc::new(Self::open(&target_path)?);
+        *guard = Some((target_path, Arc::clone(&opened)));
+        Ok(opened)
     }
 
     /// Opens or creates the default local SQLite database at `Self::default_db_path()`.
@@ -207,7 +228,10 @@ impl MemoryStore {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -4000;
+             PRAGMA mmap_size = 0;
+             PRAGMA temp_store = FILE;",
         )
         .map_err(|e| format!("Failed to configure SQLite pragmas: {}", e))?;
         Self::init_schema(&conn)?;

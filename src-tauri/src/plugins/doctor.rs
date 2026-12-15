@@ -171,6 +171,138 @@ pub async fn scan_plugin_or_skills(
     Ok(reports)
 }
 
+#[cfg(windows)]
+fn find_system_chromium_browser() -> Option<(&'static str, PathBuf)> {
+    let mut candidates: Vec<(&'static str, PathBuf)> = Vec::new();
+    let pf_x86 = std::env::var_os("PROGRAMFILES(X86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let pf = std::env::var_os("PROGRAMFILES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+
+    candidates.push((
+        "Microsoft Edge",
+        pf_x86
+            .join("Microsoft")
+            .join("Edge")
+            .join("Application")
+            .join("msedge.exe"),
+    ));
+    candidates.push((
+        "Microsoft Edge",
+        pf.join("Microsoft")
+            .join("Edge")
+            .join("Application")
+            .join("msedge.exe"),
+    ));
+    candidates.push((
+        "Google Chrome",
+        pf.join("Google")
+            .join("Chrome")
+            .join("Application")
+            .join("chrome.exe"),
+    ));
+    candidates.push((
+        "Google Chrome",
+        pf_x86
+            .join("Google")
+            .join("Chrome")
+            .join("Application")
+            .join("chrome.exe"),
+    ));
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        candidates.push((
+            "Google Chrome",
+            local_app_data
+                .join("Google")
+                .join("Chrome")
+                .join("Application")
+                .join("chrome.exe"),
+        ));
+    }
+
+    candidates.into_iter().find(|(_, p)| p.is_file())
+}
+
+#[cfg(windows)]
+fn collect_windows_low_end_advisories(
+    plugin: &InstalledPluginRecord,
+    issues: &mut Vec<PluginDoctorIssue>,
+) {
+    let id_lower = plugin.id.trim().to_ascii_lowercase();
+    let name_lower = plugin.name.trim().to_ascii_lowercase();
+
+    if id_lower == "greenci" || id_lower.contains("greenci") || name_lower.contains("greenci") {
+        if let Some(user_profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            let wslconfig_path = user_profile.join(".wslconfig");
+            let wslconfig_display = clean_path_string(&wslconfig_path);
+            match std::fs::read_to_string(&wslconfig_path) {
+                Ok(content) => {
+                    let lower = content.to_ascii_lowercase();
+                    let has_memory = lower.contains("memory=");
+                    let has_reclaim = lower.contains("automemoryreclaim");
+                    if !has_memory || !has_reclaim {
+                        let mut missing = Vec::new();
+                        if !has_memory {
+                            missing.push("memory=");
+                        }
+                        if !has_reclaim {
+                            missing.push("autoMemoryReclaim");
+                        }
+                        issues.push(PluginDoctorIssue {
+                            plugin_id: Some(plugin.id.clone()),
+                            category: "low_end_advisory".to_string(),
+                            severity: ScanSeverity::Info,
+                            message: format!(
+                                "Advisory Windows low-RAM (greenci): .wslconfig belum mencantumkan {}. Disarankan menambahkan [wsl2] memory=2GB dan autoMemoryReclaim=gradual agar WSL2 tidak menghabiskan RAM.",
+                                missing.join(" & ")
+                            ),
+                            path: Some(wslconfig_display),
+                        });
+                    }
+                }
+                Err(_) => {
+                    issues.push(PluginDoctorIssue {
+                        plugin_id: Some(plugin.id.clone()),
+                        category: "low_end_advisory".to_string(),
+                        severity: ScanSeverity::Info,
+                        message: "Advisory Windows low-RAM (greenci): %USERPROFILE%\\.wslconfig tidak ditemukan. Disarankan membuat .wslconfig dengan [wsl2] memory=2GB dan autoMemoryReclaim=gradual agar WSL2 tetap hemat RAM.".to_string(),
+                        path: Some(wslconfig_display),
+                    });
+                }
+            }
+        }
+    }
+
+    if id_lower == "scrapling" || id_lower.contains("scrapling") || name_lower.contains("scrapling") {
+        let already_set = std::env::var("SCRAPLING_EXECUTABLE_PATH")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        if !already_set {
+            if let Some((browser_name, browser_path)) = find_system_chromium_browser() {
+                let path_str = clean_path_string(&browser_path);
+                issues.push(PluginDoctorIssue {
+                    plugin_id: Some(plugin.id.clone()),
+                    category: "low_end_advisory".to_string(),
+                    severity: ScanSeverity::Info,
+                    message: format!(
+                        "Advisory Windows low-RAM (scrapling): {browser_name} terdeteksi di sistem ({path_str}). Anda dapat mengatur SCRAPLING_EXECUTABLE_PATH ke binary ini untuk menghindari unduhan Chromium Playwright terpisah."
+                    ),
+                    path: Some(path_str),
+                });
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn collect_windows_low_end_advisories(
+    _plugin: &InstalledPluginRecord,
+    _issues: &mut Vec<PluginDoctorIssue>,
+) {
+}
+
 pub async fn run_plugin_doctor(
     state: &AppState,
     plugin_id: Option<&str>,
@@ -377,6 +509,9 @@ pub async fn run_plugin_doctor(
                 }
             }
         }
+
+        // 4b. Non-blocking Windows low-end hardware advisories (greenci / scrapling)
+        collect_windows_low_end_advisories(plugin, &mut issues);
     }
 
     // 5. Name collision detection: skills & MCP namespaces across installed plugins + manual MCPs

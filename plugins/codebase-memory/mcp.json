@@ -5,7 +5,11 @@
       "command": "codebase-memory-mcp",
       "args": [],
       "lazy": true,
-      "idle_timeout_secs": 300
+      "idle_timeout_secs": 180,
+      "env": {
+        "CBM_WORKERS": "1",
+        "MIMALLOC_PAGE_RECLAIM_ON_FREE": "1"
+      }
     }
   }
 }

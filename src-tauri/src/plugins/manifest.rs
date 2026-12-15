@@ -196,6 +196,10 @@ pub struct PluginMcpServerDef {
     pub tools_exclude: Vec<String>,
     #[serde(default)]
     pub eager_tools: Vec<String>,
+    #[serde(default)]
+    pub resource_class: Option<String>,
+    #[serde(default)]
+    pub low_ram_idle_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

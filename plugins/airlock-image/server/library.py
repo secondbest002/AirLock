@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import shutil
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,21 @@ from typing import Any
 import imagehash
 from PIL import Image
 
-from db import ImageAirDB, build_fts_query, new_id, upsert_asset_fts, utc_now
+from db import (
+    ImageAirDB,
+    build_fts_query,
+    new_id,
+    upsert_asset_ai_metadata,
+    upsert_asset_colors,
+    upsert_asset_fts,
+    utc_now,
+)
 from hygiene import EXT_TO_FORMAT, HygieneError, MAX_IMAGE_PIXELS, validate_and_inspect
 from versions import VersionStore
 
 MAX_THUMB_PX = 512
+FAST_THUMB_PX = 256
+FAST_THUMB_QUALITY = 78
 DEFAULT_MAX_THUMB_BYTES = 75_000  # Keep well below ~80 KB MCP payload budget
 
 
@@ -104,6 +115,18 @@ class ImageLibrary:
         phash = compute_phash(lib_path, info.format)
         now = utc_now()
 
+        # Lazy import avoids circular dependency with ingest.py
+        from ingest import (
+            extract_ai_metadata_header_only,
+            extract_dominant_palette,
+            format_ai_metadata_for_fts,
+        )
+
+        ai_meta = extract_ai_metadata_header_only(lib_path) if info.format.upper() != "SVG" else {}
+        palette = extract_dominant_palette(lib_path, max_colors=5) if info.format.upper() != "SVG" else []
+        fts_prompt_text = format_ai_metadata_for_fts(ai_meta)
+        prompt_snapshot = str(ai_meta.get("positive_prompt") or "")
+
         with self.db.connect() as conn:
             existing = conn.execute(
                 "SELECT * FROM assets WHERE rel_path = ?",
@@ -119,6 +142,8 @@ class ImageLibrary:
             eff_title = (title or lib_path.stem).strip() or lib_path.name
             eff_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
             eff_gen = generator_tag or info.generator_tag
+            if eff_gen == "manual" and ai_meta.get("generator_app"):
+                eff_gen = str(ai_meta["generator_app"])
 
             conn.execute(
                 """
@@ -153,7 +178,7 @@ class ImageLibrary:
                 INSERT INTO versions (
                     id, asset_id, version_num, sha256, blob_path, width, height, format,
                     generator_tag, prompt_id, prompt_snapshot, pinned_refs_json, note, created_at
-                ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, '', '[]', 'Initial ingest', ?)
+                ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, ?, '[]', 'Initial ingest', ?)
                 """,
                 (
                     version_id,
@@ -164,10 +189,13 @@ class ImageLibrary:
                     info.height,
                     info.format,
                     eff_gen,
+                    prompt_snapshot,
                     now,
                 ),
             )
-            upsert_asset_fts(conn, asset_id, eff_title, eff_tags, prompt_text="", notes=notes)
+            upsert_asset_ai_metadata(conn, asset_id, ai_meta)
+            upsert_asset_colors(conn, asset_id, palette)
+            upsert_asset_fts(conn, asset_id, eff_title, eff_tags, prompt_text=fts_prompt_text, notes=notes)
             row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
 
         return _row_to_asset_dto(row, version_count=1)
@@ -396,6 +424,100 @@ class ImageLibrary:
             results = [r for r in results if any(t.lower() == tag_lower for t in r["tags"])]
         return results
 
+    def search_by_color(
+        self,
+        hex_or_hue: str | float | int,
+        *,
+        hue_tolerance: float = 25.0,
+        max_distance: float = 0.25,
+        limit: int = 50,
+        include_trashed: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Search indexed assets by target hex color (OKLab perceptual distance) or OKLCH hue angle (0..360)."""
+        from ingest import rgb_to_oklch
+
+        target_lab: tuple[float, float, float] | None = None
+        target_hue: float | None = None
+
+        if isinstance(hex_or_hue, (int, float)) and not isinstance(hex_or_hue, bool):
+            target_hue = float(hex_or_hue) % 360.0
+        else:
+            raw = str(hex_or_hue).strip()
+            hex_clean = raw[1:] if raw.startswith("#") else raw
+            if len(hex_clean) == 3 and all(ch in "0123456789abcdefABCDEF" for ch in hex_clean):
+                hex_clean = "".join(ch * 2 for ch in hex_clean)
+            if len(hex_clean) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in hex_clean):
+                r = int(hex_clean[0:2], 16)
+                g = int(hex_clean[2:4], 16)
+                b = int(hex_clean[4:6], 16)
+                tl, tc, th = rgb_to_oklch(r, g, b)
+                rad = math.radians(th)
+                target_lab = (tl, tc * math.cos(rad), tc * math.sin(rad))
+            else:
+                try:
+                    target_hue = float(raw) % 360.0
+                except ValueError as exc:
+                    raise ValueError(
+                        f"hex_or_hue must be a hex color (#RRGGBB / #RGB) or numeric hue angle, got: {hex_or_hue!r}"
+                    ) from exc
+
+        where = "" if include_trashed else "WHERE a.trashed_at IS NULL"
+        sql = f"""
+            SELECT a.*, c.rank AS color_rank, c.hex AS color_hex,
+                   c.l AS color_l, c.c AS color_c, c.h AS color_h
+            FROM asset_colors c
+            JOIN assets a ON a.id = c.asset_id
+            {where}
+        """
+        with self.db.connect() as conn:
+            rows = conn.execute(sql).fetchall()
+
+        best_by_asset: dict[str, tuple[float, int, dict[str, Any]]] = {}
+        for r in rows:
+            l_val = float(r["color_l"])
+            c_val = float(r["color_c"])
+            h_val = float(r["color_h"])
+            rank = int(r["color_rank"])
+
+            if target_lab is not None:
+                rad = math.radians(h_val)
+                a_val = c_val * math.cos(rad)
+                b_val = c_val * math.sin(rad)
+                dist = math.sqrt(
+                    (l_val - target_lab[0]) ** 2
+                    + (a_val - target_lab[1]) ** 2
+                    + (b_val - target_lab[2]) ** 2
+                )
+                if dist > max_distance:
+                    continue
+                score = round(dist, 6)
+            else:
+                assert target_hue is not None
+                if c_val < 0.02:
+                    continue
+                diff = abs(h_val - target_hue)
+                dh = min(diff, 360.0 - diff)
+                if dh > hue_tolerance:
+                    continue
+                score = round(dh, 4)
+
+            aid = str(r["id"])
+            prev = best_by_asset.get(aid)
+            if prev is None or (score, rank) < (prev[0], prev[1]):
+                dto = _row_to_asset_dto(r)
+                dto["matched_color"] = {
+                    "rank": rank,
+                    "hex": r["color_hex"],
+                    "l": l_val,
+                    "c": c_val,
+                    "h": h_val,
+                }
+                dto["color_distance"] = score
+                best_by_asset[aid] = (score, rank, dto)
+
+        ranked = sorted(best_by_asset.values(), key=lambda item: (item[0], item[1]))
+        return [item[2] for item in ranked[: max(1, int(limit))]]
+
     def inspect_asset(self, asset_id: str) -> dict[str, Any] | None:
         with self.db.connect() as conn:
             row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
@@ -409,6 +531,14 @@ class ImageLibrary:
                 "SELECT id, version_num, sha256, blob_path, prompt_snapshot, note FROM versions WHERE id = ?",
                 (row["current_version_id"],),
             ).fetchone()
+            color_rows = conn.execute(
+                "SELECT rank, hex, l, c, h FROM asset_colors WHERE asset_id = ? ORDER BY rank ASC",
+                (asset_id,),
+            ).fetchall()
+            ai_row = conn.execute(
+                "SELECT generator_app, positive_prompt, negative_prompt, model, seed, steps, cfg, sampler FROM asset_ai_metadata WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()
 
         dto = _row_to_asset_dto(row, version_count=int(vcount))
         if cur_ver:
@@ -419,6 +549,28 @@ class ImageLibrary:
                 "blob_path": cur_ver["blob_path"],
                 "prompt_snapshot": cur_ver["prompt_snapshot"],
                 "note": cur_ver["note"],
+            }
+        if color_rows:
+            dto["palette"] = [
+                {
+                    "rank": int(cr["rank"]),
+                    "hex": cr["hex"],
+                    "l": float(cr["l"]),
+                    "c": float(cr["c"]),
+                    "h": float(cr["h"]),
+                }
+                for cr in color_rows
+            ]
+        if ai_row:
+            dto["ai_metadata"] = {
+                "generator_app": ai_row["generator_app"],
+                "positive_prompt": ai_row["positive_prompt"],
+                "negative_prompt": ai_row["negative_prompt"],
+                "model": ai_row["model"],
+                "seed": int(ai_row["seed"]) if (ai_row["seed"] is not None and str(ai_row["seed"]).lstrip("-").isdigit()) else ai_row["seed"],
+                "steps": ai_row["steps"],
+                "cfg": ai_row["cfg"],
+                "sampler": ai_row["sampler"],
             }
         return dto
 
@@ -504,10 +656,13 @@ class ImageLibrary:
         fmt: str = "WEBP",
         max_bytes: int = DEFAULT_MAX_THUMB_BYTES,
         include_base64: bool = False,
+        tier: str | None = None,
     ) -> dict[str, Any]:
-        """Generate or return cached adaptive thumbnail (<= 512px, <= ~75 KB)."""
-        clamped_px = max(64, min(int(max_px), MAX_THUMB_PX))
-        out_fmt = fmt.upper()
+        """Generate or return cached adaptive thumbnail (<= 512px, or fast 256px WebP Q=78 tier)."""
+        effective_max_px = min(int(max_px), FAST_THUMB_PX) if (tier or "").lower() == "fast" else int(max_px)
+        clamped_px = max(64, min(effective_max_px, MAX_THUMB_PX))
+        is_fast_tier = clamped_px <= FAST_THUMB_PX or (tier or "").lower() == "fast"
+        out_fmt = "WEBP" if (tier or "").lower() == "fast" else fmt.upper()
         if out_fmt not in ("WEBP", "JPEG", "JPG"):
             out_fmt = "WEBP"
         pil_fmt = "JPEG" if out_fmt in ("JPEG", "JPG") else "WEBP"
@@ -547,13 +702,19 @@ class ImageLibrary:
             Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
             try:
                 with Image.open(src_path) as img:
-                    img.load()
+                    if (img.format or "").upper() == "JPEG":
+                        img.draft("RGB", (clamped_px * 2, clamped_px * 2))
+                    w, h = img.size
+                    factor = min(w // max(1, clamped_px), h // max(1, clamped_px))
+                    work = img.reduce(factor) if factor >= 2 else img.copy()
+                    resampler = Image.Resampling.HAMMING if is_fast_tier else Image.Resampling.LANCZOS
+                    qualities = (FAST_THUMB_QUALITY, 64, 50, 38) if (is_fast_tier and pil_fmt == "WEBP") else (82, 68, 52, 38)
                     target_px = clamped_px
-                    for quality in (82, 68, 52, 38):
-                        work = img.copy()
-                        work.thumbnail((target_px, target_px), Image.Resampling.LANCZOS)
+                    for quality in qualities:
+                        work.thumbnail((target_px, target_px), resampler)
                         if pil_fmt == "JPEG":
-                            work = work.convert("RGB")
+                            if work.mode != "RGB":
+                                work = work.convert("RGB")
                         elif work.mode not in ("RGB", "RGBA"):
                             work = work.convert("RGBA" if asset["has_alpha"] else "RGB")
                         work.save(thumb_path, format=pil_fmt, quality=quality)

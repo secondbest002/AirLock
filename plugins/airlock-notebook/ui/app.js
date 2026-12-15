@@ -1018,6 +1018,8 @@
         include_base64: true,
       });
       if (data && data.image_data_url) {
+        imgEl.loading = "lazy";
+        imgEl.decoding = "async";
         imgEl.src = data.image_data_url;
         imgEl.alt = "Rendered PDF page " + String(data.page_num || pageNum || 1) + " for " + label;
         imgEl.removeAttribute("hidden");
