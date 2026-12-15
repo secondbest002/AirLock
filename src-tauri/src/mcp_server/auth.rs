@@ -111,20 +111,91 @@ pub(super) fn extract_pinned_workspace(headers: &HeaderMap, query: &TokenQuery) 
         })
 }
 
-pub(crate) async fn compute_base_url(state: &AppState, headers: &HeaderMap) -> String {
-    if let Some(url) = state.tunnel_url.read().await.as_ref() {
-        return url.trim_end_matches('/').to_string();
+fn is_loopback_host(host_header: &str) -> bool {
+    let trimmed = host_header.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
     }
-    let proto = headers
-        .get("x-forwarded-proto")
+    if trimmed.starts_with('[') {
+        let bare = trimmed
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or("");
+        return bare == "::1";
+    }
+    let bare = trimmed.split(':').next().unwrap_or("");
+    bare == "127.0.0.1" || bare == "localhost" || bare == "::1"
+}
+
+fn first_header_token<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) async fn compute_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    let tunnel_url = state
+        .tunnel_url
+        .read()
+        .await
+        .as_ref()
+        .map(|u| u.trim_end_matches('/').to_string())
+        .filter(|u| !u.is_empty());
+
+    let raw_host = first_header_token(headers, "x-forwarded-host")
+        .or_else(|| first_header_token(headers, "host"));
+
+    if let Some(host) = raw_host {
+        let safe_host = !host.chars().any(|c| c.is_whitespace() || c == '/' || c == '@' || c == '\\');
+        if safe_host && !is_loopback_host(host) {
+            let proto = first_header_token(headers, "x-forwarded-proto")
+                .map(|p| p.to_ascii_lowercase())
+                .filter(|p| p == "https" || p == "http")
+                .unwrap_or_else(|| {
+                    if tunnel_url
+                        .as_deref()
+                        .map(|u| u.starts_with("https://"))
+                        .unwrap_or(false)
+                    {
+                        "https".to_string()
+                    } else {
+                        "http".to_string()
+                    }
+                });
+            let has_explicit_port = if host.starts_with('[') {
+                host.contains("]:")
+            } else {
+                host.contains(':')
+            };
+            let host_with_port = if !has_explicit_port {
+                match first_header_token(headers, "x-forwarded-port") {
+                    Some(port)
+                        if port.chars().all(|c| c.is_ascii_digit())
+                            && !((proto == "https" && port == "443")
+                                || (proto == "http" && port == "80")) =>
+                    {
+                        format!("{host}:{port}")
+                    }
+                    _ => host.to_string(),
+                }
+            } else {
+                host.to_string()
+            };
+            return format!("{proto}://{host_with_port}");
+        }
+    }
+
+    if let Some(url) = tunnel_url {
+        return url;
+    }
+
+    let proto = first_header_token(headers, "x-forwarded-proto").unwrap_or("http");
     let fallback_host = format!("127.0.0.1:{}", state.server_port.load(Ordering::SeqCst));
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or(&fallback_host);
+    let host = raw_host.unwrap_or(&fallback_host);
     format!("{proto}://{host}")
 }
 
@@ -409,5 +480,52 @@ mod tests {
             Some("notebook".to_string())
         );
         assert_eq!(extract_tool_pack(&empty_headers, &q_empty, None), None);
+    }
+
+    #[tokio::test]
+    async fn test_compute_base_url_preserves_multi_port_and_subdomain_host() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_base_url_multi_port_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = AppState::new(temp_dir.clone());
+        *state.tunnel_url.write().await = Some("https://emptyx.taildacc96.ts.net".to_string());
+
+        // 1. Multi-port Tailscale Funnel preserves :8443
+        let mut h_port = HeaderMap::new();
+        h_port.insert(header::HOST, HeaderValue::from_static("emptyx.taildacc96.ts.net:8443"));
+        h_port.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(
+            compute_base_url(&state, &h_port).await,
+            "https://emptyx.taildacc96.ts.net:8443"
+        );
+
+        // 2. X-Forwarded-Port appended when non-default
+        let mut h_xfp = HeaderMap::new();
+        h_xfp.insert("x-forwarded-host", HeaderValue::from_static("emptyx.taildacc96.ts.net"));
+        h_xfp.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        h_xfp.insert("x-forwarded-port", HeaderValue::from_static("10000"));
+        assert_eq!(
+            compute_base_url(&state, &h_xfp).await,
+            "https://emptyx.taildacc96.ts.net:10000"
+        );
+
+        // 3. Subdomain host (Cloudflare Named Tunnel) preserved
+        let mut h_sub = HeaderMap::new();
+        h_sub.insert("x-forwarded-host", HeaderValue::from_static("notebookair.example.com"));
+        h_sub.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(
+            compute_base_url(&state, &h_sub).await,
+            "https://notebookair.example.com"
+        );
+
+        // 4. Loopback Host falls back to configured tunnel_url
+        let mut h_local = HeaderMap::new();
+        h_local.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9494"));
+        assert_eq!(
+            compute_base_url(&state, &h_local).await,
+            "https://emptyx.taildacc96.ts.net"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
