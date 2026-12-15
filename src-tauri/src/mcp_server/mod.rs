@@ -16,10 +16,11 @@ use crate::oauth;
 use crate::state::AppState;
 use crate::tools::{mcp_tools_list, mcp_tools_list_for_profile};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine;
 use http::{
     handle_mcp_delete, handle_mcp_delete_with_token, handle_mcp_get, handle_mcp_get_with_token,
     handle_mcp_post, handle_mcp_post_with_token,
@@ -27,7 +28,7 @@ use http::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -89,16 +90,128 @@ fn icon_svg_for_pack(pack: Option<&str>) -> &'static [u8] {
     }
 }
 
-async fn handle_favicon_ico() -> Response {
-    static_icon_response(ICON_ICO_BYTES, "image/x-icon")
+fn encode_data_uri(mime: &str, bytes: &[u8]) -> String {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:{mime};base64,{b64}")
 }
 
-async fn handle_icon_png(Query(q): Query<IconQuery>) -> Response {
-    static_icon_response(icon_png_for_pack(q.pack.as_deref()), "image/png")
+pub(crate) fn icon_png_data_uri_for_pack(pack: Option<&str>) -> &'static str {
+    static AIRLOCK: OnceLock<String> = OnceLock::new();
+    static CODE: OnceLock<String> = OnceLock::new();
+    static NOTEBOOK: OnceLock<String> = OnceLock::new();
+    match pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("code" | "codeair") => {
+            CODE.get_or_init(|| encode_data_uri("image/png", ICON_CODEAIR_PNG_BYTES))
+        }
+        Some("notebook" | "notebookair") => {
+            NOTEBOOK.get_or_init(|| encode_data_uri("image/png", ICON_NOTEBOOKAIR_PNG_BYTES))
+        }
+        _ => AIRLOCK.get_or_init(|| encode_data_uri("image/png", ICON_AIRLOCK_PNG_BYTES)),
+    }
 }
 
-async fn handle_icon_svg(Query(q): Query<IconQuery>) -> Response {
-    static_icon_response(icon_svg_for_pack(q.pack.as_deref()), "image/svg+xml")
+pub(crate) fn icon_svg_data_uri_for_pack(pack: Option<&str>) -> &'static str {
+    static AIRLOCK: OnceLock<String> = OnceLock::new();
+    static CODE: OnceLock<String> = OnceLock::new();
+    static NOTEBOOK: OnceLock<String> = OnceLock::new();
+    match pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("code" | "codeair") => {
+            CODE.get_or_init(|| encode_data_uri("image/svg+xml", ICON_CODEAIR_SVG_BYTES))
+        }
+        Some("notebook" | "notebookair") => {
+            NOTEBOOK.get_or_init(|| encode_data_uri("image/svg+xml", ICON_NOTEBOOKAIR_SVG_BYTES))
+        }
+        _ => AIRLOCK.get_or_init(|| encode_data_uri("image/svg+xml", ICON_AIRLOCK_SVG_BYTES)),
+    }
+}
+
+pub(crate) fn infer_pack_from_headers(headers: &HeaderMap) -> Option<&'static str> {
+    if let Some(hdr) = headers
+        .get("x-airlock-pack")
+        .and_then(|v| v.to_str().ok())
+    {
+        match hdr.trim().to_ascii_lowercase().as_str() {
+            "code" | "codeair" => return Some("code"),
+            "notebook" | "notebookair" => return Some("notebook"),
+            _ => {}
+        }
+    }
+    if let Some(host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+    {
+        let first_label = host
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match first_label.as_str() {
+            "codeair" | "code-air" => return Some("code"),
+            "notebookair" | "notebook-air" => return Some("notebook"),
+            _ => {}
+        }
+    }
+    None
+}
+
+async fn handle_favicon_ico(headers: HeaderMap, Query(q): Query<IconQuery>) -> Response {
+    let resolved_pack = q
+        .pack
+        .as_deref()
+        .or_else(|| infer_pack_from_headers(&headers));
+    match resolved_pack
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("code" | "codeair") => static_icon_response(ICON_CODEAIR_PNG_BYTES, "image/png"),
+        Some("notebook" | "notebookair") => {
+            static_icon_response(ICON_NOTEBOOKAIR_PNG_BYTES, "image/png")
+        }
+        _ => static_icon_response(ICON_ICO_BYTES, "image/x-icon"),
+    }
+}
+
+async fn handle_icon_png(headers: HeaderMap, Query(q): Query<IconQuery>) -> Response {
+    let resolved_pack = q
+        .pack
+        .as_deref()
+        .or_else(|| infer_pack_from_headers(&headers));
+    static_icon_response(icon_png_for_pack(resolved_pack), "image/png")
+}
+
+async fn handle_icon_svg(headers: HeaderMap, Query(q): Query<IconQuery>) -> Response {
+    let resolved_pack = q
+        .pack
+        .as_deref()
+        .or_else(|| infer_pack_from_headers(&headers));
+    static_icon_response(icon_svg_for_pack(resolved_pack), "image/svg+xml")
+}
+
+async fn handle_pack_scoped_favicon(Path(pack): Path<String>) -> Response {
+    match pack.trim().to_ascii_lowercase().as_str() {
+        "code" | "codeair" => static_icon_response(ICON_CODEAIR_PNG_BYTES, "image/png"),
+        "notebook" | "notebookair" => static_icon_response(ICON_NOTEBOOKAIR_PNG_BYTES, "image/png"),
+        _ => static_icon_response(ICON_ICO_BYTES, "image/x-icon"),
+    }
+}
+
+async fn handle_pack_scoped_icon_png(Path(pack): Path<String>) -> Response {
+    static_icon_response(icon_png_for_pack(Some(&pack)), "image/png")
+}
+
+async fn handle_pack_scoped_icon_svg(Path(pack): Path<String>) -> Response {
+    static_icon_response(icon_svg_for_pack(Some(&pack)), "image/svg+xml")
 }
 
 async fn handle_pack_icon_asset(Path(asset): Path<String>) -> Response {
@@ -225,6 +338,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/icon.png", get(handle_icon_png))
         .route("/icon.svg", get(handle_icon_svg))
         .route("/icons/:asset", get(handle_pack_icon_asset))
+        .route("/pack/:pack/favicon.ico", get(handle_pack_scoped_favicon))
+        .route("/pack/:pack/icon.png", get(handle_pack_scoped_icon_png))
+        .route("/pack/:pack/icon.svg", get(handle_pack_scoped_icon_svg))
         .route(
             "/api/approvals/pending",
             get(crate::approval_channel::handle_list_pending_approvals),

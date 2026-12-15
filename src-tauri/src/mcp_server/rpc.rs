@@ -405,26 +405,36 @@ async fn resolve_pack_server_info(
             .map(|u| u.trim_end_matches('/').to_string()),
     };
 
-    let mut info = json!({
+    let mut icons = vec![
+        json!({
+            "src": super::icon_png_data_uri_for_pack(Some(icon_stem)),
+            "mimeType": "image/png",
+            "sizes": ["256x256"]
+        }),
+        json!({
+            "src": super::icon_svg_data_uri_for_pack(Some(icon_stem)),
+            "mimeType": "image/svg+xml",
+            "sizes": ["any"]
+        }),
+    ];
+    if let Some(base) = resolved_base {
+        icons.push(json!({
+            "src": format!("{base}/icons/{icon_stem}.png"),
+            "mimeType": "image/png",
+            "sizes": ["256x256"]
+        }));
+        icons.push(json!({
+            "src": format!("{base}/icons/{icon_stem}.svg"),
+            "mimeType": "image/svg+xml",
+            "sizes": ["any"]
+        }));
+    }
+    json!({
         "name": name,
         "title": title,
-        "version": version
-    });
-    if let Some(base) = resolved_base {
-        info["icons"] = json!([
-            {
-                "src": format!("{base}/icons/{icon_stem}.png"),
-                "mimeType": "image/png",
-                "sizes": ["256x256"]
-            },
-            {
-                "src": format!("{base}/icons/{icon_stem}.svg"),
-                "mimeType": "image/svg+xml",
-                "sizes": ["any"]
-            }
-        ]);
-    }
-    info
+        "version": version,
+        "icons": icons
+    })
 }
 
 pub(crate) async fn handle_single_rpc(state: &Arc<AppState>, msg: &Value) -> Option<Value> {

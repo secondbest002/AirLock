@@ -562,8 +562,16 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
         .unwrap();
     assert_eq!(mcp_init["result"]["serverInfo"]["name"], "airlock");
     assert_eq!(mcp_init["result"]["serverInfo"]["title"], "AirLock");
+    let airlock_icon_0 = mcp_init["result"]["serverInfo"]["icons"][0]["src"]
+        .as_str()
+        .unwrap_or("");
+    assert!(airlock_icon_0.starts_with("data:image/png;base64,"));
+    assert!(mcp_init["result"]["serverInfo"]["icons"][1]["src"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("data:image/svg+xml;base64,"));
     assert_eq!(
-        mcp_init["result"]["serverInfo"]["icons"][0]["src"],
+        mcp_init["result"]["serverInfo"]["icons"][2]["src"],
         format!("{base}/icons/airlock.png")
     );
 
@@ -580,8 +588,13 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
         .unwrap();
     assert_eq!(code_init["result"]["serverInfo"]["name"], "codeair");
     assert_eq!(code_init["result"]["serverInfo"]["title"], "CodeAir");
+    let code_icon_0 = code_init["result"]["serverInfo"]["icons"][0]["src"]
+        .as_str()
+        .unwrap_or("");
+    assert!(code_icon_0.starts_with("data:image/png;base64,"));
+    assert_ne!(code_icon_0, airlock_icon_0);
     assert_eq!(
-        code_init["result"]["serverInfo"]["icons"][0]["src"],
+        code_init["result"]["serverInfo"]["icons"][2]["src"],
         format!("{base}/icons/code.png")
     );
 
@@ -597,8 +610,12 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
         .unwrap();
     assert_eq!(nb_init["result"]["serverInfo"]["name"], "notebookair");
     assert_eq!(nb_init["result"]["serverInfo"]["title"], "NotebookAir");
+    assert!(nb_init["result"]["serverInfo"]["icons"][0]["src"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("data:image/png;base64,"));
     assert_eq!(
-        nb_init["result"]["serverInfo"]["icons"][0]["src"],
+        nb_init["result"]["serverInfo"]["icons"][2]["src"],
         format!("{base}/icons/notebook.png")
     );
 
@@ -610,6 +627,23 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
     );
     let fav_resp = client.get(format!("{base}/favicon.ico")).send().await.unwrap();
     assert_eq!(fav_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        fav_resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/x-icon")
+    );
+    let code_fav_resp = client
+        .get(format!("{base}/pack/code/favicon.ico"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(code_fav_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        code_fav_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
 
     let mcp_list: Value = client
         .post(format!("{base}/mcp?profile=full"))

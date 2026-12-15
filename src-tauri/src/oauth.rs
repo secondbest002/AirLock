@@ -64,8 +64,10 @@ fn extract_pack_from_raw_query(raw_query: Option<&str>) -> Option<String> {
     None
 }
 
-fn oauth_pack_branding(raw_query: Option<&str>) -> (&'static str, &'static str) {
-    match extract_pack_from_raw_query(raw_query).as_deref() {
+fn oauth_pack_branding(raw_query: Option<&str>, headers: &HeaderMap) -> (&'static str, &'static str) {
+    let pack = extract_pack_from_raw_query(raw_query)
+        .or_else(|| crate::mcp_server::infer_pack_from_headers(headers).map(String::from));
+    match pack.as_deref() {
         Some("code") => ("CodeAir", "code"),
         Some("notebook") => ("NotebookAir", "notebook"),
         _ => ("AirLock", "airlock"),
@@ -79,7 +81,7 @@ pub async fn handle_oauth_protected_resource(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, None, raw_query.as_deref());
-    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref());
+    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
     Json(json!({
         "resource": resource_url,
         "resource_name": resource_name,
@@ -98,7 +100,7 @@ pub async fn handle_oauth_protected_resource_suffix(
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
     let resource_url = build_protected_resource_url(&base, Some(&suffix), raw_query.as_deref());
-    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref());
+    let (resource_name, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
     Json(json!({
         "resource": resource_url,
         "resource_name": resource_name,
@@ -115,7 +117,7 @@ pub async fn handle_oauth_authorization_server(
     RawQuery(raw_query): RawQuery,
 ) -> impl IntoResponse {
     let base = compute_base_url(&state, &headers).await;
-    let (_, icon_stem) = oauth_pack_branding(raw_query.as_deref());
+    let (_, icon_stem) = oauth_pack_branding(raw_query.as_deref(), &headers);
     Json(json!({
         "issuer": base,
         "logo_uri": format!("{base}/icons/{icon_stem}.png"),
