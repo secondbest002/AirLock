@@ -1154,6 +1154,115 @@ async fn test_pack_ui_protocol_serves_assets_and_blocks_traversal_symlinks_and_d
 }
 
 #[tokio::test]
+async fn test_resolve_pack_media_asset_serves_thumbs_and_files_and_blocks_escapes() {
+    let base = temp_test_dir("pack_media_route");
+    let src_dir = base.join("src_image_pack");
+    fs::create_dir_all(src_dir.join("ui")).unwrap();
+    fs::write(
+        src_dir.join("plugin.json"),
+        r#"{
+            "name": "image-media-probe",
+            "version": "1.0.0",
+            "pack": { "id": "image", "display_name": "ImageAir" },
+            "ui": { "entry": "ui/index.html", "title": "ImageAir" }
+        }"#,
+    )
+    .unwrap();
+    fs::write(src_dir.join("ui/index.html"), "<!doctype html><html></html>").unwrap();
+
+    let ws_dir = base.join("studio_ws");
+    fs::create_dir_all(ws_dir.join(".imageair/thumbs")).unwrap();
+    fs::create_dir_all(ws_dir.join("sub")).unwrap();
+    let webp_bytes = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png";
+    fs::write(ws_dir.join(".imageair/thumbs/abc123_256.webp"), webp_bytes).unwrap();
+    fs::write(ws_dir.join(".imageair/index.db"), b"sqlite-secret").unwrap();
+    fs::write(ws_dir.join("sub/photo.png"), png_bytes).unwrap();
+    fs::write(ws_dir.join("notes.txt"), b"not an image").unwrap();
+
+    let state = make_test_state(&base);
+    let preview = inspect_plugin_source(&state, src_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let rec = confirm_install_plugin(&state, &preview.staging_id, None, None, false)
+        .await
+        .unwrap();
+    toggle_plugin(&state, &rec.id, true).await.unwrap();
+
+    let ws_state = add_pack_workspace(&state, "image", ws_dir.to_str().unwrap(), Some("Studio"))
+        .await
+        .unwrap();
+    let ws_id = ws_state.active_id.expect("active workspace id");
+
+    // 1. Cached thumbnail served directly with immutable cache header
+    let thumb_res = resolve_pack_ui_asset(
+        &state,
+        &format!(
+            "http://airlock-pack.localhost/{}/_media/{}/thumb/abc123_256.webp",
+            rec.id, ws_id
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(thumb_res.content_type, "image/webp");
+    assert_eq!(thumb_res.cache_control, "public, max-age=31536000, immutable");
+    assert_eq!(thumb_res.body, webp_bytes);
+
+    // 2. Original file served directly
+    let file_res = resolve_pack_ui_asset(
+        &state,
+        &format!(
+            "http://airlock-pack.localhost/{}/_media/{}/file/sub/photo.png",
+            rec.id, ws_id
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(file_res.content_type, "image/png");
+    assert_eq!(file_res.cache_control, "private, max-age=60");
+    assert_eq!(file_res.body, png_bytes);
+
+    // 3. Reject dot-folders, non-image extensions, traversal, and unregistered workspace IDs
+    for bad_uri in [
+        format!(
+            "http://airlock-pack.localhost/{}/_media/{}/file/.imageair/index.db",
+            rec.id, ws_id
+        ),
+        format!(
+            "http://airlock-pack.localhost/{}/_media/{}/file/notes.txt",
+            rec.id, ws_id
+        ),
+        format!(
+            "http://airlock-pack.localhost/{}/_media/{}/thumb/../index.db",
+            rec.id, ws_id
+        ),
+        format!(
+            "http://airlock-pack.localhost/{}/_media/unregistered-ws/file/sub/photo.png",
+            rec.id
+        ),
+    ] {
+        let err = resolve_pack_ui_asset(&state, &bad_uri)
+            .await
+            .expect_err(&format!("expected 403 for {bad_uri}"));
+        assert_eq!(err.status, 403, "unexpected status for {bad_uri}: {err:?}");
+    }
+
+    // 4. Missing thumb returns 404 (so UI triggers onerror cache-miss fallback)
+    let miss = resolve_pack_ui_asset(
+        &state,
+        &format!(
+            "http://airlock-pack.localhost/{}/_media/{}/thumb/missing_256.webp",
+            rec.id, ws_id
+        ),
+    )
+    .await
+    .expect_err("expected 404 for uncached thumb");
+    assert_eq!(miss.status, 404);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
 async fn test_invoke_pack_tool_enforces_namespace_pinning_and_blocks_builtins_and_cross_plugin() {
     use axum::{routing::post, Json, Router};
     use serde_json::{json, Value};

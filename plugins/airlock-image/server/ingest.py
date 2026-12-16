@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import io
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -14,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import imagehash
 from PIL import Image
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -471,26 +474,19 @@ class _DownloadsHandler(FileSystemEventHandler):
     def __init__(self, manager: IngestManager) -> None:
         self._manager = manager
 
-    def _handle(self, path_str: str) -> None:
+    def _enqueue(self, path_str: str) -> None:
         p = Path(path_str)
         if p.suffix.lower() not in EXT_TO_FORMAT:
             return
-        # Short debounce so browser downloads finish flushing
-        time.sleep(0.35)
-        if not p.is_file():
-            return
-        try:
-            self._manager.stage_file(p, source="downloads")
-        except Exception:
-            pass
+        self._manager._enqueue_download_path(p)
 
     def on_created(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
-            self._handle(str(event.src_path))
+            self._enqueue(str(event.src_path))
 
     def on_moved(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
-            self._handle(str(event.dest_path))
+            self._enqueue(str(event.dest_path))
 
 
 class IngestManager:
@@ -513,9 +509,70 @@ class IngestManager:
         self._lock = threading.Lock()
         self._observer: Observer | None = None
         self._downloads_dir: Path | None = None
+        self._dl_pending_lock = threading.Lock()
+        self._dl_pending: dict[Path, float] = {}
+        self._dl_wake = threading.Event()
+        self._dl_stop = threading.Event()
+        self._dl_worker: threading.Thread | None = None
         self._clip_thread: threading.Thread | None = None
         self._clip_stop = threading.Event()
         self._watching_clipboard = False
+
+    def _enqueue_download_path(self, path: Path) -> None:
+        """Non-blocking coalescing enqueue called from the Watchdog observer thread."""
+        with self._dl_pending_lock:
+            self._dl_pending[path] = time.monotonic()
+        self._dl_wake.set()
+
+    def _wait_for_file_stable(self, path: Path, *, max_wait_secs: float = 3.0) -> bool:
+        """Wait until a newly written download file stops growing and is readable."""
+        deadline = time.monotonic() + max_wait_secs
+        prev_size = -1
+        while not self._dl_stop.is_set():
+            try:
+                if not path.is_file():
+                    return False
+                size = path.stat().st_size
+            except OSError:
+                return False
+            if size > 0 and size == prev_size:
+                return True
+            prev_size = size
+            if time.monotonic() >= deadline:
+                return size > 0
+            if self._dl_stop.wait(0.15):
+                return False
+        return False
+
+    def _downloads_worker_loop(self, debounce_secs: float = 0.35) -> None:
+        while not self._dl_stop.is_set():
+            self._dl_wake.wait(timeout=0.5)
+            self._dl_wake.clear()
+            while not self._dl_stop.is_set():
+                now = time.monotonic()
+                ready: list[Path] = []
+                next_wait: float | None = None
+                with self._dl_pending_lock:
+                    for p, ts in list(self._dl_pending.items()):
+                        remaining = debounce_secs - (now - ts)
+                        if remaining <= 0:
+                            ready.append(p)
+                            del self._dl_pending[p]
+                        elif next_wait is None or remaining < next_wait:
+                            next_wait = remaining
+                for p in ready:
+                    if self._dl_stop.is_set():
+                        break
+                    if not self._wait_for_file_stable(p):
+                        continue
+                    try:
+                        self.stage_file(p, source="downloads")
+                    except Exception:
+                        pass
+                if next_wait is None:
+                    break
+                if self._dl_stop.wait(min(next_wait, 0.25)):
+                    break
 
     def _row_to_dto(self, row: Any) -> dict[str, Any]:
         return {
@@ -597,20 +654,83 @@ class IngestManager:
             row = conn.execute("SELECT * FROM ingest_inbox WHERE id = ?", (ingest_id,)).fetchone()
         return self._row_to_dto(row)
 
-    def stage_clipboard_image(self, image_bytes: bytes) -> dict[str, Any]:
-        """Stage raw PNG/image bytes captured from clipboard into the ingest inbox."""
+    def stage_pil_image(self, img: Image.Image, *, source: str = "clipboard") -> dict[str, Any]:
+        """Single-pass staging for an in-memory PIL Image (eliminates redundant PNG re-encodes)."""
+        if source not in ("downloads", "clipboard"):
+            raise ValueError("source must be 'downloads' or 'clipboard'.")
+
+        width, height = img.size
+        if width <= 0 or height <= 0:
+            raise HygieneError("Clipboard image has invalid dimensions.")
+
         self.staging_dir.mkdir(parents=True, exist_ok=True)
         tmp_path = self.staging_dir / f"_clip_{new_id('tmp')}.png"
         try:
-            with Image.open(io.BytesIO(image_bytes)) as img:
-                img.save(tmp_path, format="PNG")
-            return self.stage_file(tmp_path, source="clipboard")
+            img.save(tmp_path, format="PNG", compress_level=1)
+            sha256 = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
+            try:
+                phash = str(imagehash.phash(img.convert("RGB")))
+            except Exception:
+                phash = None
+
+            with self.db.connect() as conn:
+                dup = conn.execute(
+                    "SELECT * FROM ingest_inbox WHERE sha256 = ? AND status IN ('pending', 'bound') LIMIT 1",
+                    (sha256,),
+                ).fetchone()
+                if dup:
+                    dto = self._row_to_dto(dup)
+                    dto["deduplicated"] = True
+                    return dto
+
+                ingest_id = new_id("ing")
+                staged_abs = self.staging_dir / f"{ingest_id}.png"
+                os.replace(tmp_path, staged_abs)
+                rel_staged = staged_abs.relative_to(self.db.library_root).as_posix()
+
+                active = conn.execute(
+                    "SELECT id, auto_bind_next FROM prompts WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()
+                bound_prompt_id = active["id"] if (active and active["auto_bind_next"]) else None
+                status = "bound" if bound_prompt_id else "pending"
+                now = utc_now()
+
+                conn.execute(
+                    """
+                    INSERT INTO ingest_inbox (
+                        id, source, staging_path, sha256, phash, detected_generator,
+                        c2pa_summary, width, height, status, bound_prompt_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ingest_id,
+                        source,
+                        rel_staged,
+                        sha256,
+                        phash,
+                        "manual",
+                        "",
+                        width,
+                        height,
+                        status,
+                        bound_prompt_id,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM ingest_inbox WHERE id = ?", (ingest_id,)).fetchone()
+            return self._row_to_dto(row)
         finally:
             if tmp_path.exists():
                 try:
                     tmp_path.unlink()
                 except OSError:
                     pass
+
+    def stage_clipboard_image(self, image_bytes: bytes) -> dict[str, Any]:
+        """Stage raw PNG/image bytes captured from clipboard into the ingest inbox."""
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            img.load()
+            return self.stage_pil_image(img, source="clipboard")
 
     def _clipboard_loop(self, poll_secs: float = 1.0) -> None:
         last_seq = _get_win32_clipboard_seq()
@@ -624,9 +744,7 @@ class IngestManager:
 
                 clip = ImageGrab.grabclipboard()
                 if isinstance(clip, Image.Image):
-                    buf = io.BytesIO()
-                    clip.save(buf, format="PNG")
-                    self.stage_clipboard_image(buf.getvalue())
+                    self.stage_pil_image(clip, source="clipboard")
             except Exception:
                 continue
 
@@ -641,6 +759,15 @@ class IngestManager:
             if watch_downloads and self._observer is None:
                 target = Path(downloads_dir).resolve() if downloads_dir else (Path.home() / "Downloads")
                 if target.is_dir():
+                    self._dl_stop.clear()
+                    worker = threading.Thread(
+                        target=self._downloads_worker_loop,
+                        name="imageair-downloads-worker",
+                        daemon=True,
+                    )
+                    worker.start()
+                    self._dl_worker = worker
+
                     obs = Observer()
                     obs.schedule(_DownloadsHandler(self), str(target), recursive=False)
                     obs.daemon = True
@@ -664,6 +791,13 @@ class IngestManager:
                 self._observer.join(timeout=2.0)
                 self._observer = None
                 self._downloads_dir = None
+            if self._dl_worker is not None:
+                self._dl_stop.set()
+                self._dl_wake.set()
+                self._dl_worker.join(timeout=2.0)
+                self._dl_worker = None
+                with self._dl_pending_lock:
+                    self._dl_pending.clear()
             if self._watching_clipboard:
                 self._clip_stop.set()
                 if self._clip_thread is not None:

@@ -63,10 +63,13 @@
     activeScanJobId: null,
     autoBootstrappedWorkspaces: new Set(),
     watcherRunning: false,
+    lastInboxCount: -1,
     inbox: [],
     assets: [],
+    gridRenderLimit: 60,
     thumbs: new Map(),
     selectedAssetId: "",
+    lightboxAssetId: "",
     selectedAssetVersions: [],
     selectedVersionId: "",
     bibles: [],
@@ -86,21 +89,51 @@
 
   const pendingRequests = new Map();
   let toastTimer = null;
+  let toastIsError = false;
+  let inspectorSeq = 0;
+  let watcherPollTimer = null;
+  let watcherPollInFlight = false;
+  let gridThumbObserver = null;
 
   function byId(id) {
     return document.getElementById(id);
   }
 
+  function hideToast() {
+    const el = byId("ia-toast");
+    if (!el) return;
+    el.setAttribute("hidden", "");
+    el.classList.remove("is-error");
+    toastIsError = false;
+    if (toastTimer) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+
   function showToast(msg, isError) {
     const el = byId("ia-toast");
     if (!el) return;
-    el.textContent = String(msg || "");
-    el.style.borderColor = isError ? "var(--accent)" : "var(--border-strong)";
+    const errFlag = Boolean(isError);
+    if (!errFlag && toastIsError && !el.hasAttribute("hidden")) {
+      return;
+    }
+    const msgEl = byId("ia-toast-msg");
+    if (msgEl) {
+      msgEl.textContent = String(msg || "");
+    } else {
+      el.textContent = String(msg || "");
+    }
+    toastIsError = errFlag;
+    el.classList.toggle("is-error", errFlag);
+    el.setAttribute("role", errFlag ? "alert" : "status");
+    el.setAttribute("aria-live", errFlag ? "assertive" : "polite");
+    el.style.borderColor = errFlag ? "var(--accent)" : "var(--border-strong)";
     el.removeAttribute("hidden");
     if (toastTimer) window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
-      el.setAttribute("hidden", "");
-    }, 3600);
+      hideToast();
+    }, errFlag ? 9000 : 3600);
   }
 
   function makePill(text, extraClass) {
@@ -380,10 +413,48 @@
 
   /* ================= TAB 1: LIBRARY & AUTO-INGEST ================= */
 
+  function syncWatcherPolling() {
+    if (watcherPollTimer) {
+      window.clearInterval(watcherPollTimer);
+      watcherPollTimer = null;
+    }
+    if (!state.watcherRunning) return;
+    watcherPollTimer = window.setInterval(async () => {
+      if (watcherPollInFlight || !state.watcherRunning) return;
+      if (document.visibilityState !== "visible") return;
+      if (state.activeTab !== "tab-library" && state.activeTab !== "tab-prompt") return;
+      watcherPollInFlight = true;
+      try {
+        const st = await invokeTool("image_ingest", { op: "status" });
+        const running = Boolean(st && (st.running ?? (st.watching_downloads || st.watching_clipboard)));
+        const counts = (st && st.inbox_counts) || {};
+        const activeCount = Number(counts.pending || 0) + Number(counts.bound || 0);
+        if (running !== state.watcherRunning) {
+          state.watcherRunning = running;
+          updateContextualStatusPill();
+          if (!running) syncWatcherPolling();
+        }
+        if (activeCount !== state.lastInboxCount) {
+          state.lastInboxCount = activeCount;
+          const inboxRes = await invokeTool("image_ingest", { op: "inbox_list", limit: 20 });
+          state.inbox = Array.isArray(inboxRes.items) ? inboxRes.items : [];
+          renderInbox();
+          updateContextualStatusPill();
+        }
+      } catch (_err) {
+        // Silent background poll retry on next tick
+      } finally {
+        watcherPollInFlight = false;
+      }
+    }, 4500);
+  }
+
   async function loadWatcherAndInbox() {
     try {
       const st = await invokeTool("image_ingest", { op: "status" });
       state.watcherRunning = Boolean(st && (st.running ?? (st.watching_downloads || st.watching_clipboard)));
+      const counts = (st && st.inbox_counts) || {};
+      state.lastInboxCount = Number(counts.pending || 0) + Number(counts.bound || 0);
       const inboxRes = await invokeTool("image_ingest", { op: "inbox_list", limit: 20 });
       state.inbox = Array.isArray(inboxRes.items) ? inboxRes.items : [];
     } catch (_err) {
@@ -391,6 +462,7 @@
     }
     renderInbox();
     updateContextualStatusPill();
+    syncWatcherPolling();
   }
 
   function makeGeneratorIcon(rawTag) {
@@ -644,6 +716,104 @@
   }
 
   const MAX_THUMB_CACHE = 150;
+  const GRID_PAGE_SIZE = 60;
+  const MAX_THUMB_CONCURRENCY = 3;
+  const inFlightThumbs = new Map();
+  const inFlightDiskThumbs = new Map();
+  const thumbQueue = [];
+  let activeThumbJobs = 0;
+
+  function enqueueThumbTask(taskFn) {
+    return new Promise((resolve, reject) => {
+      thumbQueue.push({ taskFn, resolve, reject });
+      drainThumbQueue();
+    });
+  }
+
+  function drainThumbQueue() {
+    while (activeThumbJobs < MAX_THUMB_CONCURRENCY && thumbQueue.length > 0) {
+      const next = thumbQueue.shift();
+      activeThumbJobs += 1;
+      Promise.resolve()
+        .then(() => next.taskFn())
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          activeThumbJobs -= 1;
+          drainThumbQueue();
+        });
+    }
+  }
+
+  function getPackMediaBaseUrl() {
+    if (!state.workspaceId) return "";
+    const proto = window.location.protocol;
+    const host = window.location.hostname;
+    if (proto !== "airlock-pack:" && host !== "airlock-pack.localhost") {
+      return "";
+    }
+    const segs = window.location.pathname.split("/").filter(Boolean);
+    if (host === "airlock-pack.localhost") {
+      if (segs.length === 0) return "";
+      return (
+        window.location.origin +
+        "/" +
+        encodeURIComponent(segs[0]) +
+        "/_media/" +
+        encodeURIComponent(state.workspaceId)
+      );
+    }
+    if (host === "localhost") {
+      if (segs.length === 0) return "";
+      return (
+        "airlock-pack://localhost/" +
+        encodeURIComponent(segs[0]) +
+        "/_media/" +
+        encodeURIComponent(state.workspaceId)
+      );
+    }
+    return "airlock-pack://" + encodeURIComponent(host) + "/_media/" + encodeURIComponent(state.workspaceId);
+  }
+
+  function buildPackMediaThumbUrl(asset) {
+    const base = getPackMediaBaseUrl();
+    if (!base || !asset || !asset.sha256) return "";
+    if (String(asset.format || "").toUpperCase() === "SVG") return "";
+    return base + "/thumb/" + encodeURIComponent(String(asset.sha256) + "_256.webp");
+  }
+
+  function buildPackMediaFileUrl(asset) {
+    const base = getPackMediaBaseUrl();
+    if (!base || !asset || !asset.rel_path) return "";
+    const encodedPath = String(asset.rel_path)
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    if (!encodedPath) return "";
+    return base + "/file/" + encodedPath;
+  }
+
+  function ensureThumbOnDisk(assetId) {
+    if (inFlightDiskThumbs.has(assetId)) return inFlightDiskThumbs.get(assetId);
+    const promise = enqueueThumbTask(async () => {
+      try {
+        await invokeTool("image_library", {
+          op: "preview",
+          asset_id: assetId,
+          max_px: 256,
+          tier: "fast",
+          include_base64: false,
+        });
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    }).finally(() => {
+      inFlightDiskThumbs.delete(assetId);
+    });
+    inFlightDiskThumbs.set(assetId, promise);
+    return promise;
+  }
 
   function getCachedThumb(assetId) {
     if (!state.thumbs.has(assetId)) return undefined;
@@ -668,46 +838,134 @@
   async function fetchThumbDataUrl(assetId) {
     const cached = getCachedThumb(assetId);
     if (cached !== undefined) return cached;
-    try {
-      const res = await invokeTool("image_library", {
-        op: "preview",
-        asset_id: assetId,
-        max_px: 256,
-        include_base64: true,
-      });
-      const thumb = (res && res.thumbnail) || res;
-      if (thumb && thumb.data_url) {
-        setCachedThumb(assetId, thumb.data_url);
-        return thumb.data_url;
+    if (inFlightThumbs.has(assetId)) return inFlightThumbs.get(assetId);
+    const promise = enqueueThumbTask(async () => {
+      try {
+        const res = await invokeTool("image_library", {
+          op: "preview",
+          asset_id: assetId,
+          max_px: 256,
+          include_base64: true,
+        });
+        const thumb = (res && res.thumbnail) || res;
+        if (thumb && thumb.data_url) {
+          setCachedThumb(assetId, thumb.data_url);
+          return thumb.data_url;
+        }
+        if (thumb && thumb.base64_webp) {
+          const uri = "data:image/webp;base64," + thumb.base64_webp;
+          setCachedThumb(assetId, uri);
+          return uri;
+        }
+        if (thumb && thumb.base64) {
+          const fmt = String(thumb.format || "WEBP").toUpperCase();
+          const mime =
+            fmt === "SVG"
+              ? "image/svg+xml"
+              : fmt === "JPG" || fmt === "JPEG"
+              ? "image/jpeg"
+              : fmt === "PNG"
+              ? "image/png"
+              : "image/webp";
+          const uri = "data:" + mime + ";base64," + thumb.base64;
+          setCachedThumb(assetId, uri);
+          return uri;
+        }
+      } catch (_err) {
+        // ignore preview errors for non-raster or missing files
       }
-      if (thumb && thumb.base64_webp) {
-        const uri = "data:image/webp;base64," + thumb.base64_webp;
-        setCachedThumb(assetId, uri);
-        return uri;
-      }
-      if (thumb && thumb.base64) {
-        const fmt = String(thumb.format || "WEBP").toUpperCase();
-        const mime =
-          fmt === "SVG"
-            ? "image/svg+xml"
-            : fmt === "JPG" || fmt === "JPEG"
-            ? "image/jpeg"
-            : fmt === "PNG"
-            ? "image/png"
-            : "image/webp";
-        const uri = "data:" + mime + ";base64," + thumb.base64;
-        setCachedThumb(assetId, uri);
-        return uri;
-      }
-    } catch (_err) {
-      // ignore preview errors for non-raster or missing files
-    }
-    return "";
+      return "";
+    }).finally(() => {
+      inFlightThumbs.delete(assetId);
+    });
+    inFlightThumbs.set(assetId, promise);
+    return promise;
   }
 
-  function renderAssetGrid() {
+  function attachCardThumbnail(card, img, fallback, asset) {
+    const mediaUrl = buildPackMediaThumbUrl(asset);
+    if (mediaUrl) {
+      let retried = false;
+      img.addEventListener("load", () => {
+        img.hidden = false;
+        fallback.hidden = true;
+      });
+      img.addEventListener("error", () => {
+        if (retried) return;
+        retried = true;
+        ensureThumbOnDisk(asset.asset_id).then((ok) => {
+          if (!img.isConnected) return;
+          if (ok) {
+            img.src = mediaUrl + "?r=" + String(Date.now());
+          }
+        });
+      });
+      img.src = mediaUrl;
+      return;
+    }
+
+    const loadViaMcp = () => {
+      fetchThumbDataUrl(asset.asset_id).then((uri) => {
+        if (uri && img.isConnected) {
+          img.src = uri;
+          img.hidden = false;
+          fallback.hidden = true;
+        }
+      });
+    };
+
+    if (typeof IntersectionObserver === "function") {
+      if (!gridThumbObserver) {
+        gridThumbObserver = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (!entry.isIntersecting) return;
+              const el = entry.target;
+              gridThumbObserver.unobserve(el);
+              if (typeof el._loadThumb === "function") {
+                const fn = el._loadThumb;
+                el._loadThumb = null;
+                fn();
+              }
+            });
+          },
+          { rootMargin: "240px" }
+        );
+      }
+      card._loadThumb = loadViaMcp;
+      gridThumbObserver.observe(card);
+    } else {
+      loadViaMcp();
+    }
+  }
+
+  function selectAsset(assetId) {
+    if (!assetId) return;
+    const prevId = state.selectedAssetId;
+    state.selectedAssetId = assetId;
+    const grid = byId("asset-grid");
+    if (grid) {
+      const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape : (s) => s;
+      if (prevId && prevId !== assetId) {
+        const prevCard = grid.querySelector('.ia-asset-card[data-asset-id="' + esc(prevId) + '"]');
+        if (prevCard) prevCard.classList.remove("is-selected");
+      }
+      const nextCard = grid.querySelector('.ia-asset-card[data-asset-id="' + esc(assetId) + '"]');
+      if (nextCard) nextCard.classList.add("is-selected");
+    }
+    loadInspector(assetId);
+  }
+
+  function renderAssetGrid(resetLimit) {
     const grid = byId("asset-grid");
     if (!grid) return;
+
+    if (resetLimit !== false) {
+      state.gridRenderLimit = GRID_PAGE_SIZE;
+    }
+    if (gridThumbObserver) {
+      gridThumbObserver.disconnect();
+    }
 
     if (state.assets.length === 0) {
       const empty = document.createElement("div");
@@ -717,9 +975,11 @@
       return;
     }
 
-    const cards = state.assets.map((asset) => {
+    const visibleAssets = state.assets.slice(0, state.gridRenderLimit);
+    const cards = visibleAssets.map((asset) => {
       const card = document.createElement("article");
       card.className = "ia-asset-card" + (asset.asset_id === state.selectedAssetId ? " is-selected" : "");
+      card.dataset.assetId = asset.asset_id;
       card.tabIndex = 0;
 
       const thumbWrap = document.createElement("div");
@@ -738,13 +998,7 @@
       fallback.textContent = asset.format || "IMG";
       thumbWrap.append(img, fallback);
 
-      fetchThumbDataUrl(asset.asset_id).then((uri) => {
-        if (uri) {
-          img.src = uri;
-          img.hidden = false;
-          fallback.hidden = true;
-        }
-      });
+      attachCardThumbnail(card, img, fallback, asset);
 
       const body = document.createElement("div");
       body.className = "ia-card-body";
@@ -773,22 +1027,126 @@
       body.append(title, metaLine);
       card.append(thumbWrap, body);
 
-      const selectFn = () => {
-        state.selectedAssetId = asset.asset_id;
-        renderAssetGrid();
-        loadInspector(asset.asset_id);
-      };
-      card.addEventListener("click", selectFn);
+      card.addEventListener("click", () => selectAsset(asset.asset_id));
+      card.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        openLightbox(asset.asset_id);
+      });
       card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (e.key === "Enter") {
           e.preventDefault();
-          selectFn();
+          if (state.selectedAssetId === asset.asset_id) {
+            openLightbox(asset.asset_id);
+          } else {
+            selectAsset(asset.asset_id);
+          }
+        } else if (e.key === " ") {
+          e.preventDefault();
+          selectAsset(asset.asset_id);
         }
       });
       return card;
     });
 
+    const remaining = state.assets.length - visibleAssets.length;
+    if (remaining > 0) {
+      const moreWrap = document.createElement("div");
+      moreWrap.className = "ia-grid-more-wrap";
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "ia-btn ia-btn-secondary ia-btn-sm";
+      moreBtn.textContent = "Load more (" + String(remaining) + " remaining)";
+      moreBtn.addEventListener("click", () => {
+        state.gridRenderLimit += GRID_PAGE_SIZE;
+        renderAssetGrid(false);
+      });
+      moreWrap.appendChild(moreBtn);
+      cards.push(moreWrap);
+    }
+
     grid.replaceChildren(...cards);
+  }
+
+  async function openLightbox(assetId) {
+    const dlg = byId("lightbox-dialog");
+    const img = byId("lightbox-img");
+    const fallback = byId("lightbox-fallback");
+    const titleEl = byId("lightbox-title");
+    const metaEl = byId("lightbox-meta");
+    const stage = byId("lightbox-stage");
+    if (!dlg || !img || !fallback) return;
+
+    const idx = state.assets.findIndex((a) => a.asset_id === assetId);
+    const asset = idx >= 0 ? state.assets[idx] : null;
+    if (!asset) return;
+
+    state.lightboxAssetId = assetId;
+    if (titleEl) titleEl.textContent = asset.title || asset.asset_id;
+    const metaParts = [];
+    if (asset.width && asset.height) metaParts.push(String(asset.width) + " × " + String(asset.height) + " px");
+    if (asset.format) metaParts.push(asset.format);
+    if (idx >= 0) metaParts.push(String(idx + 1) + " / " + String(state.assets.length));
+    if (metaEl) metaEl.textContent = metaParts.join(" · ");
+
+    const hasAlpha = asset.format === "PNG" || asset.format === "TGA" || asset.has_alpha;
+    if (stage) stage.classList.toggle("ia-checkerboard", Boolean(hasAlpha));
+
+    const prevBtn = byId("btn-lightbox-prev");
+    const nextBtn = byId("btn-lightbox-next");
+    if (prevBtn) prevBtn.disabled = state.assets.length <= 1;
+    if (nextBtn) nextBtn.disabled = state.assets.length <= 1;
+
+    img.hidden = true;
+    fallback.hidden = false;
+    fallback.textContent = "Loading preview…";
+
+    if (!dlg.open) dlg.showModal();
+
+    const fileUrl = buildPackMediaFileUrl(asset);
+    if (fileUrl) {
+      img.onload = () => {
+        if (state.lightboxAssetId !== assetId) return;
+        img.hidden = false;
+        fallback.hidden = true;
+      };
+      img.onerror = () => {
+        if (state.lightboxAssetId !== assetId) return;
+        fetchThumbDataUrl(assetId).then((uri) => {
+          if (state.lightboxAssetId !== assetId) return;
+          if (uri) {
+            img.src = uri;
+            img.hidden = false;
+            fallback.hidden = true;
+          } else {
+            fallback.textContent = "Preview unavailable";
+          }
+        });
+      };
+      img.src = fileUrl;
+      return;
+    }
+
+    const uri = await fetchThumbDataUrl(assetId);
+    if (state.lightboxAssetId !== assetId) return;
+    if (uri) {
+      img.src = uri;
+      img.hidden = false;
+      fallback.hidden = true;
+    } else {
+      fallback.textContent = "Preview unavailable";
+    }
+  }
+
+  function navigateLightbox(delta) {
+    if (!state.lightboxAssetId || state.assets.length <= 1) return;
+    const idx = state.assets.findIndex((a) => a.asset_id === state.lightboxAssetId);
+    if (idx < 0) return;
+    const nextIdx = (idx + delta + state.assets.length) % state.assets.length;
+    const nextAsset = state.assets[nextIdx];
+    if (nextAsset) {
+      selectAsset(nextAsset.asset_id);
+      openLightbox(nextAsset.asset_id);
+    }
   }
 
   function renderInspectorEmpty() {
@@ -799,11 +1157,13 @@
   }
 
   async function loadInspector(assetId) {
+    const seq = ++inspectorSeq;
     try {
       const [detail, verRes] = await Promise.all([
         invokeTool("image_library", { op: "inspect", asset_id: assetId }),
         invokeTool("image_versions", { op: "list", asset_id: assetId }),
       ]);
+      if (seq !== inspectorSeq) return;
       const asset = detail.asset || detail;
       const versions = Array.isArray(verRes.versions) ? verRes.versions : [];
       state.selectedAssetVersions = versions;
@@ -821,18 +1181,47 @@
 
       const thumbImg = byId("inspector-thumb");
       const thumbFallback = byId("inspector-thumb-fallback");
-      const uri = await fetchThumbDataUrl(assetId);
+      const sha =
+        asset.sha256 ||
+        (asset.current_version && asset.current_version.sha256) ||
+        (currentVer && currentVer.sha256) ||
+        "";
+      const directUrl = buildPackMediaThumbUrl({ sha256: sha, format: asset.format });
       if (thumbImg && thumbFallback) {
         thumbImg.loading = "lazy";
         thumbImg.decoding = "async";
-        if (uri) {
-          thumbImg.src = uri;
-          thumbImg.hidden = false;
-          thumbFallback.hidden = true;
+        if (directUrl) {
+          thumbImg.onload = () => {
+            if (seq !== inspectorSeq) return;
+            thumbImg.hidden = false;
+            thumbFallback.hidden = true;
+          };
+          thumbImg.onerror = () => {
+            if (seq !== inspectorSeq) return;
+            ensureThumbOnDisk(assetId).then((ok) => {
+              if (seq !== inspectorSeq) return;
+              if (ok) {
+                thumbImg.src = directUrl + "?r=" + String(Date.now());
+              } else {
+                thumbImg.hidden = true;
+                thumbFallback.hidden = false;
+                thumbFallback.textContent = asset.format || "IMG";
+              }
+            });
+          };
+          thumbImg.src = directUrl;
         } else {
-          thumbImg.hidden = true;
-          thumbFallback.hidden = false;
-          thumbFallback.textContent = asset.format || "IMG";
+          const uri = await fetchThumbDataUrl(assetId);
+          if (seq !== inspectorSeq) return;
+          if (uri) {
+            thumbImg.src = uri;
+            thumbImg.hidden = false;
+            thumbFallback.hidden = true;
+          } else {
+            thumbImg.hidden = true;
+            thumbFallback.hidden = false;
+            thumbFallback.textContent = asset.format || "IMG";
+          }
         }
       }
 
@@ -845,15 +1234,11 @@
       const hasC2pa = Boolean(asset.c2pa_present || (asset.c2pa_status && asset.c2pa_status !== "none"));
       byId("meta-provenance").textContent = hasC2pa ? "C2PA Detected" : "Clean / Local";
       byId("meta-generator").textContent = asset.generator_tag || "manual";
-      const sha =
-        asset.sha256 ||
-        (asset.current_version && asset.current_version.sha256) ||
-        (currentVer && currentVer.sha256) ||
-        "";
       byId("meta-sha").textContent = sha ? sha.slice(0, 16) + "…" : "—";
 
       renderVersionTimeline(versions);
     } catch (err) {
+      if (seq !== inspectorSeq) return;
       showToast("Inspect failed: " + String(err.message || err), true);
     }
   }
@@ -2390,6 +2775,30 @@
     });
 
     // Tab 1 controls
+    byId("ia-toast-close")?.addEventListener("click", hideToast);
+    byId("inspector-preview-box")?.addEventListener("click", () => {
+      if (state.selectedAssetId) openLightbox(state.selectedAssetId);
+    });
+    byId("btn-lightbox-prev")?.addEventListener("click", () => navigateLightbox(-1));
+    byId("btn-lightbox-next")?.addEventListener("click", () => navigateLightbox(1));
+    const lightboxDlg = byId("lightbox-dialog");
+    if (lightboxDlg) {
+      lightboxDlg.addEventListener("click", (e) => {
+        if (e.target === lightboxDlg) lightboxDlg.close();
+      });
+      lightboxDlg.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          navigateLightbox(-1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          navigateLightbox(1);
+        }
+      });
+      lightboxDlg.addEventListener("close", () => {
+        state.lightboxAssetId = "";
+      });
+    }
     byId("btn-toggle-watcher")?.addEventListener("click", toggleWatcher);
     byId("btn-scan-library")?.addEventListener("click", handleScanLibrary);
     byId("btn-refresh-all")?.addEventListener("click", loadAllData);

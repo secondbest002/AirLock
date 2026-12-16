@@ -10,13 +10,17 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub const PACK_UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none';";
+pub const PACK_MEDIA_CSP: &str = "default-src 'none'; style-src 'unsafe-inline';";
 const MAX_PACK_UI_ASSET_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_PACK_THUMB_ASSET_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PACK_MEDIA_ASSET_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackUiAssetResponse {
     pub body: Vec<u8>,
     pub content_type: &'static str,
     pub csp: &'static str,
+    pub cache_control: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +192,8 @@ fn mime_type_for_pack_asset(path: &Path) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
         Some("ico") => "image/x-icon",
         Some("woff2") => "font/woff2",
         Some("woff") => "font/woff",
@@ -358,6 +364,140 @@ fn resolve_pack_ui_asset_sync(
         body,
         content_type: mime_type_for_pack_asset(&canon_file),
         csp: PACK_UI_CSP,
+        cache_control: "no-cache",
+    })
+}
+
+fn is_allowed_pack_media_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif")
+    )
+}
+
+fn resolve_pack_media_asset_sync(
+    workspace_root: &Path,
+    kind: &str,
+    media_rel: &str,
+) -> Result<PackUiAssetResponse, PackUiAssetError> {
+    if media_rel.is_empty() {
+        return Err(PackUiAssetError {
+            status: 404,
+            message: "Path media pack tidak boleh kosong.".to_string(),
+        });
+    }
+
+    let canon_ws = fs::canonicalize(workspace_root).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: "Direktori workspace pack tidak ditemukan.".to_string(),
+    })?;
+
+    let (canon_jail, candidate, max_bytes, cache_control) = match kind {
+        "thumb" => {
+            if media_rel.contains('/') || media_rel.starts_with('.') {
+                return Err(PackUiAssetError {
+                    status: 403,
+                    message: "Nama file thumbnail pack tidak valid.".to_string(),
+                });
+            }
+            let thumbs_dir = canon_ws.join(".imageair").join("thumbs");
+            let canon_thumbs = fs::canonicalize(&thumbs_dir).map_err(|_| PackUiAssetError {
+                status: 404,
+                message: "Direktori cache thumbnail tidak ditemukan.".to_string(),
+            })?;
+            if !canon_thumbs.starts_with(&canon_ws) {
+                return Err(PackUiAssetError {
+                    status: 403,
+                    message: "Direktori cache thumbnail keluar dari workspace.".to_string(),
+                });
+            }
+            let cand = canon_thumbs.join(media_rel);
+            (
+                canon_thumbs,
+                cand,
+                MAX_PACK_THUMB_ASSET_BYTES,
+                "public, max-age=31536000, immutable",
+            )
+        }
+        "file" => {
+            for seg in media_rel.split('/') {
+                if seg.is_empty() || seg.starts_with('.') {
+                    return Err(PackUiAssetError {
+                        status: 403,
+                        message: "Akses ke file/folder tersembunyi workspace ditolak.".to_string(),
+                    });
+                }
+            }
+            let cand = canon_ws.join(media_rel);
+            (
+                canon_ws.clone(),
+                cand,
+                MAX_PACK_MEDIA_ASSET_BYTES,
+                "private, max-age=60",
+            )
+        }
+        _ => {
+            return Err(PackUiAssetError {
+                status: 404,
+                message: format!("Jenis route media pack tidak dikenal: '{kind}'."),
+            });
+        }
+    };
+
+    if !is_allowed_pack_media_ext(&candidate) {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Ekstensi file tidak diizinkan pada route media pack.".to_string(),
+        });
+    }
+
+    if fs::symlink_metadata(&candidate).is_err() {
+        return Err(PackUiAssetError {
+            status: 404,
+            message: format!("Media pack '{media_rel}' tidak ditemukan."),
+        });
+    }
+    let canon_file = fs::canonicalize(&candidate).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("Media pack '{media_rel}' tidak dapat diakses."),
+    })?;
+    if !canon_file.starts_with(&canon_jail) {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Akses ditolak: path atau symlink keluar dari root media workspace.".to_string(),
+        });
+    }
+    let meta = fs::metadata(&canon_file).map_err(|_| PackUiAssetError {
+        status: 404,
+        message: format!("Metadata media pack '{media_rel}' gagal dibaca."),
+    })?;
+    if !meta.is_file() {
+        return Err(PackUiAssetError {
+            status: 403,
+            message: "Target media pack bukan file reguler.".to_string(),
+        });
+    }
+    if meta.len() > max_bytes {
+        return Err(PackUiAssetError {
+            status: 413,
+            message: "Ukuran file media pack melebihi batas yang diizinkan.".to_string(),
+        });
+    }
+
+    let body = fs::read(&canon_file).map_err(|e| PackUiAssetError {
+        status: 500,
+        message: format!("Gagal membaca media pack: {e}"),
+    })?;
+
+    Ok(PackUiAssetResponse {
+        body,
+        content_type: mime_type_for_pack_asset(&canon_file),
+        csp: PACK_MEDIA_CSP,
+        cache_control,
     })
 }
 
@@ -383,6 +523,46 @@ pub async fn resolve_pack_ui_asset(
             status: 403,
             message: "Plugin dinonaktifkan atau belum tepercaya.".to_string(),
         });
+    }
+
+    if let Some(after_media) = rel_path.strip_prefix("_media/") {
+        let pack = effective_plugin_pack(&plugin).ok_or_else(|| PackUiAssetError {
+            status: 403,
+            message: "Plugin tidak terikat ke domain pack untuk akses media.".to_string(),
+        })?;
+        let mut parts = after_media.splitn(3, '/');
+        let ws_id = parts.next().unwrap_or("");
+        let kind = parts.next().unwrap_or("").to_string();
+        let media_rel = parts.next().unwrap_or("").to_string();
+        if ws_id.is_empty() || kind.is_empty() || media_rel.is_empty() {
+            return Err(PackUiAssetError {
+                status: 404,
+                message: "Format URI media pack tidak lengkap.".to_string(),
+            });
+        }
+        let ws_state = list_pack_workspaces(state, &pack.id)
+            .await
+            .map_err(|e| PackUiAssetError {
+                status: 500,
+                message: e,
+            })?;
+        let ws_entry = ws_state
+            .workspaces
+            .into_iter()
+            .find(|w| w.id == ws_id)
+            .ok_or_else(|| PackUiAssetError {
+                status: 403,
+                message: format!("Workspace '{ws_id}' tidak terdaftar untuk pack '{}'.", pack.id),
+            })?;
+        let ws_root = PathBuf::from(ws_entry.path);
+        return tokio::task::spawn_blocking(move || {
+            resolve_pack_media_asset_sync(&ws_root, &kind, &media_rel)
+        })
+        .await
+        .map_err(|e| PackUiAssetError {
+            status: 500,
+            message: format!("Task resolver media pack gagal dijalankan: {e}"),
+        })?;
     }
 
     let plugins_root = state.plugins_dir();

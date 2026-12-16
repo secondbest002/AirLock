@@ -71,6 +71,12 @@ def _row_to_asset_dto(row: Any, version_count: int | None = None) -> dict[str, A
     }
     if version_count is not None:
         dto["version_count"] = version_count
+    try:
+        sha_val = row["current_sha256"]
+        if sha_val:
+            dto["sha256"] = sha_val
+    except (KeyError, IndexError):
+        pass
     return dto
 
 
@@ -342,19 +348,25 @@ class ImageLibrary:
         clauses: list[str] = []
         params: list[Any] = []
         if not include_trashed:
-            clauses.append("trashed_at IS NULL")
+            clauses.append("a.trashed_at IS NULL")
         if fmt:
-            clauses.append("format = ?")
+            clauses.append("a.format = ?")
             params.append(fmt.upper())
         if generator_tag:
-            clauses.append("generator_tag = ?")
+            clauses.append("a.generator_tag = ?")
             params.append(generator_tag)
         if bible_id:
-            clauses.append("bible_id = ?")
+            clauses.append("a.bible_id = ?")
             params.append(bible_id)
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM assets {where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
+        sql = (
+            "SELECT a.*, v.sha256 AS current_sha256 "
+            "FROM assets a "
+            "LEFT JOIN versions v ON v.id = a.current_version_id "
+            f"{where} "
+            "ORDER BY a.updated_at DESC, a.id DESC LIMIT ? OFFSET ?"
+        )
         params.extend([limit, offset])
 
         with self.db.connect() as conn:
@@ -373,6 +385,8 @@ class ImageLibrary:
                 "width",
                 "height",
                 "aspect_ratio",
+                "has_alpha",
+                "sha256",
                 "file_size",
                 "generator_tag",
                 "tags",
@@ -406,9 +420,10 @@ class ImageLibrary:
             params.append(generator_tag)
 
         sql = f"""
-            SELECT a.*
+            SELECT a.*, v.sha256 AS current_sha256
             FROM assets_fts
             JOIN assets a ON a.id = assets_fts.asset_id
+            LEFT JOIN versions v ON v.id = a.current_version_id
             WHERE {' AND '.join(clauses)}
             ORDER BY bm25(assets_fts), a.updated_at DESC
             LIMIT ?

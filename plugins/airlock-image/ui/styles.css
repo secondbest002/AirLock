@@ -303,14 +303,54 @@ textarea {
   transform: scale(0.98);
 }
 
-/* Toast */
+/* Toast (floating overlay so errors remain readable regardless of scroll) */
 .ia-toast {
-  padding: 8px 12px;
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  max-width: min(460px, calc(100vw - 36px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.ia-toast[hidden] {
+  display: none;
+}
+
+.ia-toast.is-error {
+  border-color: var(--accent);
+}
+
+.ia-toast-msg {
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+.ia-toast-close {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.ia-toast-close:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface);
 }
 
 /* Panels & Cards */
@@ -793,7 +833,49 @@ textarea {
   background: var(--bg-elevated);
   overflow: hidden;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 170px 215px;
   transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.ia-grid-more-wrap {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+
+.ia-lightbox-dialog {
+  width: min(92vw, 1120px);
+  max-width: 92vw;
+  max-height: 90vh;
+}
+
+.ia-lightbox-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ia-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  max-height: calc(84vh - 68px);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  padding: 10px;
+}
+
+.ia-lightbox-img {
+  max-width: 100%;
+  max-height: calc(84vh - 90px);
+  object-fit: contain;
+  display: block;
 }
 
 .ia-asset-card:hover {

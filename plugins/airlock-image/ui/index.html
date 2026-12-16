@@ -112,7 +112,10 @@
         </div>
       </header>
 
-      <div id="ia-toast" class="ia-toast" role="status" aria-live="polite" hidden></div>
+      <div id="ia-toast" class="ia-toast" role="status" aria-live="polite" hidden>
+        <span id="ia-toast-msg" class="ia-toast-msg"></span>
+        <button type="button" id="ia-toast-close" class="ia-toast-close" aria-label="Dismiss notification">×</button>
+      </div>
 
       <!-- TAB 1: LIBRARY -->
       <section
@@ -799,6 +802,25 @@
           <button type="submit" class="ia-btn ia-btn-primary ia-btn-sm">Place Label</button>
         </div>
       </form>
+    </dialog>
+
+    <!-- Native Dialog: Full-Resolution Asset Lightbox -->
+    <dialog id="lightbox-dialog" class="ia-dialog ia-lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+      <div class="ia-dialog-header">
+        <div class="ia-lightbox-heading">
+          <h3 id="lightbox-title" class="ia-section-title">Preview</h3>
+          <span id="lightbox-meta" class="ia-mono-muted">—</span>
+        </div>
+        <div class="ia-btn-row">
+          <button type="button" id="btn-lightbox-prev" class="ia-btn ia-btn-ghost ia-btn-xs" aria-label="Previous image">← Prev</button>
+          <button type="button" id="btn-lightbox-next" class="ia-btn ia-btn-ghost ia-btn-xs" aria-label="Next image">Next →</button>
+          <button type="button" class="ia-btn ia-btn-ghost ia-btn-icon" data-close-dialog="lightbox-dialog" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div id="lightbox-stage" class="ia-lightbox-stage">
+        <img id="lightbox-img" class="ia-lightbox-img" alt="Full-size asset preview" hidden />
+        <div id="lightbox-fallback" class="ia-thumb-fallback">Loading preview…</div>
+      </div>
     </dialog>
   </body>
 </html>

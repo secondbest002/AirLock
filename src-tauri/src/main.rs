@@ -25,6 +25,7 @@ async fn build_pack_ui_http_response(
         Ok(asset) => tauri::http::Response::builder()
             .status(tauri::http::StatusCode::OK)
             .header(tauri::http::header::CONTENT_TYPE, asset.content_type)
+            .header(tauri::http::header::CACHE_CONTROL, asset.cache_control)
             .header("Content-Security-Policy", asset.csp)
             .header("X-Content-Type-Options", "nosniff")
             .header("Referrer-Policy", "no-referrer")
