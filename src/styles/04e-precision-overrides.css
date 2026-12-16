@@ -90,14 +90,101 @@
   background: rgba(255, 255, 255, 0.02);
 }
 
+#panel-hub .hub-tools-search-wrap {
+  position: relative;
+  flex: 0 1 250px;
+  min-width: 190px;
+}
+
+#panel-hub .hub-tools-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+#panel-hub .hub-tools-search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 30px;
+  font-size: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+}
+
+#panel-hub .hub-tools-search-input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+#panel-hub .hub-tools-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  margin-bottom: 16px;
+}
+
+#panel-hub .hub-tools-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 #panel-hub .hub-tools-toolbar .filter-bar {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
+  flex-wrap: wrap;
+  padding: 4px;
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  gap: 2px;
+  border-radius: 10px;
+  gap: 4px;
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn:hover {
+  color: var(--text-primary);
+  background: color-mix(in oklab, var(--text-primary) 6%, transparent);
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn:hover .filter-btn-icon,
+#panel-hub .hub-tools-toolbar .filter-btn.active .filter-btn-icon {
+  opacity: 1;
+}
+
+#panel-hub .hub-tools-toolbar .filter-btn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
 }
 
 #panel-hub .hub-tools-toolbar .filter-btn.active,
@@ -106,6 +193,13 @@
   color: var(--bg-canvas);
   border-color: var(--text-primary);
   font-weight: 600;
+}
+
+#panel-hub .tool-legacy-note {
+  margin-left: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* Skills & Memory Precision Studio refinements */

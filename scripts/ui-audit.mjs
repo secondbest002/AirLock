@@ -479,7 +479,7 @@ async function main() {
       activeErrors = [];
       await cdp.send("Page.navigate", { url: targetUrl }, 45000);
 
-      const readyDeadline = Date.now() + 30000;
+      const readyDeadline = Date.now() + 60000;
       let bootReady = false;
       while (Date.now() < readyDeadline) {
         bootReady = Boolean(
@@ -488,10 +488,16 @@ async function main() {
           )
         );
         if (bootReady) break;
-        await sleep(100);
+        await sleep(150);
       }
       if (!bootReady) {
-        throw new Error(`Preview controller failed to initialize for ${targetUrl}`);
+        const diag = await cdp
+          .evaluate(
+            `JSON.stringify({ readyState: document.readyState, hasPreview: Boolean(window.__AIRLOCK_PREVIEW__), title: document.title })`
+          )
+          .catch(() => "eval-failed");
+        const errDetail = activeErrors.length > 0 ? ` | errors: ${activeErrors.join(" ; ")}` : "";
+        throw new Error(`Preview controller failed to initialize for ${targetUrl} | diag=${diag}${errDetail}`);
       }
       await cdp.evaluate(`document.fonts ? document.fonts.ready.then(() => true) : true`);
 

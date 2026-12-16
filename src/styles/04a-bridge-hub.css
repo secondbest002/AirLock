@@ -1544,6 +1544,71 @@
 
 .traffic-note-cell {
   color: var(--text-secondary);
+  max-width: 0;
+  width: 38%;
+}
+
+.traffic-note-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.traffic-note-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.traffic-meta-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.traffic-meta-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.traffic-meta-tag::before {
+  content: "";
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.traffic-meta-tag-primary {
+  color: var(--text-primary);
+}
+
+.traffic-meta-tag-muted {
+  color: var(--text-muted);
+}
+
+.traffic-meta-tag-warn {
+  color: var(--status-warn);
 }
 
 .client-name {

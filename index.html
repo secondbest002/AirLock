@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-density="default" data-ui-mode="gemini">
+<html lang="en" data-density="default" data-ui-mode="full">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,8 +15,7 @@
         if (density === "compact" || density === "default") {
           document.documentElement.dataset.density = density;
         }
-        const uiMode = localStorage.getItem("airlock_ui_mode");
-        document.documentElement.dataset.uiMode = uiMode === "full" ? "full" : "gemini";
+        document.documentElement.dataset.uiMode = "full";
       } catch {}
     </script>
     <title>Airlock — MCP Bridge, Aggregator &amp; Studio</title>
@@ -116,7 +115,7 @@
         <!-- LEFT SIDEBAR RAIL (220px) -->
         <aside class="side-rail" aria-label="Main navigation">
           <div class="rail-top">
-            <!-- Workspace Switcher (Sidebar Top — Linear/Zed Style) -->
+            <!-- Workspace Switcher hidden from top sidebar (workspaces are personalized per AirPack; modal retained for command palette) -->
             <div class="workspace-capsule rail-workspace-capsule telemetry-full">
               <button
                 id="btn-recent-workspaces"
@@ -126,6 +125,7 @@
                 aria-controls="workspace-dropdown"
                 aria-label="Multi-Workspace Manager"
                 title="Manage Jailed Workspaces &amp; Mounted Repos"
+                hidden
               >
                 <span class="rail-ws-main">
                   <span id="workspace-alias-pill" class="ws-alias-pill">@workspace</span>
@@ -382,7 +382,7 @@
                   <span id="rail-server-dot" class="live-dot offline" aria-hidden="true"></span>
                   <span id="rail-server-label" class="telemetry-full">Offline</span>
                 </span>
-                <span class="rail-slim-meta telemetry-full">
+                <span class="rail-slim-meta telemetry-full" hidden>
                   <span id="status-server-badge" class="rail-slim-port">OFF</span>
                   <span id="status-tunnel-badge" class="rail-slim-tunnel" hidden>Idle</span>
                 </span>
@@ -394,16 +394,13 @@
                 popovertarget="rail-mode-popover"
                 aria-haspopup="dialog"
                 aria-expanded="false"
-                aria-label="Interface Mode and Telemetry"
-                data-tooltip="Interface Mode"
+                aria-label="Session Telemetry"
+                data-tooltip="Telemetry"
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="4" y1="6" x2="20" y2="6"></line>
-                  <line x1="4" y1="12" x2="20" y2="12"></line>
-                  <line x1="4" y1="18" x2="20" y2="18"></line>
-                  <circle cx="9" cy="6" r="2" fill="var(--bg-surface)"></circle>
-                  <circle cx="15" cy="12" r="2" fill="var(--bg-surface)"></circle>
-                  <circle cx="10" cy="18" r="2" fill="var(--bg-surface)"></circle>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9.5"></circle>
+                  <line x1="12" y1="11" x2="12" y2="16"></line>
+                  <circle cx="12" cy="8" r="0.6" fill="currentColor"></circle>
                 </svg>
               </button>
             </div>
@@ -1135,12 +1132,28 @@
                       <h2 id="active-tools-heading" class="card-heading">Core Platform Tools (0)</h2>
                       <p id="active-tools-desc" class="card-desc">Cross-pack AirLock Host tools shared across Core, CodeAir, and installed AirPacks.</p>
                     </div>
-                    <div class="btn-row hub-tools-toolbar">
-                      <div id="hub-tools-filter-bar" class="filter-bar" role="group" aria-label="Filter built-in tools by pack">
-                        <button type="button" class="filter-btn active" data-hub-tool-filter="core" aria-pressed="true">Core</button>
-                        <button type="button" class="filter-btn" data-hub-tool-filter="code" aria-pressed="false">CodeAir</button>
-                        <button type="button" class="filter-btn" data-hub-tool-filter="all" aria-pressed="false">All</button>
-                      </div>
+                    <div class="hub-tools-search-wrap">
+                      <svg class="hub-tools-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7.5"></circle>
+                        <line x1="20.5" y1="20.5" x2="16.4" y2="16.4"></line>
+                      </svg>
+                      <label for="hub-tools-search-input" class="sr-only">Search tools</label>
+                      <input
+                        id="hub-tools-search-input"
+                        type="search"
+                        class="mono-input hub-tools-search-input"
+                        placeholder="Search tools..."
+                        autocomplete="off"
+                      />
+                    </div>
+                  </div>
+                  <div class="btn-row hub-tools-toolbar">
+                    <div id="hub-tools-filter-bar" class="filter-bar" role="group" aria-label="Filter built-in tools by pack">
+                      <button type="button" class="filter-btn active" data-hub-tool-filter="core" aria-pressed="true">Core</button>
+                      <button type="button" class="filter-btn" data-hub-tool-filter="code" aria-pressed="false">CodeAir</button>
+                      <button type="button" class="filter-btn" data-hub-tool-filter="all" aria-pressed="false">All</button>
+                    </div>
+                    <div class="hub-tools-toolbar-actions">
                       <label id="hub-tools-legacy-wrap" class="tool-legacy-toggle" hidden>
                         <input id="hub-tools-legacy-toggle" type="checkbox" />
                         <span>Show Legacy</span>
@@ -1738,19 +1751,17 @@
     <!-- Native Top-Layer Appearance Popover -->
     <div id="theme-studio-popover" class="appearance-popover" popover="auto" aria-label="Appearance settings"></div>
 
-    <!-- Native Top-Layer Interface Mode & Telemetry Popover (Design 2) -->
-    <div id="rail-mode-popover" class="rail-mode-popover" popover="auto" aria-label="Interface Mode">
-      <div class="rail-mode-pop-title">Interface Mode</div>
-      <div class="appearance-seg-track appearance-seg-track-2" role="group" aria-label="Interface mode">
-        <button type="button" class="appearance-seg-btn" data-ui-mode-choice="gemini" aria-pressed="true">Focus</button>
-        <button type="button" class="appearance-seg-btn" data-ui-mode-choice="full" aria-pressed="false">Full</button>
-      </div>
-      <p class="rail-mode-pop-desc">Full shows Monitor, Automations &amp; OAuth. Focus keeps only Core.</p>
-      <div class="rail-mode-pop-divider" aria-hidden="true"></div>
-      <div class="rail-mode-pop-metrics">
-        <span>Tokens <strong id="metric-tokens-saved" class="rail-mode-metric-val">0</strong></span>
-        <span class="rail-mode-metric-sep" aria-hidden="true">·</span>
-        <span>Turns <strong id="metric-turns-saved" class="rail-mode-metric-val">0</strong></span>
+    <!-- Native Top-Layer Session Telemetry Popover (Option C — KPI Only) -->
+    <div id="rail-mode-popover" class="rail-mode-popover" popover="auto" aria-label="Session Telemetry">
+      <div class="rail-telemetry-kpi-grid">
+        <div class="rail-telemetry-kpi">
+          <strong id="metric-tokens-saved" class="rail-telemetry-kpi-val">0</strong>
+          <span class="rail-telemetry-kpi-label">Tokens Saved</span>
+        </div>
+        <div class="rail-telemetry-kpi">
+          <strong id="metric-turns-saved" class="rail-telemetry-kpi-val">0</strong>
+          <span class="rail-telemetry-kpi-label">Turns Saved</span>
+        </div>
       </div>
     </div>
 

@@ -308,8 +308,13 @@
         opt.textContent = ws.name + (ws.exists === false ? " (missing)" : "");
         nodes.push(opt);
       });
+      const unbindOpt = document.createElement("option");
+      unbindOpt.value = "__unbind__";
+      unbindOpt.textContent = "Unbind \"" + activeEntry.name + "\"…";
+      nodes.push(unbindOpt);
       state.workspaceId = activeEntry.id;
       state.workspace = activeEntry.path;
+      select.title = activeEntry.path;
       if (pathHint) {
         pathHint.textContent = activeEntry.path;
         pathHint.title = activeEntry.path;
@@ -342,6 +347,12 @@
 
   async function handleSelectWorkspace(workspaceId) {
     if (!workspaceId) return;
+    if (workspaceId === "__unbind__") {
+      const select = byId("ws-select");
+      if (select) select.value = state.workspaceId;
+      await handleRemoveWorkspace();
+      return;
+    }
     try {
       const res = await callHost("airlock:set_active_pack_workspace", { workspaceId });
       if (res && res.packWorkspaces) {
@@ -1088,36 +1099,146 @@
     const bible = state.bibles.find((b) => b.bible_id === state.activeBibleId) || null;
     const canonTitle = byId("canon-title");
     const canonMeta = byId("canon-meta");
+    const canonThumb = byId("canon-thumb");
+    const canonThumbEmpty = byId("canon-thumb-empty");
     const refBadge = byId("ref-count-badge");
     const refGrid = byId("ref-slots-grid");
+    const slotLabels = ["Front", "3/4 L", "Side", "3/4 R", "Back", "+"];
+
+    const resetCanonThumb = () => {
+      if (canonThumb) {
+        canonThumb.hidden = true;
+        canonThumb.removeAttribute("src");
+      }
+      if (canonThumbEmpty) canonThumbEmpty.hidden = false;
+    };
+
+    const createEmptyRefSlot = (label, isPlusSlot) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = isPlusSlot
+        ? "ia-ref-slot ia-ref-slot-add"
+        : "ia-ref-slot ia-ref-slot-empty";
+      btn.title = isPlusSlot
+        ? "Add selected asset as reference angle"
+        : "Add selected asset as " + label + " reference";
+      btn.setAttribute("aria-label", btn.title);
+      const span = document.createElement("span");
+      span.className = isPlusSlot ? "ia-ref-slot-plus" : "ia-ref-slot-head";
+      span.textContent = label;
+      btn.append(span);
+      btn.addEventListener("click", () => {
+        handleAddRefFromSelected();
+      });
+      return btn;
+    };
 
     if (!bible) {
       if (canonTitle) canonTitle.textContent = "No Canon Anchor set";
-      if (canonMeta) canonMeta.textContent = "Create a Bible (+ Bible) to lock character/style identity";
-      if (refBadge) refBadge.textContent = "0/6 Optimal Refs";
-      if (refGrid) refGrid.replaceChildren();
+      if (canonMeta) canonMeta.textContent = "Create a Bible (+) to lock identity";
+      resetCanonThumb();
+      if (refBadge) refBadge.textContent = "0/6 refs";
+      if (refGrid) {
+        const emptyNodes = slotLabels.map((lbl, idx) =>
+          createEmptyRefSlot(lbl, idx === slotLabels.length - 1),
+        );
+        refGrid.replaceChildren(...emptyNodes);
+      }
       return;
     }
 
-    if (canonTitle) canonTitle.textContent = bible.canon_asset_id ? "Anchor: " + bible.canon_asset_id : "No Canon Anchor set";
-    if (canonMeta) canonMeta.textContent = bible.name + " · " + (bible.kind || "character");
+    const canonAsset = bible.canon_asset_id
+      ? state.assets.find((a) => a.asset_id === bible.canon_asset_id) || null
+      : null;
+
+    if (canonTitle) {
+      canonTitle.textContent = bible.canon_asset_id
+        ? (canonAsset && canonAsset.title ? canonAsset.title : bible.canon_asset_id)
+        : "No Canon Anchor set";
+    }
+    if (canonMeta) {
+      if (canonAsset && canonAsset.width && canonAsset.height) {
+        canonMeta.textContent =
+          String(canonAsset.width) + "×" + String(canonAsset.height) + " · Canon";
+      } else {
+        canonMeta.textContent = bible.name + " · " + (bible.kind || "character");
+      }
+    }
+
+    if (bible.canon_asset_id && canonThumb) {
+      const targetId = bible.canon_asset_id;
+      const cached = getCachedThumb(targetId);
+      if (cached) {
+        canonThumb.src = cached;
+        canonThumb.hidden = false;
+        if (canonThumbEmpty) canonThumbEmpty.hidden = true;
+      } else {
+        resetCanonThumb();
+        fetchThumbDataUrl(targetId)
+          .then((uri) => {
+            if (!uri) return;
+            const current = state.bibles.find((b) => b.bible_id === state.activeBibleId);
+            if (!current || current.canon_asset_id !== targetId) return;
+            canonThumb.src = uri;
+            canonThumb.hidden = false;
+            if (canonThumbEmpty) canonThumbEmpty.hidden = true;
+          })
+          .catch(() => {});
+      }
+    } else {
+      resetCanonThumb();
+    }
 
     const refs = Array.isArray(bible.ref_asset_ids) ? bible.ref_asset_ids : [];
     if (refBadge) {
       refBadge.textContent =
-        String(refs.length) + "/6 " + (refs.length > 6 ? "Over Sweet Spot" : "Optimal Refs");
+        String(refs.length) + "/6 " + (refs.length > 6 ? "over limit" : "refs");
     }
 
-    const slotLabels = ["Front", "45° Left", "Profile", "Lighting", "Outfit", "Detail"];
-    const slotCount = Math.max(6, refs.length);
     const nodes = [];
-    for (let i = 0; i < slotCount; i += 1) {
+    for (let i = 0; i < refs.length; i += 1) {
       const div = document.createElement("div");
       const refId = refs[i];
-      div.className = "ia-ref-slot" + (refId ? " is-filled" : "");
-      div.textContent = refId ? refId.slice(0, 12) : slotLabels[i] || "Ref " + String(i + 1);
-      div.title = refId || "Empty reference angle slot";
+      const angleLabel = slotLabels[i] || "Ref " + String(i + 1);
+      div.className = "ia-ref-slot is-filled";
+      div.title = angleLabel + " · " + refId;
+
+      const fallbackHead = document.createElement("span");
+      fallbackHead.className = "ia-ref-slot-head";
+      fallbackHead.textContent = angleLabel;
+      const fallbackId = document.createElement("span");
+      fallbackId.className = "ia-ref-slot-id";
+      fallbackId.textContent = refId.slice(0, 10);
+      const scrim = document.createElement("span");
+      scrim.className = "ia-ref-slot-scrim";
+      scrim.textContent = angleLabel;
+
+      const attachThumb = (uri) => {
+        if (!uri || !div.isConnected) return;
+        const img = document.createElement("img");
+        img.className = "ia-ref-slot-thumb";
+        img.src = uri;
+        img.alt = angleLabel + " reference";
+        div.replaceChildren(img, scrim);
+      };
+
+      const cachedRef = getCachedThumb(refId);
+      if (cachedRef) {
+        const img = document.createElement("img");
+        img.className = "ia-ref-slot-thumb";
+        img.src = cachedRef;
+        img.alt = angleLabel + " reference";
+        div.append(img, scrim);
+      } else {
+        div.append(fallbackHead, fallbackId);
+        fetchThumbDataUrl(refId).then(attachThumb).catch(() => {});
+      }
       nodes.push(div);
+    }
+    for (let i = refs.length; i < 6; i += 1) {
+      const isPlus = i === 5;
+      const lbl = slotLabels[i] || "+";
+      nodes.push(createEmptyRefSlot(lbl, isPlus));
     }
     if (refGrid) refGrid.replaceChildren(...nodes);
 
@@ -1253,7 +1374,12 @@
         JSON.stringify(res, null, 2);
       state.activePromptId = (prm && prm.prompt_id) || "";
       byId("compiled-prompt-preview").textContent = compiled;
-      byId("prompt-active-id").textContent = state.activePromptId ? "Active: " + state.activePromptId : "Compiled";
+      const statusEl = byId("prompt-active-id");
+      if (statusEl) {
+        const approxTok = Math.max(1, Math.round(compiled.trim().length / 4));
+        statusEl.textContent = "Ready · " + String(approxTok) + " tok";
+        statusEl.classList.add("is-ready");
+      }
       if (copyAfter && navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(compiled);
         showToast("Prompt compiled and copied to clipboard.");
@@ -1300,7 +1426,7 @@
 
         const badge = document.createElement("span");
         badge.className = "ia-role-badge";
-        badge.textContent = "[" + String(i + 1) + ": " + (slot ? slot.role : DEFAULT_ROLES[i] || "SLOT") + "]";
+        badge.textContent = String(i + 1).padStart(2, "0") + " · " + (slot ? slot.role : DEFAULT_ROLES[i] || "SLOT");
         tile.appendChild(badge);
 
         if (slot) {
@@ -1318,6 +1444,16 @@
             label.className = "ia-thumb-fallback";
             label.textContent = slot.assetId.slice(0, 12);
             tile.appendChild(label);
+            fetchThumbDataUrl(slot.assetId)
+              .then((uri) => {
+                if (!uri || !tile.isConnected) return;
+                const img = document.createElement("img");
+                img.className = "ia-card-thumb-img";
+                img.src = uri;
+                img.alt = slot.role;
+                label.replaceWith(img);
+              })
+              .catch(() => {});
           }
         } else {
           const empty = document.createElement("span");
@@ -1340,17 +1476,53 @@
         const rows = state.sheetSlots.map((slot, idx) => {
           const li = document.createElement("li");
           li.className = "ia-slot-item";
-          const txt = document.createElement("span");
-          txt.textContent = String(idx + 1) + ". [" + slot.role + "] " + slot.assetId.slice(0, 10);
+
+          const indexEl = document.createElement("span");
+          indexEl.className = "ia-slot-index";
+          indexEl.textContent = String(idx + 1).padStart(2, "0");
+
+          const thumbWrap = document.createElement("span");
+          thumbWrap.className = "ia-slot-thumb";
+          const cached = getCachedThumb(slot.assetId);
+          if (cached) {
+            const img = document.createElement("img");
+            img.src = cached;
+            img.alt = slot.role;
+            thumbWrap.appendChild(img);
+          } else {
+            thumbWrap.textContent = "—";
+            fetchThumbDataUrl(slot.assetId)
+              .then((uri) => {
+                if (!uri || !thumbWrap.isConnected) return;
+                const img = document.createElement("img");
+                img.src = uri;
+                img.alt = slot.role;
+                thumbWrap.replaceChildren(img);
+              })
+              .catch(() => {});
+          }
+
+          const assetObj = state.assets.find((a) => a.asset_id === slot.assetId) || null;
+          const nameEl = document.createElement("span");
+          nameEl.className = "ia-slot-name";
+          nameEl.textContent = assetObj && assetObj.title ? assetObj.title : slot.assetId.slice(0, 14);
+          nameEl.title = assetObj && assetObj.title ? assetObj.title : slot.assetId;
+
+          const roleEl = document.createElement("span");
+          roleEl.className = "ia-slot-role";
+          roleEl.textContent = slot.role;
+
           const rm = document.createElement("button");
           rm.type = "button";
-          rm.className = "ia-btn ia-btn-ghost ia-btn-xs";
+          rm.className = "ia-btn ia-btn-ghost ia-btn-xs ia-slot-remove";
+          rm.setAttribute("aria-label", "Remove tile " + String(idx + 1));
           rm.textContent = "×";
           rm.addEventListener("click", () => {
             state.sheetSlots.splice(idx, 1);
             renderContactSheet();
           });
-          li.append(txt, rm);
+
+          li.append(indexEl, thumbWrap, nameEl, roleEl, rm);
           return li;
         });
         listEl.replaceChildren(...rows);
@@ -1583,17 +1755,55 @@
       const asset = state.assets.find((a) => a.asset_id === id);
       const li = document.createElement("li");
       li.className = "ia-queue-item";
-      const txt = document.createElement("span");
-      txt.textContent = (asset ? asset.title : id.slice(0, 12)) + "  ->  " + outExt;
+
+      const indexEl = document.createElement("span");
+      indexEl.className = "ia-slot-index";
+      indexEl.textContent = String(idx + 1).padStart(2, "0");
+
+      const thumbWrap = document.createElement("span");
+      thumbWrap.className = "ia-slot-thumb";
+      const cached = getCachedThumb(id);
+      if (cached) {
+        const img = document.createElement("img");
+        img.src = cached;
+        img.alt = asset ? asset.title : id;
+        thumbWrap.appendChild(img);
+      } else {
+        thumbWrap.textContent = "—";
+        fetchThumbDataUrl(id)
+          .then((uri) => {
+            if (!uri || !thumbWrap.isConnected) return;
+            const img = document.createElement("img");
+            img.src = uri;
+            img.alt = asset ? asset.title : id;
+            thumbWrap.replaceChildren(img);
+          })
+          .catch(() => {});
+      }
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "ia-slot-name";
+      nameEl.textContent = asset && asset.title ? asset.title : id.slice(0, 14);
+      nameEl.title = asset && asset.title ? asset.title : id;
+
+      const specEl = document.createElement("span");
+      specEl.className = "ia-queue-spec";
+      specEl.textContent =
+        asset && asset.width && asset.height
+          ? String(asset.width) + "×" + String(asset.height) + " · " + outExt
+          : outExt;
+
       const rm = document.createElement("button");
       rm.type = "button";
-      rm.className = "ia-btn ia-btn-ghost ia-btn-xs";
+      rm.className = "ia-btn ia-btn-ghost ia-btn-xs ia-slot-remove";
+      rm.setAttribute("aria-label", "Remove queued item " + String(idx + 1));
       rm.textContent = "×";
       rm.addEventListener("click", () => {
         state.batchQueueIds.splice(idx, 1);
         renderBatchQueue();
       });
-      li.append(txt, rm);
+
+      li.append(indexEl, thumbWrap, nameEl, specEl, rm);
       return li;
     });
     ul.replaceChildren(...rows);
@@ -1688,7 +1898,15 @@
       const name = document.createElement("span");
       name.className = "ia-tool-name";
       name.textContent = item.name;
-      top.append(name, makePill(item.badge, "ia-pill-mono"));
+      const meta = document.createElement("span");
+      meta.className = "ia-tool-meta";
+      const dot = document.createElement("span");
+      dot.className = "ia-meta-dot";
+      dot.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.textContent = item.badge;
+      meta.append(dot, label);
+      top.append(name, meta);
       const desc = document.createElement("div");
       desc.className = "ia-tool-desc";
       desc.textContent = item.desc;
@@ -1696,6 +1914,368 @@
       return card;
     });
     el.replaceChildren(...nodes);
+  }
+
+  /* ================= GLOBAL CUSTOM DROPDOWN (popover="auto") ================= */
+
+  let iaSelectSeq = 1;
+  const IA_CHEVRON_SVG =
+    '<svg class="ia-cselect-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+  const IA_CHECK_SVG =
+    '<svg class="ia-cselect-check" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
+
+  function iaSupportsAnchorPositioning() {
+    try {
+      return (
+        typeof CSS !== "undefined" &&
+        typeof CSS.supports === "function" &&
+        CSS.supports("position-area", "block-end") &&
+        CSS.supports("anchor-name", "--ia-test")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function iaPositionPopoverFallback(trigger, popover) {
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const gap = 4;
+    const minW = Math.max(rect.width, 136);
+    popover.style.minWidth = String(Math.round(minW)) + "px";
+    popover.style.maxWidth = String(Math.max(200, vw - margin * 2)) + "px";
+
+    const popRect = popover.getBoundingClientRect();
+    const popH = Math.min(popRect.height || 220, 260);
+    const popW = Math.max(popRect.width || minW, minW);
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openAbove = spaceBelow < popH + gap && spaceAbove > spaceBelow;
+    const top = openAbove
+      ? Math.max(margin, rect.top - popH - gap)
+      : Math.min(vh - popH - margin, rect.bottom + gap);
+    const left = Math.max(margin, Math.min(rect.left, vw - popW - margin));
+
+    popover.style.position = "fixed";
+    popover.style.inset = "auto";
+    popover.style.top = String(Math.round(top)) + "px";
+    popover.style.left = String(Math.round(left)) + "px";
+  }
+
+  function enhanceIaSelect(select) {
+    if (
+      !select ||
+      select.getAttribute("data-ia-select-enhanced") === "1" ||
+      select.multiple ||
+      select.size > 1 ||
+      !select.parentElement
+    ) {
+      return;
+    }
+    if (
+      typeof HTMLElement === "undefined" ||
+      !("showPopover" in HTMLElement.prototype) ||
+      !("hidePopover" in HTMLElement.prototype)
+    ) {
+      return;
+    }
+
+    select.setAttribute("data-ia-select-enhanced", "1");
+    const seq = iaSelectSeq++;
+    const popoverId = "ia-cselect-pop-" + String(seq);
+    const anchorName = "--ia-sel-" + String(seq);
+    const useCssAnchor = iaSupportsAnchorPositioning();
+
+    const wrap = document.createElement("div");
+    wrap.className = "ia-cselect-wrap";
+    if (select.classList.contains("ia-select-sm")) wrap.classList.add("ia-cselect-sm");
+    if (select.classList.contains("ia-ws-select")) wrap.classList.add("ia-cselect-ws");
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "ia-cselect-trigger";
+    trigger.setAttribute("role", "combobox");
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("aria-controls", popoverId);
+    if (useCssAnchor) trigger.style.setProperty("anchor-name", anchorName);
+
+    const valSpan = document.createElement("span");
+    valSpan.className = "ia-cselect-value";
+    trigger.appendChild(valSpan);
+    trigger.insertAdjacentHTML("beforeend", IA_CHEVRON_SVG);
+
+    const popover = document.createElement("div");
+    popover.id = popoverId;
+    popover.className = "ia-cselect-popover";
+    popover.setAttribute("popover", "auto");
+    popover.setAttribute("role", "listbox");
+    popover.tabIndex = -1;
+    if (useCssAnchor) {
+      popover.classList.add("is-anchored");
+      popover.style.setProperty("position-anchor", anchorName);
+    }
+
+    const parent = select.parentElement;
+    parent.insertBefore(wrap, select);
+    wrap.append(select, trigger, popover);
+
+    select.classList.add("ia-cselect-native");
+    select.tabIndex = -1;
+    select.setAttribute("aria-hidden", "true");
+
+    let activeIndex = -1;
+    let optionButtons = [];
+    let typeaheadBuf = "";
+    let typeaheadTimer = null;
+
+    function syncLabel() {
+      const opt =
+        (select.selectedOptions && select.selectedOptions[0]) ||
+        (select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null) ||
+        select.options[0];
+      const text = opt ? (opt.textContent || opt.label || "").trim() : "";
+      valSpan.textContent = text || "Select…";
+      trigger.disabled = select.disabled;
+      wrap.hidden = select.hidden;
+      const ariaLabel = select.getAttribute("aria-label");
+      if (ariaLabel) {
+        trigger.setAttribute("aria-label", ariaLabel);
+        popover.setAttribute("aria-label", ariaLabel);
+      }
+      optionButtons.forEach((btn) => {
+        const isSel = btn.dataset.value === select.value;
+        btn.setAttribute("aria-selected", isSel ? "true" : "false");
+        btn.classList.toggle("is-selected", isSel);
+      });
+    }
+
+    function setActive(idx, scroll) {
+      if (optionButtons.length === 0) {
+        activeIndex = -1;
+        return;
+      }
+      const clamped = Math.max(0, Math.min(idx, optionButtons.length - 1));
+      activeIndex = clamped;
+      optionButtons.forEach((btn, i) => {
+        const active = i === clamped;
+        btn.classList.toggle("is-active", active);
+        if (active) {
+          popover.setAttribute("aria-activedescendant", btn.id);
+          if (scroll !== false) btn.scrollIntoView({ block: "nearest" });
+        }
+      });
+    }
+
+    function moveActive(delta) {
+      if (optionButtons.length === 0) return;
+      let next = activeIndex;
+      for (let i = 0; i < optionButtons.length; i += 1) {
+        next = (next + delta + optionButtons.length) % optionButtons.length;
+        if (!optionButtons[next].disabled) {
+          setActive(next);
+          return;
+        }
+      }
+    }
+
+    function commit(val) {
+      const changed = select.value !== val;
+      select.value = val;
+      syncLabel();
+      try {
+        popover.hidePopover();
+      } catch {
+        // ignore
+      }
+      trigger.focus();
+      if (changed) {
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    function rebuild() {
+      const frag = document.createDocumentFragment();
+      optionButtons = [];
+      Array.from(select.options).forEach((opt, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = popoverId + "-opt-" + String(idx);
+        btn.className = "ia-cselect-option";
+        btn.setAttribute("role", "option");
+        btn.dataset.value = opt.value;
+        btn.disabled = opt.disabled;
+        const isSel = opt.value === select.value && opt.selected;
+        btn.setAttribute("aria-selected", isSel ? "true" : "false");
+        btn.classList.toggle("is-selected", isSel);
+
+        const lbl = document.createElement("span");
+        lbl.className = "ia-cselect-option-label";
+        lbl.textContent = (opt.textContent || opt.label || "").trim();
+        btn.appendChild(lbl);
+        btn.insertAdjacentHTML("beforeend", IA_CHECK_SVG);
+
+        btn.addEventListener("pointerenter", () => {
+          if (!btn.disabled) setActive(idx, false);
+        });
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          if (!btn.disabled) commit(opt.value);
+        });
+        optionButtons.push(btn);
+        frag.appendChild(btn);
+      });
+      popover.replaceChildren(frag);
+      syncLabel();
+    }
+
+    function open(initial) {
+      if (select.disabled) return;
+      rebuild();
+      try {
+        popover.showPopover();
+      } catch {
+        return;
+      }
+      if (!useCssAnchor) {
+        iaPositionPopoverFallback(trigger, popover);
+      } else {
+        const rect = trigger.getBoundingClientRect();
+        popover.style.minWidth = String(Math.max(Math.round(rect.width), 136)) + "px";
+      }
+      let idx = optionButtons.findIndex((b) => b.dataset.value === select.value && !b.disabled);
+      if (initial === "first") idx = optionButtons.findIndex((b) => !b.disabled);
+      else if (initial === "last") {
+        for (let i = optionButtons.length - 1; i >= 0; i -= 1) {
+          if (!optionButtons[i].disabled) {
+            idx = i;
+            break;
+          }
+        }
+      } else if (idx < 0) {
+        idx = optionButtons.findIndex((b) => !b.disabled);
+      }
+      setActive(idx);
+      popover.focus({ preventScroll: true });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (popover.matches(":popover-open")) {
+        try {
+          popover.hidePopover();
+        } catch {
+          // ignore
+        }
+      } else {
+        open();
+      }
+    });
+
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        open("first");
+      } else if (e.key === "End") {
+        e.preventDefault();
+        open("last");
+      }
+    });
+
+    popover.addEventListener("toggle", (e) => {
+      const isOpen = e.newState === "open";
+      trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      wrap.classList.toggle("is-open", isOpen);
+      if (isOpen && !useCssAnchor) iaPositionPopoverFallback(trigger, popover);
+    });
+
+    popover.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        moveActive(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        moveActive(-1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        const first = optionButtons.findIndex((b) => !b.disabled);
+        if (first >= 0) setActive(first);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        for (let i = optionButtons.length - 1; i >= 0; i -= 1) {
+          if (!optionButtons[i].disabled) {
+            setActive(i);
+            break;
+          }
+        }
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        const btn = optionButtons[activeIndex];
+        if (btn && !btn.disabled) commit(btn.dataset.value || "");
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          popover.hidePopover();
+        } catch {
+          // ignore
+        }
+        trigger.focus();
+      } else if (e.key === "Tab") {
+        try {
+          popover.hidePopover();
+        } catch {
+          // ignore
+        }
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        typeaheadBuf += e.key.toLowerCase();
+        if (typeaheadTimer) window.clearTimeout(typeaheadTimer);
+        typeaheadTimer = window.setTimeout(() => {
+          typeaheadBuf = "";
+        }, 500);
+        const matchIdx = optionButtons.findIndex(
+          (b) => !b.disabled && (b.textContent || "").trim().toLowerCase().startsWith(typeaheadBuf)
+        );
+        if (matchIdx >= 0) setActive(matchIdx);
+      }
+    });
+
+    select.addEventListener("change", syncLabel);
+
+    const valDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    if (valDesc && valDesc.get && valDesc.set) {
+      Object.defineProperty(select, "value", {
+        configurable: true,
+        get() {
+          return valDesc.get.call(this);
+        },
+        set(v) {
+          valDesc.set.call(this, v);
+          syncLabel();
+        },
+      });
+    }
+
+    const mo = new MutationObserver(() => rebuild());
+    mo.observe(select, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["disabled", "hidden", "aria-label"],
+    });
+
+    rebuild();
+  }
+
+  function initImageAirCustomSelects() {
+    document.querySelectorAll("select").forEach(enhanceIaSelect);
   }
 
   /* ================= HOST BRIDGE & INIT ================= */
@@ -1791,6 +2371,7 @@
     bindTabs();
     bindDialogs();
     bindMarkupCanvas();
+    initImageAirCustomSelects();
     activateTab("tab-library", false);
 
     renderToolCards("tools-active-grid", ACTIVE_TOOLS_META);

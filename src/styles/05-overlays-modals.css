@@ -1129,44 +1129,41 @@
   }
 }
 
-.rail-mode-pop-title {
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-bottom: 8px;
-}
-
-.rail-mode-pop-desc {
-  margin: 8px 0 0;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
-.rail-mode-pop-divider {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 10px 0 8px;
-}
-
-.rail-mode-pop-metrics {
-  display: flex;
+.rail-telemetry-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+  gap: 0;
 }
 
-.rail-mode-metric-val {
-  font-family: var(--font-mono);
+.rail-telemetry-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 8px;
+}
+
+.rail-telemetry-kpi + .rail-telemetry-kpi {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.rail-telemetry-kpi-val {
+  font-family: var(--font-display);
+  font-size: 17px;
   font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
+  line-height: 1.2;
 }
 
-.rail-mode-metric-sep {
-  opacity: 0.5;
+.rail-telemetry-kpi-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .appearance-hint {

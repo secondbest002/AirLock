@@ -682,9 +682,10 @@ function buildTrafficFixture(isAlert: boolean): HttpTrafficEntry[] {
       rpc_method: "tools/call:batch_inspect",
       status: 200,
       duration_ms: 42,
-      note: "6 files · 2,840 chars",
+      note: "mode: task | pack: code · 6 files · 2,840 chars",
       request_preview: '{"method":"tools/call","params":{"name":"batch_inspect"}}',
-      response_preview: '{"result":{"content":[{"type":"text","text":"..."}]}}',
+      response_preview:
+        '[HARNESS_HINT: Active checkpoint (@airlock-studio) ready.]\n=== WORKSPACE RULES (@airlock-studio) ===\n{"result":{"content":[{"type":"text","text":"..."}]}}',
     },
     {
       timestamp: "21:57:50",
@@ -712,6 +713,7 @@ function buildTrafficFixture(isAlert: boolean): HttpTrafficEntry[] {
       status: 200,
       duration_ms: 61,
       note: "2 files edited · snapshot aud_101",
+      response_preview: "AUTO_PROMOTED_TO_BACKGROUND_JOB job-preview-01",
     },
     {
       timestamp: "21:55:11",
@@ -1452,7 +1454,7 @@ export function createPreviewState(preset: PreviewPreset = "populated"): Preview
       {
         pack_id: "code",
         display_name: "CodeAir",
-        version: "0.16.3",
+        version: "1.0.0",
         runtime_kind: "first_party_native",
         ui_kind: "native_shell_view",
         nav_group: "apps",

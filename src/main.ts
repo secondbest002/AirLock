@@ -81,6 +81,7 @@ import {
   openInstallPluginModal,
   renderPluginsView,
 } from "./views/plugins";
+import { initGlobalCustomSelects } from "./components/custom-select";
 import { initPackHost, openPackApp, renderPackHostView } from "./views/pack-host";
 import { initWorkspaceView, renderWorkspaceView } from "./views/workspace";
 
@@ -864,6 +865,7 @@ async function init(): Promise<void> {
   initCodeAirView(getSnap, renderSnapshot, refreshDashboard);
   initAuditView(getSnap, refreshDashboard);
   initAutomationsView(getSnap, renderSnapshot);
+  initGlobalCustomSelects();
 
   document.addEventListener("keydown", (e) => {
     const tabMap: Record<string, string> = isFullMode()

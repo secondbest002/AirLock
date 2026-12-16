@@ -237,42 +237,50 @@ function buildTrafficRow(item: HttpTrafficEntry): HTMLTableRowElement {
 
   const tdNote = document.createElement("td");
   tdNote.className = "traffic-note-cell";
+  const noteWrap = document.createElement("div");
+  noteWrap.className = "traffic-note-wrap";
   const noteSpan = document.createElement("span");
+  noteSpan.className = "traffic-note-text";
   noteSpan.textContent = item.note;
-  tdNote.appendChild(noteSpan);
+  noteSpan.title = item.note;
+  noteWrap.appendChild(noteSpan);
 
   const preview = item.response_preview ?? "";
-  const badges: Array<{ label: string; cls: string; title: string }> = [];
+  const badges: Array<{ label: string; tone: "primary" | "muted" | "warn"; title: string }> = [];
   if (preview.includes("[HARNESS_HINT:")) {
     badges.push({
       label: "HARNESS",
-      cls: "status-online",
+      tone: "primary",
       title: "WebMCP Session Harness injected a steering hint",
     });
   }
   if (preview.includes("=== WORKSPACE RULES")) {
     badges.push({
       label: "RULES",
-      cls: "status-online",
+      tone: "muted",
       title: "Workspace GEMINI.md rules injected automatically",
     });
   }
   if (preview.includes("AUTO_PROMOTED_TO_BACKGROUND_JOB")) {
     badges.push({
       label: "AUTO-JOB",
-      cls: "status-warn",
+      tone: "warn",
       title: "Slow execution auto-promoted to background JobManager",
     });
   }
-  for (const b of badges) {
-    const tag = document.createElement("span");
-    tag.className = `status-dot ${b.cls}`;
-    tag.style.marginLeft = "6px";
-    tag.style.fontSize = "10px";
-    tag.textContent = b.label;
-    tag.title = b.title;
-    tdNote.appendChild(tag);
+  if (badges.length > 0) {
+    const badgeGroup = document.createElement("span");
+    badgeGroup.className = "traffic-meta-badges";
+    for (const b of badges) {
+      const tag = document.createElement("span");
+      tag.className = `traffic-meta-tag traffic-meta-tag-${b.tone}`;
+      tag.textContent = b.label;
+      tag.title = b.title;
+      badgeGroup.appendChild(tag);
+    }
+    noteWrap.appendChild(badgeGroup);
   }
+  tdNote.appendChild(noteWrap);
 
   tr.append(tdTime, tdMethod, tdRpc, tdStatus, tdDur, tdNote);
   return tr;
