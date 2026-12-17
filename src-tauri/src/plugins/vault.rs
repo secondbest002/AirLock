@@ -1,9 +1,12 @@
 use super::doctor::preview_plugin_update_pinned;
-use super::install::{apply_plugin_update, cancel_staging};
+use super::install::{
+    apply_plugin_update, cancel_staging, inspect_plugin_source_pinned, PluginSourcePin,
+};
 use super::manifest::{
-    check_plugin_compatibility, normalize_update_policy, validate_git_url,
+    check_plugin_compatibility, normalize_update_policy, sanitize_plugin_slug, validate_git_url,
     validate_plugin_id_segment, InstalledPluginRecord, PluginCompatibility,
-    PluginCompatibilityStatus, CURRENT_AIRLOCK_VERSION, CURRENT_PACK_API_VERSION,
+    PluginCompatibilityStatus, PluginInstallPreview, VaultSourceConfig, CURRENT_AIRLOCK_VERSION,
+    CURRENT_PACK_API_VERSION,
 };
 use crate::plugin_scanner::ScanSeverity;
 use crate::state::AppState;
@@ -713,4 +716,284 @@ pub async fn check_and_apply_vault_updates(
         vaults_checked: registries.len(),
         items,
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultCatalogSnapshot {
+    pub sources: Vec<VaultSourceConfig>,
+    pub entries: Vec<VaultCatalogEntryView>,
+    pub offline: bool,
+    pub host_version: String,
+    pub host_pack_api_version: u32,
+}
+
+pub async fn list_vault_catalog(state: &AppState) -> VaultCatalogSnapshot {
+    let (sources, installed) = {
+        let cfg = state.config.read().await;
+        (cfg.vault_sources.clone(), cfg.installed_plugins.clone())
+    };
+    let mut entries = Vec::new();
+    for src in sources.iter().filter(|s| s.enabled) {
+        if let Some(reg) = read_cached_vault_registry(state, &src.id) {
+            entries.extend(build_vault_catalog_views_for_host(
+                &src.id,
+                &reg,
+                &installed,
+            ));
+        }
+    }
+    VaultCatalogSnapshot {
+        sources,
+        entries,
+        offline: false,
+        host_version: CURRENT_AIRLOCK_VERSION.to_string(),
+        host_pack_api_version: CURRENT_PACK_API_VERSION,
+    }
+}
+
+pub async fn refresh_vaults(
+    state: &AppState,
+    vault_id: Option<&str>,
+) -> Result<VaultCatalogSnapshot, String> {
+    let target_ids: Vec<String> = {
+        let cfg = state.config.read().await;
+        if let Some(vid) = vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            vec![vid.to_string()]
+        } else {
+            cfg.vault_sources
+                .iter()
+                .filter(|v| v.enabled)
+                .map(|v| v.id.clone())
+                .collect()
+        }
+    };
+
+    let mut offline = false;
+    let mut first_err: Option<String> = None;
+    for vid in &target_ids {
+        let source = {
+            let cfg = state.config.read().await;
+            cfg.vault_sources.iter().find(|v| v.id == *vid).cloned()
+        };
+        let Some(src) = source else {
+            continue;
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(VAULT_HTTP_TIMEOUT_SECS))
+            .build()
+            .map_err(|e| format!("Gagal membuat HTTP client Vault: {e}"))?;
+        match fetch_vault_registry_http(&client, &src.registry_url, src.last_etag.as_deref()).await
+        {
+            Ok(VaultFetchOutcome::NotModified) => {
+                {
+                    let mut cfg = state.config.write().await;
+                    if let Some(item) = cfg.vault_sources.iter_mut().find(|v| v.id == *vid) {
+                        item.last_checked_at = Some(Utc::now().to_rfc3339());
+                    }
+                }
+                state.save_config_state().await;
+            }
+            Ok(VaultFetchOutcome::Updated { registry, etag }) => {
+                write_cached_vault_registry(state, vid, &registry)?;
+                {
+                    let mut cfg = state.config.write().await;
+                    if let Some(item) = cfg.vault_sources.iter_mut().find(|v| v.id == *vid) {
+                        item.last_etag = etag;
+                        item.last_checked_at = Some(Utc::now().to_rfc3339());
+                    }
+                }
+                state.save_config_state().await;
+            }
+            Err(err) => {
+                offline = true;
+                if read_cached_vault_registry(state, vid).is_none() && first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+
+    let mut snap = list_vault_catalog(state).await;
+    snap.offline = offline;
+    if snap.entries.is_empty() {
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+    }
+    Ok(snap)
+}
+
+pub async fn stage_install_from_vault(
+    state: &AppState,
+    vault_id: &str,
+    entry_id: &str,
+) -> Result<PluginInstallPreview, String> {
+    let vid = vault_id.trim();
+    let eid = entry_id.trim();
+    if vid.is_empty() || eid.is_empty() {
+        return Err("vault_id dan entry_id tidak boleh kosong.".to_string());
+    }
+    let reg = match read_cached_vault_registry(state, vid) {
+        Some(r) => r,
+        None => refresh_vault_source(state, vid).await?,
+    };
+    let entry = reg
+        .entries
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(eid))
+        .ok_or_else(|| format!("Entry Vault '{eid}' tidak ditemukan di '{vid}'."))?;
+
+    let compat = check_plugin_compatibility(
+        entry.compatibility.as_ref(),
+        CURRENT_AIRLOCK_VERSION,
+        CURRENT_PACK_API_VERSION,
+    );
+    if !compat.compatible {
+        return Err(format!(
+            "Plugin '{}' tidak kompatibel dengan Airlock v{}: {}",
+            entry.name,
+            CURRENT_AIRLOCK_VERSION,
+            compat.reasons.join("; ")
+        ));
+    }
+
+    let pin = PluginSourcePin {
+        git_tag: entry.source.git_tag.as_deref(),
+        expected_commit_sha: entry.source.commit_sha.as_deref(),
+        vault_id: Some(vid),
+        vault_entry_id: Some(&entry.id),
+        update_policy_default: Some(&entry.update_policy_default),
+    };
+    inspect_plugin_source_pinned(
+        state,
+        &entry.source.source_type,
+        &entry.source.repo_url,
+        entry.source.subdir.as_deref(),
+        pin,
+    )
+    .await
+}
+
+pub async fn set_plugin_update_policy(
+    state: &AppState,
+    plugin_id: &str,
+    policy: &str,
+) -> Result<(), String> {
+    let normalized = normalize_update_policy(policy);
+    {
+        let mut cfg = state.config.write().await;
+        let rec = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == plugin_id)
+            .ok_or_else(|| format!("Plugin '{plugin_id}' tidak ditemukan."))?;
+        if rec
+            .dev_override_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            rec.update_policy = "manual".to_string();
+        } else {
+            rec.update_policy = normalized.to_string();
+        }
+    }
+    state.save_config_state().await;
+    Ok(())
+}
+
+pub async fn set_plugin_dev_override(
+    state: &AppState,
+    plugin_id: &str,
+    local_path: Option<&str>,
+) -> Result<(), String> {
+    let cleaned = local_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref path_str) = cleaned {
+        let p = PathBuf::from(path_str);
+        if !p.is_dir() {
+            return Err(format!(
+                "Folder dev override tidak ditemukan atau bukan direktori: '{path_str}'"
+            ));
+        }
+    }
+    {
+        let mut cfg = state.config.write().await;
+        let rec = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == plugin_id)
+            .ok_or_else(|| format!("Plugin '{plugin_id}' tidak ditemukan."))?;
+        rec.dev_override_path = cleaned.clone();
+        if cleaned.is_some() {
+            rec.update_policy = "manual".to_string();
+        }
+    }
+    state.save_config_state().await;
+    Ok(())
+}
+
+pub async fn upsert_vault_source(
+    state: &AppState,
+    id: Option<&str>,
+    display_name: &str,
+    registry_url: &str,
+    enabled: Option<bool>,
+) -> Result<Vec<VaultSourceConfig>, String> {
+    let name = display_name.trim();
+    if name.is_empty() {
+        return Err("Nama Vault tidak boleh kosong.".to_string());
+    }
+    let validated_url = validate_vault_registry_url(registry_url)?;
+    let target_id = id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| sanitize_plugin_slug(name).replace('_', "-"));
+    validate_plugin_id_segment(&target_id)?;
+
+    let sources = {
+        let mut cfg = state.config.write().await;
+        if let Some(existing) = cfg.vault_sources.iter_mut().find(|v| v.id == target_id) {
+            existing.display_name = name.to_string();
+            if existing.registry_url != validated_url {
+                existing.registry_url = validated_url;
+                existing.last_etag = None;
+            }
+            if let Some(en) = enabled {
+                existing.enabled = en;
+            }
+        } else {
+            cfg.vault_sources.push(VaultSourceConfig {
+                id: target_id,
+                display_name: name.to_string(),
+                registry_url: validated_url,
+                enabled: enabled.unwrap_or(true),
+                last_etag: None,
+                last_checked_at: None,
+            });
+        }
+        cfg.vault_sources.clone()
+    };
+    state.save_config_state().await;
+    Ok(sources)
+}
+
+pub async fn remove_vault_source(
+    state: &AppState,
+    vault_id: &str,
+) -> Result<Vec<VaultSourceConfig>, String> {
+    let vid = vault_id.trim();
+    let sources = {
+        let mut cfg = state.config.write().await;
+        let before = cfg.vault_sources.len();
+        cfg.vault_sources.retain(|v| v.id != vid);
+        if cfg.vault_sources.len() == before {
+            return Err(format!("Sumber Vault '{vid}' tidak ditemukan."));
+        }
+        cfg.vault_sources.clone()
+    };
+    state.save_config_state().await;
+    Ok(sources)
 }

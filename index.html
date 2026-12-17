@@ -1241,45 +1241,108 @@
                 </details>
               </section>
 
-              <!-- SUBTAB 3: INSTALLED PLUGINS -->
+              <!-- SUBTAB 3: PLUGINS & AIRLOCK VAULT -->
               <section class="subpanel" role="tabpanel" data-subpanel-group="hub" data-subpanel-key="plugins" hidden>
                 <div class="subpanel-section">
                   <div class="section-hdr-row">
                     <div>
-                      <h2 class="card-heading">Installed Plugins (Agent Plugins 1.0.0)</h2>
-                      <p class="card-desc">Integrated plugin bundles (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) with 2-step Security Review &amp; DPAPI secrets.</p>
+                      <h2 class="card-heading">Plugins &amp; Airlock Vault</h2>
+                      <p class="card-desc">Decoupled plugin bundles (<code class="md-inline-code">plugin.json</code> + <code class="md-inline-code">mcp.json</code> + <code class="md-inline-code">skills/</code>) with pinned SHA verification, atomic swap rollback, and DPAPI secrets.</p>
                     </div>
                     <div class="btn-row">
+                      <button id="btn-check-vault-updates" type="button" class="btn btn-secondary btn-xs">Check Updates</button>
                       <button id="btn-scan-plugins-security" type="button" class="btn btn-secondary btn-xs">Security Scan</button>
                       <button id="btn-run-plugin-doctor" type="button" class="btn btn-secondary btn-xs">Plugin Doctor</button>
                     </div>
                   </div>
-                  <div id="bundled-packs-strip" class="bundled-packs-strip" hidden></div>
+
+                  <div class="vault-nav-bar">
+                    <div class="vault-segmented" role="tablist" aria-label="Plugins and Vault views">
+                      <button type="button" role="tab" class="vault-seg-btn active" data-vault-subview="installed" aria-selected="true">Installed</button>
+                      <button type="button" role="tab" class="vault-seg-btn" data-vault-subview="catalog" aria-selected="false">Vault Catalog</button>
+                      <button type="button" role="tab" class="vault-seg-btn" data-vault-subview="sources" aria-selected="false">Sources</button>
+                    </div>
+                    <span id="vault-sync-status" class="vault-sync-status mono-cell">Vault cache ready</span>
+                  </div>
+
                   <div id="plugin-diagnostics-drawer" class="plugin-diagnostics-drawer" hidden></div>
-                  <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
-                    <table class="traffic-table hub-table hub-table-plugins">
-                      <colgroup>
-                        <col class="col-plg-name" />
-                        <col class="col-plg-assets" />
-                        <col class="col-plg-secrets" />
-                        <col class="col-plg-status" />
-                        <col class="col-plg-act" />
-                      </colgroup>
-                      <thead>
-                        <tr>
-                          <th scope="col">Plugin</th>
-                          <th scope="col">Assets &amp; Runtime</th>
-                          <th scope="col">Secrets</th>
-                          <th scope="col">Status</th>
-                          <th scope="col" class="col-align-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody id="plugins-body">
-                        <tr>
-                          <td colspan="5" class="traffic-empty">No Agent Plugins installed yet.</td>
-                        </tr>
-                      </tbody>
-                    </table>
+
+                  <!-- SUB-VIEW 1: INSTALLED PLUGINS -->
+                  <div id="plugins-subview-installed">
+                    <div id="bundled-packs-strip" class="bundled-packs-strip" hidden></div>
+                    <div class="traffic-table-wrap hub-table-wrap" tabindex="0" role="region" aria-label="Installed plugins">
+                      <table class="traffic-table hub-table hub-table-plugins">
+                        <colgroup>
+                          <col class="col-plg-name" />
+                          <col class="col-plg-assets" />
+                          <col class="col-plg-secrets" />
+                          <col class="col-plg-status" />
+                          <col class="col-plg-act" />
+                        </colgroup>
+                        <thead>
+                          <tr>
+                            <th scope="col">Plugin</th>
+                            <th scope="col">Assets &amp; Runtime</th>
+                            <th scope="col">Secrets</th>
+                            <th scope="col">Policy &amp; Status</th>
+                            <th scope="col" class="col-align-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody id="plugins-body">
+                          <tr>
+                            <td colspan="5" class="traffic-empty">No Agent Plugins installed yet.</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- SUB-VIEW 2: VAULT CATALOG -->
+                  <div id="plugins-subview-catalog" hidden>
+                    <div class="vault-catalog-toolbar">
+                      <div id="vault-filter-chips" class="vault-chip-row" role="group" aria-label="Filter Vault entries">
+                        <button type="button" class="vault-chip active" data-vault-filter="all" aria-pressed="true">All</button>
+                        <button type="button" class="vault-chip" data-vault-filter="pack" aria-pressed="false">Packs</button>
+                        <button type="button" class="vault-chip" data-vault-filter="mcp-plugin" aria-pressed="false">MCP Plugins</button>
+                        <button type="button" class="vault-chip" data-vault-filter="skill-pack" aria-pressed="false">Skill Packs</button>
+                        <button type="button" class="vault-chip" data-vault-filter="updates" aria-pressed="false">Updates</button>
+                      </div>
+                      <input id="vault-catalog-search" type="search" class="hub-tools-search-input vault-search-input" placeholder="Search Vault catalog..." aria-label="Search Vault catalog" />
+                    </div>
+                    <div id="vault-catalog-grid" class="vault-catalog-grid">
+                      <div class="vault-empty-state">Click Refresh or switch to Vault Catalog to load entries.</div>
+                    </div>
+                  </div>
+
+                  <!-- SUB-VIEW 3: VAULT SOURCES -->
+                  <div id="plugins-subview-sources" hidden>
+                    <div class="vault-sources-grid">
+                      <div class="vault-source-panel">
+                        <div class="section-hdr-row">
+                          <div>
+                            <h3 class="vault-panel-title">Configured Vault Sources</h3>
+                            <p class="card-desc">Zero-auth HTTPS registries with ETag/304 conditional caching and offline fallback.</p>
+                          </div>
+                          <button id="btn-refresh-vaults" type="button" class="btn btn-primary btn-xs">Refresh All</button>
+                        </div>
+                        <div id="vault-sources-list" class="vault-sources-list"></div>
+                      </div>
+                      <div class="vault-source-panel">
+                        <h3 class="vault-panel-title">Add Vault Source</h3>
+                        <p class="card-desc">Register a public <code class="md-inline-code">registry.json</code> HTTPS URL.</p>
+                        <form id="vault-add-source-form" class="vault-source-form">
+                          <div class="form-group">
+                            <label for="vault-src-name">Display Name</label>
+                            <input id="vault-src-name" type="text" placeholder="e.g. Airlock Community Vault" required />
+                          </div>
+                          <div class="form-group">
+                            <label for="vault-src-url">Registry URL</label>
+                            <input id="vault-src-url" type="url" class="mono-input" placeholder="https://raw.githubusercontent.com/.../registry.json" required />
+                          </div>
+                          <button type="submit" class="btn btn-primary btn-xs">Add Source</button>
+                        </form>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>

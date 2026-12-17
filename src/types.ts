@@ -433,6 +433,11 @@ export interface PluginSummary {
   ui_icon?: string | null;
   ui_entry?: string | null;
   ui_nav_group?: string | null;
+  source_subdir?: string | null;
+  vault_id?: string | null;
+  pinned_tag?: string | null;
+  update_policy?: "auto" | "notify" | "manual" | string;
+  dev_override_path?: string | null;
 }
 
 export interface PackToolCallResult {
@@ -476,6 +481,102 @@ export interface PluginInstallPreview {
   required_secrets: string[];
   warnings: string[];
   security_scan?: SecurityScanReport | null;
+  compatibility?: PluginCompatibilityStatus | null;
+}
+
+export interface PluginCompatibility {
+  min_airlock_version?: string | null;
+  pack_api_version?: number | null;
+}
+
+export interface PluginCompatibilityStatus {
+  compatible: boolean;
+  reasons: string[];
+}
+
+export interface SkillCollisionWarning {
+  skill_name: string;
+  shadowed_by_scope: string;
+  shadowed_by_source: string;
+}
+
+export interface VaultSourceConfig {
+  id: string;
+  display_name: string;
+  registry_url: string;
+  enabled: boolean;
+  last_etag?: string | null;
+  last_checked_at?: string | null;
+}
+
+export interface VaultEntrySource {
+  type: string;
+  repo_url: string;
+  subdir?: string | null;
+  git_tag?: string | null;
+  commit_sha?: string | null;
+  archive_url?: string | null;
+  archive_sha256?: string | null;
+}
+
+export interface VaultRegistryEntry {
+  id: string;
+  kind: "pack" | "mcp-plugin" | "skill-pack" | string;
+  maintainer_tier: "first-party" | "curated-upstream" | string;
+  name: string;
+  description: string;
+  license?: string | null;
+  tags: string[];
+  source: VaultEntrySource;
+  compatibility?: PluginCompatibility | null;
+  update_policy_default: string;
+  est_disk_mb?: number | null;
+}
+
+export interface VaultCatalogEntryView {
+  vault_id: string;
+  entry: VaultRegistryEntry;
+  compatibility_status: PluginCompatibilityStatus;
+  installed_plugin_id?: string | null;
+  installed_version?: string | null;
+  installed_ref?: string | null;
+  update_available: boolean;
+}
+
+export interface VaultCatalogSnapshot {
+  sources: VaultSourceConfig[];
+  entries: VaultCatalogEntryView[];
+  offline: boolean;
+  host_version: string;
+  host_pack_api_version: number;
+}
+
+export interface VaultUpdateCheckItem {
+  plugin_id: string;
+  plugin_name: string;
+  vault_id: string;
+  vault_entry_id: string;
+  current_version: string;
+  latest_tag?: string | null;
+  current_sha?: string | null;
+  latest_sha?: string | null;
+  effective_policy: string;
+  action: string;
+  detail?: string | null;
+}
+
+export interface VaultUpdateCheckReport {
+  checked_at: string;
+  vaults_checked: number;
+  items: VaultUpdateCheckItem[];
+}
+
+export interface PluginUpdateApplyResult {
+  plugin_id: string;
+  previous_version: string;
+  next_version: string;
+  runtime_synced: boolean;
+  skill_collisions: SkillCollisionWarning[];
 }
 
 export interface DownstreamMcpConfigInput {

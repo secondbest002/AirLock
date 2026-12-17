@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DashboardSnapshot, DownstreamMcpSummary, PluginSummary } from "../types";
+import type {
+  DashboardSnapshot,
+  DownstreamMcpSummary,
+  PluginSummary,
+  VaultCatalogEntryView,
+  VaultCatalogSnapshot,
+} from "../types";
 
 const invokeMock = vi.fn();
 
@@ -14,9 +20,13 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 import { renderDownstreamMcps } from "../views/bridge/downstream";
 import {
   estimateSelectedExtrasMb,
+  filterVaultCatalogEntries,
   formatBytesCompact,
+  formatCompatibilityLabel,
   formatRuntimeStatusBadge,
+  formatVaultSyncLabel,
   renderPluginsView,
+  renderVaultCatalogUi,
 } from "../views/plugins";
 
 function setupPluginsDom(): void {
@@ -317,6 +327,171 @@ describe("Blueprint 24 Phase 2 — Isolated Runtime, Extras & True Purge UI", ()
     expect(invokeMock).toHaveBeenCalledWith("sync_plugin_runtime", {
       pluginId: "plg_nb_downstream",
       extras: [],
+    });
+    expect(onSnapshot).toHaveBeenCalledWith(updatedSnap);
+  });
+});
+
+describe("Blueprint 22 Phase 4 — Vault Catalog UI, Policy & Dev Override Flow", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    setupPluginsDom();
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `
+        <span id="vault-sync-status"></span>
+        <div id="vault-catalog-grid"></div>
+      `
+    );
+  });
+
+  function makeVaultSnapshot(offline = false): VaultCatalogSnapshot {
+    const entries: VaultCatalogEntryView[] = [
+      {
+        vault_id: "airlock-official",
+        entry: {
+          id: "airlock-notebook",
+          kind: "pack",
+          maintainer_tier: "first-party",
+          name: "NotebookAir",
+          description: "Notebook research pack",
+          tags: ["pack"],
+          source: {
+            type: "git",
+            repo_url: "https://github.com/secondbest002/airlock-notebook",
+            git_tag: "v1.3.0",
+            commit_sha: "9f3c21a8e4b09f3c21a8e4b09f3c21a8e4b09f3c",
+          },
+          update_policy_default: "notify",
+          est_disk_mb: 42,
+        },
+        compatibility_status: { compatible: true, reasons: [] },
+        installed_plugin_id: "plg_notebook_1",
+        installed_version: "1.2.0",
+        installed_ref: "7f8a16a",
+        update_available: true,
+      },
+      {
+        vault_id: "airlock-official",
+        entry: {
+          id: "airlock-future",
+          kind: "mcp-plugin",
+          maintainer_tier: "curated-upstream",
+          name: "Future Inspector",
+          description: "Requires newer Airlock",
+          tags: ["debug"],
+          source: {
+            type: "git",
+            repo_url: "https://github.com/secondbest002/airlock-future",
+            git_tag: "v2.0.0",
+            commit_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          },
+          compatibility: { min_airlock_version: "2.0.0", pack_api_version: 2 },
+          update_policy_default: "notify",
+          est_disk_mb: 18,
+        },
+        compatibility_status: {
+          compatible: false,
+          reasons: ["Requires Airlock >= 2.0.0"],
+        },
+        installed_plugin_id: null,
+        installed_version: null,
+        installed_ref: null,
+        update_available: false,
+      },
+    ];
+
+    return {
+      sources: [
+        {
+          id: "airlock-official",
+          display_name: "Airlock Official Vault",
+          registry_url: "https://raw.githubusercontent.com/secondbest002/airlock-vault/main/registry.json",
+          enabled: true,
+          last_etag: "\"abc123\"",
+          last_checked_at: "2026-12-17T14:00:00Z",
+        },
+      ],
+      entries,
+      offline,
+      host_version: "1.4.2",
+      host_pack_api_version: 1,
+    };
+  }
+
+  it("filters Vault catalog entries by kind, updates, and search query", () => {
+    const snap = makeVaultSnapshot(false);
+    expect(filterVaultCatalogEntries(snap.entries, "all", "").length).toBe(2);
+    expect(filterVaultCatalogEntries(snap.entries, "pack", "").map((e) => e.entry.id)).toEqual([
+      "airlock-notebook",
+    ]);
+    expect(filterVaultCatalogEntries(snap.entries, "updates", "").map((e) => e.entry.id)).toEqual([
+      "airlock-notebook",
+    ]);
+    expect(filterVaultCatalogEntries(snap.entries, "all", "future").map((e) => e.entry.id)).toEqual([
+      "airlock-future",
+    ]);
+    expect(formatCompatibilityLabel(snap.entries[1])).toBe("Requires Airlock >= 2.0.0");
+  });
+
+  it("renders Vault Catalog offline fallback status and disables incompatible install actions", () => {
+    const offlineSnap = makeVaultSnapshot(true);
+    expect(formatVaultSyncLabel(offlineSnap)).toContain("Offline Cache");
+
+    renderVaultCatalogUi(offlineSnap);
+    const statusText = document.getElementById("vault-sync-status")?.textContent ?? "";
+    expect(statusText).toContain("Offline Cache");
+
+    const grid = document.getElementById("vault-catalog-grid")!;
+    const cards = grid.querySelectorAll(".vault-card");
+    expect(cards.length).toBe(2);
+
+    const incompatCard = grid.querySelector('[data-vault-entry-id="airlock-future"]')!;
+    expect(incompatCard.classList.contains("is-incompatible")).toBe(true);
+    expect(incompatCard.textContent).toContain("Requires Airlock >= 2.0.0");
+    const incompatBtn = incompatCard.querySelector("button") as HTMLButtonElement;
+    expect(incompatBtn.disabled).toBe(true);
+  });
+
+  it("locks update policy selector to Manual when dev_override_path is active and invokes set_plugin_update_policy", async () => {
+    const devPlg = makePluginSummary({
+      id: "plg_dev_1",
+      name: "airlock-image",
+      dev_override_path: "D:/Projects/airlock-image",
+      update_policy: "manual",
+    });
+    const normalPlg = makePluginSummary({
+      id: "plg_norm_1",
+      name: "airlock-notebook",
+      dev_override_path: null,
+      update_policy: "notify",
+    });
+
+    const updatedSnap = makeSnapshot([devPlg, { ...normalPlg, update_policy: "auto" }]);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "set_plugin_update_policy") return updatedSnap;
+      return { runtime_bytes: 0, cache_bytes: 0, total_bytes: 0 };
+    });
+
+    const onSnapshot = vi.fn();
+    renderPluginsView(makeSnapshot([devPlg, normalPlg]), onSnapshot);
+
+    const selects = Array.from(
+      document.querySelectorAll<HTMLSelectElement>("select.vault-policy-select")
+    );
+    expect(selects.length).toBe(2);
+    expect(selects[0].disabled).toBe(true);
+    expect(selects[0].value).toBe("manual");
+    expect(document.body.textContent).toContain("Dev Override");
+
+    expect(selects[1].disabled).toBe(false);
+    selects[1].value = "auto";
+    selects[1].dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(invokeMock).toHaveBeenCalledWith("set_plugin_update_policy", {
+      pluginId: "plg_norm_1",
+      policy: "auto",
     });
     expect(onSnapshot).toHaveBeenCalledWith(updatedSnap);
   });

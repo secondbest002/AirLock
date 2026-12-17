@@ -20,6 +20,7 @@ import type {
   PluginRuntimeExtra,
   PluginRuntimeSyncResult,
   PluginSummary,
+  PluginUpdateApplyResult,
   PluginUpdatePreview,
   ScanSeverity,
   SecurityScanReport,
@@ -27,13 +28,23 @@ import type {
   SkillDraftRecord,
   SkillScope,
   SkillSummary,
+  VaultCatalogEntryView,
+  VaultCatalogSnapshot,
+  VaultSourceConfig,
+  VaultUpdateCheckReport,
 } from "../types";
 
 type SkillFilter = "all" | SkillScope;
+export type VaultSubView = "installed" | "catalog" | "sources";
+export type VaultCatalogFilter = "all" | "pack" | "mcp-plugin" | "skill-pack" | "updates";
 
 let skillFilter: SkillFilter = "all";
 let skillSearchQuery = "";
 let sourceMode: "local" | "git" = "local";
+let vaultCatalogFilter: VaultCatalogFilter = "all";
+let vaultSearchQuery = "";
+let cachedVaultCatalog: VaultCatalogSnapshot | null = null;
+let vaultCatalogLoading = false;
 
 function formatPluginSourceTag(source: string): string {
   const trimmed = source.trim().toLowerCase();
@@ -141,6 +152,32 @@ export async function runPluginUpdatePreviewUi(pluginId: string): Promise<void> 
           onClose: () => {
             closeDiagnosticsDrawer();
           },
+          onApply: async (allowCriticalOverride: boolean) => {
+            const stagingId = preview.staging_id;
+            if (!stagingId) return;
+            try {
+              const applied = await invoke<PluginUpdateApplyResult>("apply_plugin_update", {
+                pluginId: preview.plugin_id,
+                stagingId,
+                allowCriticalOverride,
+              });
+              activeUpdateStagingId = null;
+              closeDiagnosticsDrawer();
+              const snap = await invoke<DashboardSnapshot>("get_dashboard_state").catch(() => null);
+              if (snap) cachedOnSnapshot?.(snap);
+              void loadVaultCatalog(false);
+              const colMsg =
+                applied.skill_collisions && applied.skill_collisions.length > 0
+                  ? ` · ${applied.skill_collisions.length} shadowed skill(s)`
+                  : "";
+              setToast(
+                `Updated '${applied.plugin_id}' v${applied.previous_version} → v${applied.next_version}${colMsg}.`
+              );
+            } catch (err) {
+              setToast(`Atomic update failed (rolled back): ${String(err)}`, "warn");
+              throw err;
+            }
+          },
         })
       );
       drawer.hidden = false;
@@ -154,6 +191,325 @@ export async function runPluginUpdatePreviewUi(pluginId: string): Promise<void> 
     );
   } catch (err) {
     setToast(`Update preview failed: ${String(err)}`, "warn");
+  }
+}
+
+export function filterVaultCatalogEntries(
+  entries: VaultCatalogEntryView[],
+  filter: VaultCatalogFilter,
+  query: string
+): VaultCatalogEntryView[] {
+  const q = query.trim().toLowerCase();
+  return entries.filter((item) => {
+    const entry = item.entry;
+    if (filter === "updates" && !item.update_available) return false;
+    if (
+      (filter === "pack" || filter === "mcp-plugin" || filter === "skill-pack") &&
+      entry.kind.toLowerCase() !== filter
+    ) {
+      return false;
+    }
+    if (q) {
+      const hay = `${entry.name} ${entry.id} ${entry.description} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export function formatVaultSyncLabel(snap: VaultCatalogSnapshot | null): string {
+  if (!snap) return "Vault cache ready";
+  const enabledCount = snap.sources.filter((s) => s.enabled).length;
+  if (snap.offline) {
+    return `Offline Cache · ${snap.entries.length} entries`;
+  }
+  const latestChecked = snap.sources
+    .map((s) => s.last_checked_at)
+    .filter((v): v is string => Boolean(v))
+    .sort()
+    .pop();
+  const hasEtag = snap.sources.some((s) => Boolean(s.last_etag));
+  if (latestChecked) {
+    const shortTs = latestChecked.slice(0, 16).replace("T", " ");
+    return `${hasEtag ? "ETag 304 · " : ""}${enabledCount} source(s) · ${shortTs}`;
+  }
+  return `${enabledCount} source(s) · ${snap.entries.length} entries`;
+}
+
+export function formatCompatibilityLabel(item: VaultCatalogEntryView): string {
+  if (item.compatibility_status.compatible) return "";
+  const minVer = item.entry.compatibility?.min_airlock_version;
+  if (minVer) return `Requires Airlock >= ${minVer}`;
+  return item.compatibility_status.reasons[0] || "Incompatible";
+}
+
+function formatVaultKindLabel(kind: string): string {
+  const k = kind.trim().toLowerCase();
+  if (k === "pack") return "Pack";
+  if (k === "mcp-plugin") return "MCP Plugin";
+  if (k === "skill-pack") return "Skill Pack";
+  return kind || "Plugin";
+}
+
+function formatMaintainerLabel(tier: string): string {
+  return tier.trim().toLowerCase() === "first-party" ? "First-Party" : "Curated";
+}
+
+export function setVaultSubView(view: VaultSubView): void {
+  document.querySelectorAll<HTMLButtonElement>(".vault-seg-btn[data-vault-subview]").forEach((btn) => {
+    const active = btn.dataset.vaultSubview === view;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  const instEl = document.getElementById("plugins-subview-installed");
+  const catEl = document.getElementById("plugins-subview-catalog");
+  const srcEl = document.getElementById("plugins-subview-sources");
+  if (instEl) instEl.hidden = view !== "installed";
+  if (catEl) catEl.hidden = view !== "catalog";
+  if (srcEl) srcEl.hidden = view !== "sources";
+
+  if ((view === "catalog" || view === "sources") && !cachedVaultCatalog && !vaultCatalogLoading) {
+    void loadVaultCatalog(false);
+  } else {
+    renderVaultCatalogUi();
+    renderVaultSourcesUi();
+  }
+}
+
+export async function loadVaultCatalog(forceRefresh = false): Promise<void> {
+  if (vaultCatalogLoading) return;
+  vaultCatalogLoading = true;
+  const statusEl = document.getElementById("vault-sync-status");
+  if (statusEl) statusEl.textContent = forceRefresh ? "Refreshing Vaults..." : "Loading Vault cache...";
+  try {
+    const snap = forceRefresh
+      ? await invoke<VaultCatalogSnapshot>("refresh_vaults", { vaultId: null })
+      : await invoke<VaultCatalogSnapshot>("list_vault_catalog");
+    cachedVaultCatalog = snap;
+    renderVaultCatalogUi();
+    renderVaultSourcesUi();
+    if (forceRefresh) {
+      setToast(
+        snap.offline
+          ? `Offline fallback active: serving ${snap.entries.length} cached Vault entries.`
+          : `Vault catalog synced (${snap.entries.length} entries).`
+      );
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = "Vault sync unavailable";
+    if (forceRefresh) {
+      setToast(`Vault refresh failed: ${String(err)}`, "warn");
+    }
+  } finally {
+    vaultCatalogLoading = false;
+  }
+}
+
+export async function installFromVaultUi(vaultId: string, entryId: string): Promise<void> {
+  try {
+    setToast(`Staging '${entryId}' from Vault '${vaultId}'...`);
+    const preview = await invoke<PluginInstallPreview>("install_from_vault", {
+      vaultId,
+      entryId,
+    });
+    const dialog = document.getElementById("install-plugin-dialog") as HTMLDialogElement | null;
+    if (!dialog) return;
+    void releaseActiveStaging();
+    activePreview = preview;
+    ($("plugin-enable-immediately") as HTMLInputElement).checked = true;
+    renderPluginPreviewStep2(preview);
+    setInstallStep(2);
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+  } catch (err) {
+    setToast(`Failed to stage Vault entry: ${String(err)}`, "warn");
+  }
+}
+
+export function renderVaultCatalogUi(snapshotOverride?: VaultCatalogSnapshot | null): void {
+  if (snapshotOverride !== undefined) {
+    cachedVaultCatalog = snapshotOverride;
+  }
+  const statusEl = document.getElementById("vault-sync-status");
+  if (statusEl) {
+    statusEl.textContent = formatVaultSyncLabel(cachedVaultCatalog);
+  }
+  const grid = document.getElementById("vault-catalog-grid");
+  if (!grid) return;
+  grid.replaceChildren();
+
+  if (!cachedVaultCatalog || cachedVaultCatalog.entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "vault-empty-state";
+    empty.textContent =
+      "No cached Vault entries yet. Switch to Sources or click Check Updates to sync registries.";
+    grid.appendChild(empty);
+    return;
+  }
+
+  const filtered = filterVaultCatalogEntries(
+    cachedVaultCatalog.entries,
+    vaultCatalogFilter,
+    vaultSearchQuery
+  );
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "vault-empty-state";
+    empty.textContent = "No Vault entries match the active filter.";
+    grid.appendChild(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const entry = item.entry;
+    const compatible = item.compatibility_status.compatible;
+    const card = document.createElement("article");
+    card.className = `vault-card${compatible ? "" : " is-incompatible"}`;
+    card.dataset.vaultEntryId = entry.id;
+
+    const kicker = document.createElement("div");
+    kicker.className = "vault-card-kicker";
+    kicker.textContent = `${formatVaultKindLabel(entry.kind)} · ${formatMaintainerLabel(entry.maintainer_tier)}`;
+
+    const title = document.createElement("div");
+    title.className = "vault-card-title";
+    title.textContent = entry.name;
+
+    const desc = document.createElement("div");
+    desc.className = "vault-card-desc";
+    desc.textContent = entry.description || entry.id;
+
+    const meta = document.createElement("div");
+    meta.className = "vault-card-meta";
+    const diskPart = entry.est_disk_mb ? `~${entry.est_disk_mb} MB` : "Lightweight";
+    const shaPart = entry.source.commit_sha ? `#${entry.source.commit_sha.slice(0, 7)}` : entry.source.git_tag ?? "latest";
+    meta.textContent = `${diskPart} · ${entry.id} · ${shaPart}`;
+
+    const footer = document.createElement("div");
+    footer.className = "vault-card-footer";
+
+    const status = document.createElement("span");
+    status.className = "vault-card-status";
+    if (!compatible) {
+      status.textContent = formatCompatibilityLabel(item);
+    } else if (item.update_available && item.installed_version) {
+      status.textContent = `Update v${item.installed_version} → ${entry.source.git_tag ?? "latest"}`;
+    } else if (item.installed_plugin_id) {
+      status.textContent = `Installed v${item.installed_version ?? ""}`.trim();
+    } else {
+      status.textContent = entry.source.git_tag ?? "v1.0.0";
+    }
+
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    if (!compatible) {
+      actionBtn.className = "btn btn-secondary btn-xs";
+      actionBtn.textContent = "Incompatible";
+      actionBtn.disabled = true;
+    } else if (item.update_available && item.installed_plugin_id) {
+      const pid = item.installed_plugin_id;
+      actionBtn.className = "btn btn-secondary btn-xs";
+      actionBtn.textContent = "Review & Update";
+      actionBtn.addEventListener("click", () => {
+        void runPluginUpdatePreviewUi(pid);
+      });
+    } else if (item.installed_plugin_id) {
+      actionBtn.className = "btn btn-secondary btn-xs";
+      actionBtn.textContent = "Manage";
+      actionBtn.addEventListener("click", () => {
+        setVaultSubView("installed");
+      });
+    } else {
+      actionBtn.className = "btn btn-primary btn-xs";
+      actionBtn.textContent = "Install";
+      actionBtn.addEventListener("click", () => {
+        void installFromVaultUi(item.vault_id, entry.id);
+      });
+    }
+
+    footer.append(status, actionBtn);
+    card.append(kicker, title, desc, meta, footer);
+    grid.appendChild(card);
+  }
+}
+
+export function renderVaultSourcesUi(): void {
+  const list = document.getElementById("vault-sources-list");
+  if (!list) return;
+  list.replaceChildren();
+  const sources = cachedVaultCatalog?.sources ?? [];
+  if (sources.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "vault-empty-state";
+    empty.textContent = "No Vault sources configured.";
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const src of sources) {
+    const row = document.createElement("div");
+    row.className = "vault-source-item";
+
+    const info = document.createElement("div");
+    info.style.minWidth = "0";
+    info.style.flex = "1";
+
+    const name = document.createElement("div");
+    name.className = "vault-card-title";
+    name.textContent = `${src.display_name}${src.enabled ? "" : " (Paused)"}`;
+
+    const urlEl = document.createElement("div");
+    urlEl.className = "vault-source-meta";
+    urlEl.textContent = src.registry_url;
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "vault-source-meta";
+    const etag = src.last_etag ? `ETag ${src.last_etag}` : "Not cached yet";
+    const checked = src.last_checked_at ? src.last_checked_at.slice(0, 16).replace("T", " ") : "Never";
+    metaEl.textContent = `${etag} · Checked: ${checked}`;
+
+    info.append(name, urlEl, metaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "btn-row";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "btn btn-secondary btn-xs";
+    toggleBtn.textContent = src.enabled ? "Pause" : "Enable";
+    toggleBtn.addEventListener("click", async () => {
+      try {
+        await invoke<VaultSourceConfig[]>("upsert_vault_source", {
+          id: src.id,
+          displayName: src.display_name,
+          registryUrl: src.registry_url,
+          enabled: !src.enabled,
+        });
+        await loadVaultCatalog(false);
+        setToast(`Vault source '${src.display_name}' ${src.enabled ? "paused" : "enabled"}.`);
+      } catch (err) {
+        setToast(`Failed to update Vault source: ${String(err)}`, "warn");
+      }
+    });
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-secondary btn-xs";
+    rmBtn.textContent = "Remove";
+    rmBtn.addEventListener("click", async () => {
+      try {
+        await invoke<VaultSourceConfig[]>("remove_vault_source", { vaultId: src.id });
+        await loadVaultCatalog(false);
+        setToast(`Removed Vault source '${src.display_name}'.`);
+      } catch (err) {
+        setToast(`Failed to remove Vault source: ${String(err)}`, "warn");
+      }
+    });
+
+    actions.append(toggleBtn, rmBtn);
+    row.append(info, actions);
+    list.appendChild(row);
   }
 }
 
@@ -932,6 +1288,46 @@ function renderPluginsTable(
     ) {
       statusWrap.appendChild(buildSecurityBadgeEl(plg.last_scan_severity));
     }
+
+    const hasDevOverride = Boolean(plg.dev_override_path && plg.dev_override_path.trim());
+    const policySelect = document.createElement("select");
+    policySelect.className = "vault-policy-select";
+    policySelect.setAttribute("aria-label", `Update policy for ${plg.name}`);
+    policySelect.disabled = hasDevOverride;
+    policySelect.title = hasDevOverride
+      ? "Forced to Manual while Dev Override (local:) is active"
+      : "Update policy";
+    const curPolicy = hasDevOverride ? "manual" : (plg.update_policy || "notify");
+    for (const optVal of ["auto", "notify", "manual"] as const) {
+      const opt = document.createElement("option");
+      opt.value = optVal;
+      opt.textContent = optVal.charAt(0).toUpperCase() + optVal.slice(1);
+      opt.selected = curPolicy === optVal;
+      policySelect.appendChild(opt);
+    }
+    policySelect.addEventListener("change", async () => {
+      try {
+        const next = await invoke<DashboardSnapshot>("set_plugin_update_policy", {
+          pluginId: plg.id,
+          policy: policySelect.value,
+        });
+        onSnapshot(next);
+        setToast(`Update policy for '${plg.name}' set to ${policySelect.value}.`);
+      } catch (err) {
+        policySelect.value = curPolicy;
+        setToast(`Failed to update policy: ${String(err)}`, "warn");
+      }
+    });
+    statusWrap.appendChild(policySelect);
+
+    if (hasDevOverride) {
+      const devTag = document.createElement("span");
+      devTag.className = "vault-dev-tag";
+      devTag.title = `Dev Override: ${plg.dev_override_path}`;
+      devTag.textContent = "Dev Override";
+      statusWrap.appendChild(devTag);
+    }
+
     tdStatus.appendChild(statusWrap);
 
     const tdAct = document.createElement("td");
@@ -1124,6 +1520,44 @@ function renderPluginsTable(
       });
       overflowPopover.appendChild(purgeBtn);
     }
+
+    const devOverrideBtn = document.createElement("button");
+    devOverrideBtn.type = "button";
+    devOverrideBtn.className = "plugin-overflow-item";
+    const isDevOverrideActive = Boolean(plg.dev_override_path && plg.dev_override_path.trim());
+    devOverrideBtn.textContent = isDevOverrideActive ? "Clear Dev Override" : "Set Dev Override (local:)";
+    devOverrideBtn.setAttribute(
+      "aria-label",
+      `${isDevOverrideActive ? "Clear" : "Set"} dev override for plugin ${plg.name}`
+    );
+    devOverrideBtn.addEventListener("click", async () => {
+      overflowDetails.open = false;
+      try {
+        let localPath: string | null = null;
+        if (!isDevOverrideActive) {
+          const picked = await open({
+            directory: true,
+            multiple: false,
+            title: `Select local dev override folder for ${plg.name}`,
+          });
+          if (typeof picked !== "string" || !picked.trim()) return;
+          localPath = picked.trim();
+        }
+        const next = await invoke<DashboardSnapshot>("set_plugin_dev_override", {
+          pluginId: plg.id,
+          localPath,
+        });
+        onSnapshot(next);
+        setToast(
+          localPath
+            ? `Dev Override active for '${plg.name}' (policy locked to Manual).`
+            : `Cleared Dev Override for '${plg.name}'.`
+        );
+      } catch (err) {
+        setToast(`Failed to update Dev Override: ${String(err)}`, "warn");
+      }
+    });
+    overflowPopover.appendChild(devOverrideBtn);
 
     const docBtn = document.createElement("button");
     docBtn.type = "button";
@@ -1734,6 +2168,76 @@ export function initPluginsView(
 
   document.getElementById("btn-scan-plugins-security")?.addEventListener("click", () => {
     void runSecurityScanUi(null);
+  });
+
+  document.getElementById("btn-check-vault-updates")?.addEventListener("click", async () => {
+    try {
+      const report = await invoke<VaultUpdateCheckReport>("check_vault_updates", {
+        autoApply: true,
+      });
+      await loadVaultCatalog(false);
+      const notifyCount = report.items.filter(
+        (i) => i.action === "notify" || i.action === "manual_available"
+      ).length;
+      const autoCount = report.items.filter((i) => i.action === "auto_updated").length;
+      setToast(
+        `Vault check (${report.vaults_checked} source): ${autoCount} auto-updated · ${notifyCount} update(s) ready to review.`
+      );
+    } catch (err) {
+      setToast(`Vault update check failed: ${String(err)}`, "warn");
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".vault-seg-btn[data-vault-subview]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.vaultSubview as VaultSubView | undefined;
+      if (target) setVaultSubView(target);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("#vault-filter-chips .vault-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const nextFilter = (chip.dataset.vaultFilter ?? "all") as VaultCatalogFilter;
+      vaultCatalogFilter = nextFilter;
+      document.querySelectorAll<HTMLButtonElement>("#vault-filter-chips .vault-chip").forEach((c) => {
+        const active = c === chip;
+        c.classList.toggle("active", active);
+        c.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      renderVaultCatalogUi();
+    });
+  });
+
+  document.getElementById("vault-catalog-search")?.addEventListener("input", (e) => {
+    vaultSearchQuery = (e.target as HTMLInputElement).value;
+    renderVaultCatalogUi();
+  });
+
+  document.getElementById("btn-refresh-vaults")?.addEventListener("click", () => {
+    void loadVaultCatalog(true);
+  });
+
+  document.getElementById("vault-add-source-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nameEl = document.getElementById("vault-src-name") as HTMLInputElement | null;
+    const urlEl = document.getElementById("vault-src-url") as HTMLInputElement | null;
+    const displayName = nameEl?.value.trim() ?? "";
+    const registryUrl = urlEl?.value.trim() ?? "";
+    if (!displayName || !registryUrl) return;
+    try {
+      await invoke<VaultSourceConfig[]>("upsert_vault_source", {
+        id: null,
+        displayName,
+        registryUrl,
+        enabled: true,
+      });
+      if (nameEl) nameEl.value = "";
+      if (urlEl) urlEl.value = "";
+      await loadVaultCatalog(true);
+      setToast(`Added Vault source '${displayName}'.`);
+    } catch (err) {
+      setToast(`Failed to add Vault source: ${String(err)}`, "warn");
+    }
   });
 
   document.getElementById("btn-refresh-skill-drafts")?.addEventListener("click", () => {

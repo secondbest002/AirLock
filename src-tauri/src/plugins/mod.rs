@@ -44,12 +44,14 @@ pub use runtime::{
 };
 pub use vault::{
     build_vault_catalog_views, build_vault_catalog_views_for_host, check_and_apply_vault_updates,
-    fetch_vault_registry_http, is_valid_commit_sha, parse_and_validate_vault_registry,
-    read_cached_vault_registry, refresh_vault_source, resolve_effective_update_policy,
+    fetch_vault_registry_http, is_valid_commit_sha, list_vault_catalog,
+    parse_and_validate_vault_registry, read_cached_vault_registry, refresh_vault_source,
+    refresh_vaults, remove_vault_source, resolve_effective_update_policy, set_plugin_dev_override,
+    set_plugin_update_policy, stage_install_from_vault, upsert_vault_source,
     validate_git_ref_name, validate_vault_registry_url, vault_cache_path,
-    write_cached_vault_registry, VaultCatalogEntryView, VaultEntrySource, VaultFetchOutcome,
-    VaultRegistry, VaultRegistryEntry, VaultUpdateCheckItem, VaultUpdateCheckReport,
-    SUPPORTED_VAULT_SCHEMA_VERSION,
+    write_cached_vault_registry, VaultCatalogEntryView, VaultCatalogSnapshot, VaultEntrySource,
+    VaultFetchOutcome, VaultRegistry, VaultRegistryEntry, VaultUpdateCheckItem,
+    VaultUpdateCheckReport, SUPPORTED_VAULT_SCHEMA_VERSION,
 };
 
 pub(crate) use pack_ui::list_all_pack_workspaces_map;

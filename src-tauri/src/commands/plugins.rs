@@ -274,6 +274,73 @@ pub async fn check_vault_updates(
 }
 
 #[tauri::command]
+pub async fn list_vault_catalog(
+    state: State<'_, Arc<AppState>>,
+) -> Result<plugins::VaultCatalogSnapshot, String> {
+    Ok(plugins::list_vault_catalog(&state).await)
+}
+
+#[tauri::command]
+pub async fn refresh_vaults(
+    state: State<'_, Arc<AppState>>,
+    vault_id: Option<String>,
+) -> Result<plugins::VaultCatalogSnapshot, String> {
+    plugins::refresh_vaults(&state, vault_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn install_from_vault(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    entry_id: String,
+) -> Result<plugins::PluginInstallPreview, String> {
+    plugins::stage_install_from_vault(&state, &vault_id, &entry_id).await
+}
+
+#[tauri::command]
+pub async fn set_plugin_update_policy(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    policy: String,
+) -> Result<DashboardSnapshot, String> {
+    plugins::set_plugin_update_policy(&state, &plugin_id, &policy).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn set_plugin_dev_override(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    local_path: Option<String>,
+) -> Result<DashboardSnapshot, String> {
+    plugins::set_plugin_dev_override(&state, &plugin_id, local_path.as_deref()).await?;
+    let snap = state.snapshot().await;
+    state.emit_dashboard().await;
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn upsert_vault_source(
+    state: State<'_, Arc<AppState>>,
+    id: Option<String>,
+    display_name: String,
+    registry_url: String,
+    enabled: Option<bool>,
+) -> Result<Vec<plugins::VaultSourceConfig>, String> {
+    plugins::upsert_vault_source(&state, id.as_deref(), &display_name, &registry_url, enabled).await
+}
+
+#[tauri::command]
+pub async fn remove_vault_source(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+) -> Result<Vec<plugins::VaultSourceConfig>, String> {
+    plugins::remove_vault_source(&state, &vault_id).await
+}
+
+#[tauri::command]
 pub async fn toggle_plugin(
     state: State<'_, Arc<AppState>>,
     plugin_id: String,

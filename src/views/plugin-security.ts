@@ -687,7 +687,10 @@ export function buildSecurityScanResultsEl(
 
 export function buildUpdatePreviewEl(
   preview: PluginUpdatePreview,
-  handlers: { onClose: () => void }
+  handlers: {
+    onClose: () => void;
+    onApply?: (allowCriticalOverride: boolean) => Promise<void> | void;
+  }
 ): HTMLElement {
   const card = el("aside", "plugin-diag-card");
   card.setAttribute("role", "region");
@@ -709,11 +712,53 @@ export function buildUpdatePreviewEl(
     titleGroup.appendChild(buildSecurityBadgeEl(resolveEffectiveSeverity(preview.security_scan)));
   }
 
+  const hdrActions = el("div", "btn-row");
+  const hasChanges =
+    preview.added_files.length + preview.modified_files.length + preview.removed_files.length > 0 ||
+    preview.current_version !== preview.next_version ||
+    (Boolean(preview.next_ref) && preview.current_ref !== preview.next_ref);
+  const hasCritical = preview.security_scan
+    ? resolveEffectiveSeverity(preview.security_scan) === "critical"
+    : false;
+  let overrideCheckbox: HTMLInputElement | null = null;
+
+  if (handlers.onApply && preview.staging_id && hasChanges) {
+    const applyBtn = el("button", "btn btn-primary btn-xs", "Apply Atomic Update");
+    applyBtn.type = "button";
+    applyBtn.disabled = hasCritical;
+    applyBtn.addEventListener("click", async () => {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "Applying...";
+      try {
+        await handlers.onApply?.(Boolean(overrideCheckbox?.checked));
+      } catch {
+        applyBtn.disabled = hasCritical && !overrideCheckbox?.checked;
+        applyBtn.textContent = "Apply Atomic Update";
+      }
+    });
+    hdrActions.appendChild(applyBtn);
+
+    if (hasCritical) {
+      const overrideLbl = el("label", "plugin-sec-override");
+      overrideCheckbox = document.createElement("input");
+      overrideCheckbox.type = "checkbox";
+      overrideCheckbox.addEventListener("change", () => {
+        applyBtn.disabled = !overrideCheckbox?.checked;
+      });
+      overrideLbl.append(
+        overrideCheckbox,
+        document.createTextNode(" Override critical scan findings")
+      );
+      card.appendChild(overrideLbl);
+    }
+  }
+
   const closeBtn = el("button", "btn btn-secondary btn-xs", "Close");
   closeBtn.type = "button";
   closeBtn.addEventListener("click", handlers.onClose);
-  hdr.append(titleGroup, closeBtn);
-  card.appendChild(hdr);
+  hdrActions.appendChild(closeBtn);
+  hdr.append(titleGroup, hdrActions);
+  card.prepend(hdr);
 
   const summaryRow = el("div", "plugin-diag-title-group");
   summaryRow.append(
