@@ -39,9 +39,6 @@ fn dir_size_bytes(path: &Path) -> u64 {
 }
 
 pub(super) fn remove_dir_jailed(root: &Path, target: &Path) -> Result<(), String> {
-    if target == root || !target.starts_with(root) {
-        return Err("Target direktori berada di luar root terisolasi plugin.".to_string());
-    }
     if !target.exists() {
         return Ok(());
     }
