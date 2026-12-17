@@ -1155,7 +1155,10 @@ async fn test_pack_ui_protocol_serves_assets_and_blocks_traversal_symlinks_and_d
 
 #[tokio::test]
 async fn test_resolve_pack_media_asset_serves_thumbs_and_files_and_blocks_escapes() {
-    let base = temp_test_dir("pack_media_route");
+    let base = std::env::temp_dir().join("smart_mcp_pack_media_route_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
     let src_dir = base.join("src_image_pack");
     fs::create_dir_all(src_dir.join("ui")).unwrap();
     fs::write(
@@ -1180,13 +1183,25 @@ async fn test_resolve_pack_media_asset_serves_thumbs_and_files_and_blocks_escape
     fs::write(ws_dir.join("sub/photo.png"), png_bytes).unwrap();
     fs::write(ws_dir.join("notes.txt"), b"not an image").unwrap();
 
-    let state = make_test_state(&base);
-    let preview = inspect_plugin_source(&state, src_dir.to_str().unwrap())
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+    let preview = inspect_plugin_source(&state, "local", src_dir.to_str().unwrap(), None)
         .await
         .unwrap();
-    let rec = confirm_install_plugin(&state, &preview.staging_id, None, None, false)
-        .await
-        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
     toggle_plugin(&state, &rec.id, true).await.unwrap();
 
     let ws_state = add_pack_workspace(&state, "image", ws_dir.to_str().unwrap(), Some("Studio"))
