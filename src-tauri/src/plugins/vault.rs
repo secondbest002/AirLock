@@ -602,7 +602,7 @@ pub async fn check_and_apply_vault_updates(
                                 .security_scan
                                 .as_ref()
                                 .is_some_and(|s| s.max_severity >= ScanSeverity::Medium);
-                            let has_mcp = !staged.mcp_servers.is_empty();
+                            let has_mcp = !staged.mcp_server_keys.is_empty();
                             (risky, has_mcp)
                         } else {
                             (true, false)

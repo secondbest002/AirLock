@@ -946,7 +946,7 @@ pub async fn detect_skill_collisions(
     if incoming_skills.is_empty() {
         return Vec::new();
     }
-    let existing = state.skills.read().await;
+    let existing = state.skills_cache.read().await;
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();
     for raw_name in incoming_skills {
@@ -1083,7 +1083,7 @@ where
         .map_err(|e| format!("Gagal membuat direktori plugins: {e}"))?;
     let install_dir = PathBuf::from(&prev_record.install_dir);
     if !install_dir.is_dir() {
-        if let Some(ref root) = staged.staging_root {
+        if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
         }
         return Err(format!(
@@ -1113,7 +1113,7 @@ where
         &mut total_bytes,
     ) {
         let _ = fs::remove_dir_all(&next_dir);
-        if let Some(ref root) = staged.staging_root {
+        if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
         }
         return Err(err);
@@ -1124,11 +1124,7 @@ where
     let new_deps_fp = compute_runtime_deps_fingerprint(&next_dir, staged.manifest.runtime.as_ref());
 
     // Build updated InstalledPluginRecord preserving all user selections, extras, policy, dev_override
-    let new_mcp_keys: Vec<String> = staged
-        .mcp_servers
-        .iter()
-        .map(|s| s.key.clone())
-        .collect();
+    let new_mcp_keys: Vec<String> = staged.mcp_server_keys.clone();
     let preserved_selected_mcp: Vec<String> = if prev_record.selected_mcp_servers.is_empty() {
         Vec::new()
     } else {
@@ -1258,7 +1254,7 @@ where
     // 4. Atomic Directory Swap: install_dir -> rollback_dir, next_dir -> install_dir
     if let Err(err) = rename_dir_with_retry(&install_dir, &rollback_dir) {
         let _ = fs::remove_dir_all(&next_dir);
-        if let Some(ref root) = staged.staging_root {
+        if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
         }
         return Err(format!(
@@ -1270,7 +1266,7 @@ where
     if let Err(err) = rename_dir_with_retry(&next_dir, &install_dir) {
         let _ = rename_dir_with_retry(&rollback_dir, &install_dir);
         let _ = fs::remove_dir_all(&next_dir);
-        if let Some(ref root) = staged.staging_root {
+        if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
         }
         return Err(format!(
@@ -1299,7 +1295,14 @@ where
             serde_json::from_str::<PluginMcpFile>(&raw)
                 .map_err(|e| format!("mcp.json pasca-swap tidak valid: {e}"))?;
         }
-        let _ = materialize_plugin_mcp_configs_with_runtime(&updated_record, None, None);
+        let mut used_ns = HashSet::new();
+        let _ = materialize_plugin_mcp_configs_with_runtime(
+            &updated_record,
+            None,
+            &mut used_ns,
+            None,
+            None,
+        );
         if let Some(hook) = post_swap_healthcheck_hook {
             hook(&install_dir, &updated_record)?;
         }
@@ -1314,7 +1317,7 @@ where
             .await;
         let _ = remove_dir_jailed(&plugins_root, &install_dir);
         let rollback_ok = rename_dir_with_retry(&rollback_dir, &install_dir);
-        if let Some(ref root) = staged.staging_root {
+        if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
         }
         return match rollback_ok {
@@ -1351,7 +1354,7 @@ where
 
     // Cleanup rollback dir and staging root now that update is committed
     let _ = remove_dir_jailed(&plugins_root, &rollback_dir);
-    if let Some(ref root) = staged.staging_root {
+    if let Some(ref root) = staged.cleanup_dir {
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1362,7 +1365,11 @@ where
     if updated_record.runtime.is_some() && old_deps_fp != new_deps_fp {
         let rt_provisioned = state
             .plugin_runtime_dir(&pid)
-            .map(|rt_dir| is_plugin_runtime_provisioned(&rt_dir))
+            .map(|rt_dir| {
+                rt_dir
+                    .parent()
+                    .is_some_and(|root| is_plugin_runtime_provisioned(root, &pid))
+            })
             .unwrap_or(false);
         if prev_record.runtime_status == "ready" || rt_provisioned {
             runtime_sync_triggered = true;
@@ -1374,7 +1381,7 @@ where
             .await
             {
                 Ok(sync_res) => {
-                    runtime_sync_job_id = Some(sync_res.job_id);
+                    runtime_sync_job_id = Some(sync_res.job.job_id);
                 }
                 Err(sync_err) => {
                     warnings.push(format!(

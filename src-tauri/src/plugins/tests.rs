@@ -2648,6 +2648,8 @@ async fn test_resolve_effective_update_policy_and_skill_collision_detection() {
             subdir: Some("packs/skills-core".to_string()),
             git_tag: Some("v1.0.0".to_string()),
             commit_sha: Some("abcdef0123456789abcdef0123456789abcdef01".to_string()),
+            archive_url: None,
+            archive_sha256: None,
         },
         compatibility: None,
         update_policy_default: "auto".to_string(),
@@ -2699,7 +2701,7 @@ async fn test_resolve_effective_update_policy_and_skill_collision_detection() {
         data_dir.join("config.json"),
     );
     {
-        let mut skills = state.skills.write().await;
+        let mut skills = state.skills_cache.write().await;
         skills.push(crate::skills::SkillEntry {
             summary: crate::skills::SkillSummary {
                 name: "shared-skill".to_string(),
