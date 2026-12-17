@@ -1,16 +1,20 @@
+use super::doctor::preview_plugin_update_pinned;
+use super::install::{apply_plugin_update, cancel_staging};
 use super::manifest::{
-    check_plugin_compatibility, validate_git_url, validate_plugin_id_segment,
-    InstalledPluginRecord, PluginCompatibility, PluginCompatibilityStatus, CURRENT_AIRLOCK_VERSION,
-    CURRENT_PACK_API_VERSION,
+    check_plugin_compatibility, normalize_update_policy, validate_git_url,
+    validate_plugin_id_segment, InstalledPluginRecord, PluginCompatibility,
+    PluginCompatibilityStatus, CURRENT_AIRLOCK_VERSION, CURRENT_PACK_API_VERSION,
 };
+use crate::plugin_scanner::ScanSeverity;
 use crate::state::AppState;
 use chrono::Utc;
 use reqwest::header::{ETAG, IF_NONE_MATCH, USER_AGENT};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const SUPPORTED_VAULT_SCHEMA_VERSION: u32 = 1;
@@ -408,4 +412,305 @@ pub fn build_vault_catalog_views_for_host(
         CURRENT_AIRLOCK_VERSION,
         CURRENT_PACK_API_VERSION,
     )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultUpdateCheckItem {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub vault_id: String,
+    pub vault_entry_id: String,
+    pub current_version: String,
+    pub latest_tag: Option<String>,
+    pub current_sha: Option<String>,
+    pub latest_sha: Option<String>,
+    pub effective_policy: String,
+    pub action: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultUpdateCheckReport {
+    pub checked_at: String,
+    pub vaults_checked: usize,
+    pub items: Vec<VaultUpdateCheckItem>,
+}
+
+/// Resolves the effective update policy for an installed Vault plugin:
+/// - `dev_override_path` active -> always `"manual"`.
+/// - `"auto"` is permitted ONLY for `first-party` `skill-pack` plugins with zero MCP servers and no Pack UI.
+/// - All executable MCP/Pack plugins or non-first-party entries safely downgrade `"auto"` -> `"notify"`.
+pub fn resolve_effective_update_policy(
+    plugin: &InstalledPluginRecord,
+    entry: &VaultRegistryEntry,
+) -> String {
+    if plugin
+        .dev_override_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+    {
+        return "manual".to_string();
+    }
+    let normalized = normalize_update_policy(&plugin.update_policy);
+    if normalized == "auto" {
+        let is_safe_skill_only = entry.maintainer_tier.eq_ignore_ascii_case("first-party")
+            && entry.kind.eq_ignore_ascii_case("skill-pack")
+            && plugin.mcp_server_ids.is_empty()
+            && plugin.pack_id.is_none();
+        if is_safe_skill_only {
+            return "auto".to_string();
+        }
+        return "notify".to_string();
+    }
+    normalized.to_string()
+}
+
+/// Refreshes enabled Vault registries (via ETag / `304 Not Modified` fast path) and evaluates
+/// updates for all Vault-tracked installed plugins. When `auto_apply` is true, eligible
+/// `first-party` skill-only packs with zero Medium/High/Critical scan findings and zero MCP
+/// servers are updated automatically via transactional atomic swap.
+pub async fn check_and_apply_vault_updates(
+    state: Arc<AppState>,
+    auto_apply: bool,
+) -> VaultUpdateCheckReport {
+    let (vault_ids, installed) = {
+        let cfg = state.config.read().await;
+        let ids: Vec<String> = cfg
+            .vault_sources
+            .iter()
+            .filter(|v| v.enabled)
+            .map(|v| v.id.clone())
+            .collect();
+        (ids, cfg.installed_plugins.clone())
+    };
+
+    let mut registries: HashMap<String, VaultRegistry> = HashMap::new();
+    for vid in &vault_ids {
+        if let Ok(reg) = refresh_vault_source(&state, vid).await {
+            registries.insert(vid.clone(), reg);
+        }
+    }
+
+    let mut items = Vec::new();
+    for plugin in &installed {
+        let (Some(vid), Some(entry_id)) = (
+            plugin.vault_id.as_deref().filter(|s| !s.trim().is_empty()),
+            plugin
+                .vault_entry_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ) else {
+            continue;
+        };
+        let Some(reg) = registries.get(vid) else {
+            continue;
+        };
+        let Some(entry) = reg
+            .entries
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(entry_id))
+        else {
+            continue;
+        };
+
+        let effective_policy = resolve_effective_update_policy(plugin, entry);
+        let latest_tag = entry.source.git_tag.clone();
+        let latest_sha = entry.source.commit_sha.clone();
+
+        if plugin
+            .dev_override_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            items.push(VaultUpdateCheckItem {
+                plugin_id: plugin.id.clone(),
+                plugin_name: plugin.name.clone(),
+                vault_id: vid.to_string(),
+                vault_entry_id: entry.id.clone(),
+                current_version: plugin.version.clone(),
+                latest_tag,
+                current_sha: plugin.source_ref.clone(),
+                latest_sha,
+                effective_policy,
+                action: "skipped_dev_override".to_string(),
+                detail: Some("dev_override_path aktif; auto-update dinonaktifkan.".to_string()),
+            });
+            continue;
+        }
+
+        let sha_differs = match (plugin.source_ref.as_deref(), latest_sha.as_deref()) {
+            (Some(cur), Some(next)) => !cur.eq_ignore_ascii_case(next),
+            _ => false,
+        };
+        let tag_differs = match (plugin.pinned_tag.as_deref(), latest_tag.as_deref()) {
+            (Some(cur), Some(next)) => cur != next,
+            _ => false,
+        };
+        if !sha_differs && !tag_differs {
+            items.push(VaultUpdateCheckItem {
+                plugin_id: plugin.id.clone(),
+                plugin_name: plugin.name.clone(),
+                vault_id: vid.to_string(),
+                vault_entry_id: entry.id.clone(),
+                current_version: plugin.version.clone(),
+                latest_tag,
+                current_sha: plugin.source_ref.clone(),
+                latest_sha,
+                effective_policy,
+                action: "up_to_date".to_string(),
+                detail: None,
+            });
+            continue;
+        }
+
+        let compat = check_plugin_compatibility(
+            entry.compatibility.as_ref(),
+            CURRENT_AIRLOCK_VERSION,
+            CURRENT_PACK_API_VERSION,
+        );
+        if !compat.compatible {
+            items.push(VaultUpdateCheckItem {
+                plugin_id: plugin.id.clone(),
+                plugin_name: plugin.name.clone(),
+                vault_id: vid.to_string(),
+                vault_entry_id: entry.id.clone(),
+                current_version: plugin.version.clone(),
+                latest_tag,
+                current_sha: plugin.source_ref.clone(),
+                latest_sha,
+                effective_policy,
+                action: "incompatible".to_string(),
+                detail: Some(compat.reasons.join("; ")),
+            });
+            continue;
+        }
+
+        if effective_policy == "auto" && auto_apply {
+            match preview_plugin_update_pinned(
+                &state,
+                &plugin.id,
+                latest_tag.as_deref(),
+                latest_sha.as_deref(),
+            )
+            .await
+            {
+                Ok(preview) => {
+                    let (has_risky_findings, has_unexpected_mcp) = {
+                        let guard = state.plugin_staging.read().await;
+                        if let Some(staged) = guard.get(&preview.staging_id) {
+                            let risky = staged
+                                .security_scan
+                                .as_ref()
+                                .is_some_and(|s| s.max_severity >= ScanSeverity::Medium);
+                            let has_mcp = !staged.mcp_servers.is_empty();
+                            (risky, has_mcp)
+                        } else {
+                            (true, false)
+                        }
+                    };
+
+                    if has_risky_findings || has_unexpected_mcp {
+                        cancel_staging(&state, &preview.staging_id).await;
+                        items.push(VaultUpdateCheckItem {
+                            plugin_id: plugin.id.clone(),
+                            plugin_name: plugin.name.clone(),
+                            vault_id: vid.to_string(),
+                            vault_entry_id: entry.id.clone(),
+                            current_version: plugin.version.clone(),
+                            latest_tag,
+                            current_sha: plugin.source_ref.clone(),
+                            latest_sha,
+                            effective_policy: "notify".to_string(),
+                            action: "auto_downgraded_to_notify".to_string(),
+                            detail: Some(
+                                "Auto-update dibatalkan dan diturunkan ke notify karena ditemukan temuan scanner Medium+ atau MCP executable baru."
+                                    .to_string(),
+                            ),
+                        });
+                        continue;
+                    }
+
+                    match apply_plugin_update(
+                        Arc::clone(&state),
+                        &plugin.id,
+                        &preview.staging_id,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(applied) => {
+                            items.push(VaultUpdateCheckItem {
+                                plugin_id: plugin.id.clone(),
+                                plugin_name: plugin.name.clone(),
+                                vault_id: vid.to_string(),
+                                vault_entry_id: entry.id.clone(),
+                                current_version: applied.next_version,
+                                latest_tag,
+                                current_sha: applied.plugin.source_ref,
+                                latest_sha,
+                                effective_policy,
+                                action: "auto_updated".to_string(),
+                                detail: None,
+                            });
+                        }
+                        Err(err) => {
+                            items.push(VaultUpdateCheckItem {
+                                plugin_id: plugin.id.clone(),
+                                plugin_name: plugin.name.clone(),
+                                vault_id: vid.to_string(),
+                                vault_entry_id: entry.id.clone(),
+                                current_version: plugin.version.clone(),
+                                latest_tag,
+                                current_sha: plugin.source_ref.clone(),
+                                latest_sha,
+                                effective_policy,
+                                action: "error".to_string(),
+                                detail: Some(err),
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    items.push(VaultUpdateCheckItem {
+                        plugin_id: plugin.id.clone(),
+                        plugin_name: plugin.name.clone(),
+                        vault_id: vid.to_string(),
+                        vault_entry_id: entry.id.clone(),
+                        current_version: plugin.version.clone(),
+                        latest_tag,
+                        current_sha: plugin.source_ref.clone(),
+                        latest_sha,
+                        effective_policy,
+                        action: "error".to_string(),
+                        detail: Some(err),
+                    });
+                }
+            }
+        } else {
+            let action = if effective_policy == "manual" {
+                "manual_available"
+            } else {
+                "notify"
+            };
+            items.push(VaultUpdateCheckItem {
+                plugin_id: plugin.id.clone(),
+                plugin_name: plugin.name.clone(),
+                vault_id: vid.to_string(),
+                vault_entry_id: entry.id.clone(),
+                current_version: plugin.version.clone(),
+                latest_tag,
+                current_sha: plugin.source_ref.clone(),
+                latest_sha,
+                effective_policy,
+                action: action.to_string(),
+                detail: None,
+            });
+        }
+    }
+
+    VaultUpdateCheckReport {
+        checked_at: Utc::now().to_rfc3339(),
+        vaults_checked: registries.len(),
+        items,
+    }
 }

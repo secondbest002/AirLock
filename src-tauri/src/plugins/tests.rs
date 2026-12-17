@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::workspace::clean_path_string;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2354,6 +2354,383 @@ async fn subdir_and_vault_metadata_persist_and_incompatible_plugin_is_blocked() 
     .await
     .unwrap_err();
     assert!(err.contains("tidak kompatibel"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_apply_plugin_update_atomic_swap_preserves_state_caches_and_deps_fingerprint() {
+    use std::sync::Arc;
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_atomic_swap_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let src_v1 = base.join("src_v1");
+    let src_v2 = base.join("src_v2");
+    let ws_user_data = base.join("workspace").join(".notebookair");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(src_v1.join("skills").join("alpha")).unwrap();
+    fs::create_dir_all(src_v1.join("skills").join("beta")).unwrap();
+    fs::create_dir_all(src_v2.join("skills").join("alpha")).unwrap();
+    fs::create_dir_all(src_v2.join("skills").join("beta")).unwrap();
+    fs::create_dir_all(&ws_user_data).unwrap();
+
+    fs::write(
+        src_v1.join("plugin.json"),
+        r#"{
+            "name": "vault-swap-demo",
+            "version": "1.0.0",
+            "description": "v1",
+            "runtime": { "kind": "uv", "project_dir": "." }
+        }"#,
+    )
+    .unwrap();
+    fs::write(src_v1.join("pyproject.toml"), "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    fs::write(
+        src_v1.join("skills").join("alpha").join("SKILL.md"),
+        "---\nname: alpha\ndescription: alpha v1\n---\nAlpha v1\n",
+    )
+    .unwrap();
+    fs::write(
+        src_v1.join("skills").join("beta").join("SKILL.md"),
+        "---\nname: beta\ndescription: beta v1\n---\nBeta v1\n",
+    )
+    .unwrap();
+
+    fs::write(
+        src_v2.join("plugin.json"),
+        r#"{
+            "name": "vault-swap-demo",
+            "version": "1.1.0",
+            "description": "v1.1",
+            "runtime": { "kind": "uv", "project_dir": "." }
+        }"#,
+    )
+    .unwrap();
+    fs::write(src_v2.join("pyproject.toml"), "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    fs::write(src_v2.join("marker_v2.txt"), "hello v2").unwrap();
+    fs::write(
+        src_v2.join("skills").join("alpha").join("SKILL.md"),
+        "---\nname: alpha\ndescription: alpha v2\n---\nAlpha v2\n",
+    )
+    .unwrap();
+    fs::write(
+        src_v2.join("skills").join("beta").join("SKILL.md"),
+        "---\nname: beta\ndescription: beta v2\n---\nBeta v2\n",
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview_v1 = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        src_v1.to_str().unwrap(),
+        None,
+        PluginSourcePin {
+            git_tag: Some("v1.0.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("vault-swap-demo"),
+            update_policy_default: Some("notify"),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut initial_secrets = HashMap::new();
+    initial_secrets.insert("API_KEY".to_string(), "super-secret-token".to_string());
+    let installed = confirm_install_plugin(
+        &state,
+        &preview_v1.staging_id,
+        false,
+        initial_secrets,
+        Some(vec!["alpha".to_string()]),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Simulate Zone 2 runtime cache + enabled_extras + Zone 3 workspace user data
+    let cache_dir = state.plugin_cache_dir(&installed.id).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    let model_cache_file = cache_dir.join("hf_weights.bin");
+    fs::write(&model_cache_file, b"cached-model-weights").unwrap();
+    let ledger_file = ws_user_data.join("ledger.sqlite");
+    fs::write(&ledger_file, b"sqlite-user-data").unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(rec) = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == installed.id)
+        {
+            rec.enabled_extras = vec!["heavy-layout".to_string()];
+            rec.runtime_status = "ready".to_string();
+        }
+    }
+
+    // Fingerprint matches when pyproject.toml is unchanged, and changes when modified
+    let fp1 = compute_runtime_deps_fingerprint(&src_v1, installed.runtime.as_ref());
+    let fp2 = compute_runtime_deps_fingerprint(&src_v2, installed.runtime.as_ref());
+    assert!(fp1.is_some());
+    assert_eq!(fp1, fp2);
+
+    // Stage and apply v1.1.0 update
+    let preview_v2 = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        src_v2.to_str().unwrap(),
+        None,
+        PluginSourcePin {
+            git_tag: Some("v1.1.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("vault-swap-demo"),
+            update_policy_default: Some("notify"),
+        },
+    )
+    .await
+    .unwrap();
+
+    let applied = apply_plugin_update(
+        Arc::clone(&state),
+        &installed.id,
+        &preview_v2.staging_id,
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(applied.previous_version, "1.0.0");
+    assert_eq!(applied.next_version, "1.1.0");
+    assert!(!applied.runtime_sync_triggered);
+    assert_eq!(applied.plugin.selected_skills, vec!["alpha".to_string()]);
+    assert_eq!(applied.plugin.enabled_extras, vec!["heavy-layout".to_string()]);
+    assert_eq!(applied.plugin.vault_id.as_deref(), Some("airlock-official"));
+    assert_eq!(applied.plugin.pinned_tag.as_deref(), Some("v1.1.0"));
+    assert!(PathBuf::from(&applied.plugin.install_dir)
+        .join("marker_v2.txt")
+        .is_file());
+
+    // Zone 2 runtime cache, Zone 3 workspace data, and DPAPI plugin secrets remain untouched
+    assert_eq!(fs::read(&model_cache_file).unwrap(), b"cached-model-weights");
+    assert_eq!(fs::read(&ledger_file).unwrap(), b"sqlite-user-data");
+    {
+        let secs = state.provider_secrets.read().await;
+        assert_eq!(
+            secs.plugin_secrets
+                .get(&installed.id)
+                .and_then(|m| m.get("API_KEY"))
+                .map(String::as_str),
+            Some("super-secret-token")
+        );
+    }
+
+    // No lingering .rollback_ or .next_ sibling dirs
+    let leftover: Vec<String> = fs::read_dir(state.plugins_dir())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.contains(".rollback_") || n.contains(".next_"))
+        .collect();
+    assert!(leftover.is_empty());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_apply_plugin_update_mid_update_failure_triggers_automatic_rollback() {
+    use std::sync::Arc;
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_rollback_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let src_v1 = base.join("src_v1");
+    let src_v2 = base.join("src_v2");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&src_v1).unwrap();
+    fs::create_dir_all(&src_v2).unwrap();
+
+    fs::write(
+        src_v1.join("plugin.json"),
+        r#"{ "name": "rollback-demo", "version": "1.0.0", "description": "stable v1" }"#,
+    )
+    .unwrap();
+    fs::write(src_v1.join("v1_only.txt"), "keep-me").unwrap();
+
+    fs::write(
+        src_v2.join("plugin.json"),
+        r#"{ "name": "rollback-demo", "version": "2.0.0", "description": "broken v2" }"#,
+    )
+    .unwrap();
+    fs::write(src_v2.join("v2_only.txt"), "should-be-rolled-back").unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview_v1 =
+        inspect_plugin_source(&state, "local", src_v1.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    let installed = confirm_install_plugin(
+        &state,
+        &preview_v1.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let preview_v2 =
+        inspect_plugin_source(&state, "local", src_v2.to_str().unwrap(), None)
+            .await
+            .unwrap();
+
+    // Inject deterministic post-swap healthcheck failure
+    let err = super::install::apply_plugin_update_with_hook(
+        Arc::clone(&state),
+        &installed.id,
+        &preview_v2.staging_id,
+        false,
+        Some(|_dir: &Path, _rec: &InstalledPluginRecord| {
+            Err("simulated post-swap healthcheck failure".to_string())
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("di-rollback otomatis"));
+    assert!(err.contains("simulated post-swap healthcheck failure"));
+
+    // Previous v1 files and InstalledPluginRecord must be fully restored
+    let install_dir = PathBuf::from(&installed.install_dir);
+    assert!(install_dir.join("v1_only.txt").is_file());
+    assert!(!install_dir.join("v2_only.txt").exists());
+    {
+        let cfg = state.config.read().await;
+        let rec = cfg
+            .installed_plugins
+            .iter()
+            .find(|p| p.id == installed.id)
+            .unwrap();
+        assert_eq!(rec.version, "1.0.0");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_resolve_effective_update_policy_and_skill_collision_detection() {
+    let safe_entry = VaultRegistryEntry {
+        id: "skills-core".to_string(),
+        kind: "skill-pack".to_string(),
+        maintainer_tier: "first-party".to_string(),
+        name: "Core Skills".to_string(),
+        description: String::new(),
+        license: Some("MIT".to_string()),
+        tags: Vec::new(),
+        source: VaultEntrySource {
+            source_type: "git".to_string(),
+            repo_url: "https://github.com/example/airlock-vault.git".to_string(),
+            subdir: Some("packs/skills-core".to_string()),
+            git_tag: Some("v1.0.0".to_string()),
+            commit_sha: Some("abcdef0123456789abcdef0123456789abcdef01".to_string()),
+        },
+        compatibility: None,
+        update_policy_default: "auto".to_string(),
+        est_disk_mb: None,
+    };
+
+    let skill_only_plugin = InstalledPluginRecord {
+        id: "plg_skills_core".to_string(),
+        update_policy: "auto".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&skill_only_plugin, &safe_entry),
+        "auto"
+    );
+
+    // Executable MCP server forces downgrade from auto -> notify
+    let mcp_plugin = InstalledPluginRecord {
+        id: "plg_mcp".to_string(),
+        update_policy: "auto".to_string(),
+        mcp_server_ids: vec!["plg_mcp::srv".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&mcp_plugin, &safe_entry),
+        "notify"
+    );
+
+    // dev_override_path always forces manual
+    let dev_plugin = InstalledPluginRecord {
+        id: "plg_dev".to_string(),
+        update_policy: "auto".to_string(),
+        dev_override_path: Some("D:/dev/my-pack".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&dev_plugin, &safe_entry),
+        "manual"
+    );
+
+    // Skill collision detection flags shadowed workspace skills
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_collision_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+    {
+        let mut skills = state.skills.write().await;
+        skills.push(crate::skills::SkillEntry {
+            summary: crate::skills::SkillSummary {
+                name: "shared-skill".to_string(),
+                description: "workspace skill".to_string(),
+                scope: crate::skills::SkillScope::Workspace,
+                source_label: "workspace".to_string(),
+                plugin_id: None,
+                enabled: true,
+                disable_model_invocation: false,
+                dir_path: String::new(),
+                resource_files: Vec::new(),
+                allowed_tools: Vec::new(),
+                catalog_tokens_est: 10,
+                body_tokens_est: 20,
+                parse_error: None,
+            },
+            canon_dir: base.clone(),
+            plugin_root: None,
+            body_md: String::new(),
+            raw_md: String::new(),
+        });
+    }
+    let collisions = detect_skill_collisions(
+        &state,
+        "plg_skills_core",
+        &["shared-skill".to_string(), "unique-skill".to_string()],
+    )
+    .await;
+    assert_eq!(collisions.len(), 1);
+    assert_eq!(collisions[0].skill_name, "shared-skill");
+    assert_eq!(collisions[0].shadowed_by_scope, "workspace");
 
     let _ = fs::remove_dir_all(&base);
 }

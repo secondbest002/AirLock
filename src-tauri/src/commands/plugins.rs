@@ -244,6 +244,36 @@ pub async fn update_plugin_preview(
 }
 
 #[tauri::command]
+pub async fn apply_plugin_update(
+    state: State<'_, Arc<AppState>>,
+    plugin_id: String,
+    staging_id: String,
+    allow_critical_override: Option<bool>,
+) -> Result<plugins::PluginUpdateApplyResult, String> {
+    let result = plugins::apply_plugin_update(
+        Arc::clone(&state),
+        &plugin_id,
+        &staging_id,
+        allow_critical_override.unwrap_or(false),
+    )
+    .await?;
+    state.emit_dashboard().await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn check_vault_updates(
+    state: State<'_, Arc<AppState>>,
+    auto_apply: Option<bool>,
+) -> Result<plugins::VaultUpdateCheckReport, String> {
+    let report =
+        plugins::check_and_apply_vault_updates(Arc::clone(&state), auto_apply.unwrap_or(false))
+            .await;
+    state.emit_dashboard().await;
+    Ok(report)
+}
+
+#[tauri::command]
 pub async fn toggle_plugin(
     state: State<'_, Arc<AppState>>,
     plugin_id: String,

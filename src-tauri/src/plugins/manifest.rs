@@ -387,6 +387,24 @@ pub struct PluginInstallPreview {
     pub compatibility: PluginCompatibilityStatus,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillCollisionWarning {
+    pub skill_name: String,
+    pub shadowed_by_scope: String,
+    pub shadowed_by_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginUpdateApplyResult {
+    pub plugin: InstalledPluginRecord,
+    pub previous_version: String,
+    pub next_version: String,
+    pub runtime_sync_triggered: bool,
+    pub runtime_sync_job_id: Option<String>,
+    pub skill_collisions: Vec<SkillCollisionWarning>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginStagingEntry {
     #[allow(dead_code)]

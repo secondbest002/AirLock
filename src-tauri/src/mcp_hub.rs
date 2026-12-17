@@ -84,6 +84,20 @@ impl Drop for StdioMcpProcess {
 }
 
 impl StdioMcpProcess {
+    /// Gracefully stops a stdio MCP child process by closing stdin and waiting up to `grace`,
+    /// then force-killing the process tree and reaping the child so Windows releases file locks.
+    pub async fn graceful_stop(mut self, grace: Duration) {
+        let _ = self.stdin.shutdown().await;
+        let exited = tokio::time::timeout(grace, self.child.wait()).await;
+        if !matches!(exited, Ok(Ok(_))) {
+            if let Some(pid) = self.child.id() {
+                kill_pid_tree(pid);
+            }
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+    }
+
     async fn spawn(cfg: &DownstreamMcpConfig) -> Result<Self, String> {
         let cmd_str = cfg.command.trim();
         if cmd_str.is_empty() {
@@ -876,6 +890,35 @@ impl McpHubManager {
         if let Some(stdio_arc) = stdio_opt {
             *stdio_arc.lock().await = None;
         }
+    }
+
+    /// Gracefully drains and stops all active downstream MCP processes matching `server_ids`.
+    /// Used before atomic plugin directory swaps to avoid Windows OS Error 32 file-handle locks.
+    pub async fn drain_servers(&self, server_ids: &[String], grace_ms: u64) -> usize {
+        if server_ids.is_empty() {
+            return 0;
+        }
+        let stdios: Vec<Arc<Mutex<Option<StdioMcpProcess>>>> = {
+            let mut rt_map = self.runtimes.write().await;
+            server_ids
+                .iter()
+                .filter_map(|id| rt_map.remove(id).map(|rt| rt.stdio))
+                .collect()
+        };
+        let grace = Duration::from_millis(grace_ms.max(100));
+        let mut drained = 0usize;
+        for stdio_arc in stdios {
+            let proc_opt = stdio_arc.lock().await.take();
+            if let Some(proc) = proc_opt {
+                proc.graceful_stop(grace).await;
+                drained += 1;
+            }
+        }
+        if drained > 0 {
+            let settle_ms = if cfg!(target_os = "windows") { 120 } else { 20 };
+            tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+        }
+        drained
     }
 
     pub async fn shutdown_all(&self) {
