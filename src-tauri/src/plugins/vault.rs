@@ -162,14 +162,14 @@ pub fn parse_and_validate_vault_registry(raw_json: &str) -> Result<VaultRegistry
     }
 
     let vault_id = registry.vault_id.trim();
-    if vault_id.is_empty() || !validate_plugin_id_segment(vault_id) {
+    if vault_id.is_empty() || validate_plugin_id_segment(vault_id).is_err() {
         return Err(format!("vault_id '{vault_id}' tidak valid."));
     }
 
     let mut seen_ids = HashSet::with_capacity(registry.entries.len());
     for entry in &registry.entries {
         let eid = entry.id.trim();
-        if eid.is_empty() || !validate_plugin_id_segment(eid) {
+        if eid.is_empty() || validate_plugin_id_segment(eid).is_err() {
             return Err(format!("ID entri Vault '{eid}' tidak valid."));
         }
         if !seen_ids.insert(eid.to_ascii_lowercase()) {
@@ -202,7 +202,7 @@ pub fn parse_and_validate_vault_registry(raw_json: &str) -> Result<VaultRegistry
 
 pub fn vault_cache_path(state: &AppState, vault_id: &str) -> Result<PathBuf, String> {
     let trimmed = vault_id.trim();
-    if trimmed.is_empty() || !validate_plugin_id_segment(trimmed) {
+    if trimmed.is_empty() || validate_plugin_id_segment(trimmed).is_err() {
         return Err(format!("vault_id '{trimmed}' tidak valid untuk cache."));
     }
     Ok(state
