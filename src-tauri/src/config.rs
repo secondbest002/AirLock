@@ -374,6 +374,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub installed_plugins: Vec<crate::plugins::InstalledPluginRecord>,
     #[serde(default)]
+    pub vault_sources: Vec<crate::plugins::VaultSourceConfig>,
+    #[serde(default)]
     pub trusted_hook_hashes: HashMap<String, String>,
     #[serde(default)]
     pub hooks: Vec<crate::hooks::HookDefinition>,
@@ -458,6 +460,7 @@ impl Default for AppConfig {
             require_workspace_skill_trust: false,
             trusted_skill_hashes: HashMap::new(),
             installed_plugins: Vec::new(),
+            vault_sources: Vec::new(),
             trusted_hook_hashes: HashMap::new(),
             hooks: Vec::new(),
             lsp_servers: HashMap::new(),

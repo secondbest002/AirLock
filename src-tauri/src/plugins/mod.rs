@@ -14,15 +14,17 @@ pub use install::{
     uninstall_plugin, uninstall_plugin_with_options, update_plugin_secrets,
 };
 pub use manifest::{
-    effective_plugin_pack, effective_plugin_runtime, effective_plugin_ui,
-    extract_secret_placeholders, interpolate_plugin_vars, interpolate_secret_str,
-    is_plugin_runtime_provisioned, resolve_pack_policy, sanitize_plugin_slug, validate_git_url,
-    validate_plugin_id_segment, InstalledPluginRecord, PackPolicy, PackPolicyKind,
-    PluginDiskUsage, PluginDoctorIssue, PluginDoctorReport, PluginInstallPreview, PluginManifest,
-    PluginMcpFile, PluginMcpPreviewItem, PluginMcpServerDef, PluginPackManifest,
-    PluginRuntimeExtra, PluginRuntimeManifest, PluginRuntimeSyncResult, PluginStagingEntry,
-    PluginSummary, PluginUiManifest, PluginUpdatePreview, DEFAULT_NON_CODE_PACK_BUILTINS,
-    PLUGIN_RUNTIME_READY_MARKER,
+    check_plugin_compatibility, default_plugin_update_policy, effective_plugin_pack,
+    effective_plugin_runtime, effective_plugin_ui, extract_secret_placeholders,
+    interpolate_plugin_vars, interpolate_secret_str, is_plugin_runtime_provisioned,
+    normalize_update_policy, parse_semver_triplet, resolve_pack_policy, sanitize_plugin_slug,
+    validate_git_url, validate_plugin_id_segment, InstalledPluginRecord, PackPolicy,
+    PackPolicyKind, PluginCompatibility, PluginCompatibilityStatus, PluginDiskUsage,
+    PluginDoctorIssue, PluginDoctorReport, PluginInstallPreview, PluginManifest, PluginMcpFile,
+    PluginMcpPreviewItem, PluginMcpServerDef, PluginPackManifest, PluginRuntimeExtra,
+    PluginRuntimeManifest, PluginRuntimeSyncResult, PluginStagingEntry, PluginSummary,
+    PluginUiManifest, PluginUpdatePreview, VaultSourceConfig, CURRENT_AIRLOCK_VERSION,
+    CURRENT_PACK_API_VERSION, DEFAULT_NON_CODE_PACK_BUILTINS, PLUGIN_RUNTIME_READY_MARKER,
 };
 pub use pack_ui::{
     add_pack_workspace, invoke_pack_tool, list_bundled_plugins, list_pack_workspaces,

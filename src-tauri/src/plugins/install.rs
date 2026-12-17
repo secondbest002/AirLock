@@ -769,6 +769,12 @@ pub async fn confirm_install_plugin(
         ui: staged.manifest.ui,
         enabled_extras: Vec::new(),
         runtime_status,
+        source_subdir: None,
+        vault_id: None,
+        vault_entry_id: None,
+        pinned_tag: None,
+        update_policy: default_plugin_update_policy(),
+        dev_override_path: None,
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&record) {
@@ -1157,6 +1163,11 @@ pub fn build_plugin_summaries_with_runtime(
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                 }),
+                source_subdir: p.source_subdir.clone(),
+                vault_id: p.vault_id.clone(),
+                pinned_tag: p.pinned_tag.clone(),
+                update_policy: normalize_update_policy(&p.update_policy).to_string(),
+                dev_override_path: p.dev_override_path.clone(),
             }
         })
         .collect()

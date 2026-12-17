@@ -1906,3 +1906,132 @@ async fn test_plugin_doctor_detects_missing_uv_runtime() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn semver_parser_and_compatibility_gate_checks_versions_and_pack_api() {
+    assert_eq!(parse_semver_triplet("1.0.0"), Some((1, 0, 0)));
+    assert_eq!(parse_semver_triplet("v1.2.3"), Some((1, 2, 3)));
+    assert_eq!(parse_semver_triplet("1.4"), Some((1, 4, 0)));
+    assert_eq!(parse_semver_triplet("2.1.0-beta.1+build.7"), Some((2, 1, 0)));
+    assert_eq!(parse_semver_triplet(""), None);
+    assert_eq!(parse_semver_triplet("1.2.3.4"), None);
+    assert_eq!(parse_semver_triplet("abc"), None);
+
+    // No compatibility block => compatible
+    let none_ok = check_plugin_compatibility(None, "1.0.0", CURRENT_PACK_API_VERSION);
+    assert!(none_ok.compatible);
+    assert!(none_ok.reasons.is_empty());
+
+    // Equal host version & supported Pack API => compatible
+    let eq_compat = PluginCompatibility {
+        min_airlock_version: Some("1.0.0".to_string()),
+        pack_api_version: Some(1),
+    };
+    assert!(check_plugin_compatibility(Some(&eq_compat), "1.0.0", 1).compatible);
+
+    // Older host version => incompatible
+    let newer_req = PluginCompatibility {
+        min_airlock_version: Some("1.2.0".to_string()),
+        pack_api_version: Some(1),
+    };
+    let older_res = check_plugin_compatibility(Some(&newer_req), "1.0.5", 1);
+    assert!(!older_res.compatible);
+    assert!(older_res
+        .reasons
+        .iter()
+        .any(|r| r.contains("Requires Airlock >= 1.2.0")));
+
+    // Newer host version => compatible
+    assert!(check_plugin_compatibility(Some(&newer_req), "1.2.1", 1).compatible);
+    assert!(check_plugin_compatibility(Some(&newer_req), "2.0.0", 1).compatible);
+
+    // Unsupported Pack API version => incompatible
+    let future_api = PluginCompatibility {
+        min_airlock_version: Some("1.0.0".to_string()),
+        pack_api_version: Some(2),
+    };
+    let api_res = check_plugin_compatibility(Some(&future_api), "1.0.0", 1);
+    assert!(!api_res.compatible);
+    assert!(api_res
+        .reasons
+        .iter()
+        .any(|r| r.contains("Requires Pack API v2")));
+
+    // Invalid SemVer => incompatible
+    let bad_ver = PluginCompatibility {
+        min_airlock_version: Some("not-a-semver".to_string()),
+        pack_api_version: None,
+    };
+    assert!(!check_plugin_compatibility(Some(&bad_ver), "1.0.0", 1).compatible);
+}
+
+#[test]
+fn config_and_installed_plugin_record_backward_compat_deserialization() {
+    let legacy_record_json = r#"{
+        "id": "plg_legacy_1",
+        "name": "legacy-plugin",
+        "version": "0.1.0",
+        "description": "Legacy plugin without vault metadata",
+        "source": "git:https://github.com/example/legacy.git",
+        "install_dir": "D:/plugins/legacy",
+        "enabled": true,
+        "trusted": true,
+        "manifest_sha256": "deadbeef"
+    }"#;
+
+    let rec: InstalledPluginRecord = serde_json::from_str(legacy_record_json).unwrap();
+    assert_eq!(rec.id, "plg_legacy_1");
+    assert_eq!(rec.source_subdir, None);
+    assert_eq!(rec.vault_id, None);
+    assert_eq!(rec.vault_entry_id, None);
+    assert_eq!(rec.pinned_tag, None);
+    assert_eq!(rec.update_policy, "notify");
+    assert_eq!(rec.dev_override_path, None);
+
+    let legacy_cfg: crate::config::AppConfig = serde_json::from_str("{}").unwrap();
+    assert!(legacy_cfg.vault_sources.is_empty());
+
+    let vault_cfg: VaultSourceConfig = serde_json::from_str(
+        r#"{
+            "id": "airlock-official",
+            "display_name": "Airlock Official Vault",
+            "registry_url": "https://raw.githubusercontent.com/example/airlock-vault/main/registry.json"
+        }"#,
+    )
+    .unwrap();
+    assert!(vault_cfg.enabled);
+    assert_eq!(vault_cfg.last_etag, None);
+    assert_eq!(vault_cfg.last_checked_at, None);
+}
+
+#[test]
+fn plugin_manifest_parses_compatibility_section_and_policy_normalization() {
+    let manifest: PluginManifest = serde_json::from_str(
+        r#"{
+            "name": "airlock-image",
+            "version": "0.2.0",
+            "description": "ImageAir",
+            "compatibility": {
+                "min_airlock_version": "1.0.0",
+                "pack_api_version": 1
+            }
+        }"#,
+    )
+    .unwrap();
+    let compat = manifest.compatibility.as_ref().expect("compatibility parsed");
+    assert_eq!(compat.min_airlock_version.as_deref(), Some("1.0.0"));
+    assert_eq!(compat.pack_api_version, Some(1));
+    assert!(
+        check_plugin_compatibility(
+            manifest.compatibility.as_ref(),
+            CURRENT_AIRLOCK_VERSION,
+            CURRENT_PACK_API_VERSION
+        )
+        .compatible
+    );
+
+    assert_eq!(normalize_update_policy("AUTO"), "auto");
+    assert_eq!(normalize_update_policy("manual"), "manual");
+    assert_eq!(normalize_update_policy("notify"), "notify");
+    assert_eq!(normalize_update_policy("unknown"), "notify");
+}
