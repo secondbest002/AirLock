@@ -2050,3 +2050,310 @@ fn plugin_manifest_parses_compatibility_section_and_policy_normalization() {
     assert_eq!(normalize_update_policy("notify"), "notify");
     assert_eq!(normalize_update_policy("unknown"), "notify");
 }
+
+#[test]
+fn vault_registry_validation_and_commit_sha_verification() {
+    let valid_sha = "0123456789abcdef0123456789abcdef01234567";
+    let valid_json = format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "airlock-official",
+            "display_name": "Airlock Official Vault",
+            "entries": [
+                {{
+                    "id": "airlock-image",
+                    "kind": "pack",
+                    "maintainer_tier": "first-party",
+                    "name": "ImageAir",
+                    "description": "Visual asset library",
+                    "source": {{
+                        "type": "git",
+                        "repo_url": "https://github.com/secondbest002/airlock-image.git",
+                        "subdir": null,
+                        "git_tag": "v0.1.0",
+                        "commit_sha": "{valid_sha}"
+                    }},
+                    "compatibility": {{
+                        "min_airlock_version": "1.0.0",
+                        "pack_api_version": 1
+                    }},
+                    "update_policy_default": "notify"
+                }}
+            ]
+        }}"#
+    );
+    let parsed = parse_and_validate_vault_registry(&valid_json).unwrap();
+    assert_eq!(parsed.vault_id, "airlock-official");
+    assert_eq!(parsed.entries.len(), 1);
+
+    // Unsupported schema version rejected
+    let bad_schema = valid_json.replace("\"schema_version\": 1", "\"schema_version\": 99");
+    assert!(parse_and_validate_vault_registry(&bad_schema).is_err());
+
+    // Invalid commit SHA rejected
+    let bad_sha = valid_json.replace(valid_sha, "short-sha");
+    assert!(parse_and_validate_vault_registry(&bad_sha).is_err());
+
+    // Duplicate entry ID rejected
+    let dup_json = format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "airlock-official",
+            "entries": [
+                {{
+                    "id": "dup-pack",
+                    "kind": "skill-pack",
+                    "name": "A",
+                    "source": {{ "repo_url": "https://github.com/a/b.git", "git_tag": "v1.0.0", "commit_sha": "{valid_sha}" }}
+                }},
+                {{
+                    "id": "dup-pack",
+                    "kind": "skill-pack",
+                    "name": "B",
+                    "source": {{ "repo_url": "https://github.com/a/b.git", "git_tag": "v1.0.0", "commit_sha": "{valid_sha}" }}
+                }}
+            ]
+        }}"#
+    );
+    assert!(parse_and_validate_vault_registry(&dup_json).is_err());
+
+    // SHA verification helper
+    assert!(verify_expected_commit_sha(None, None).is_ok());
+    assert!(verify_expected_commit_sha(Some(valid_sha), Some(&valid_sha.to_uppercase())).is_ok());
+    assert!(verify_expected_commit_sha(
+        Some(valid_sha),
+        Some("ffffffffffffffffffffffffffffffffffffffff")
+    )
+    .is_err());
+    assert!(verify_expected_commit_sha(Some(valid_sha), None).is_err());
+    assert!(validate_git_ref_name("v0.1.0").is_ok());
+    assert!(validate_git_ref_name("--upload-pack=evil").is_err());
+}
+
+#[tokio::test]
+async fn vault_http_etag_304_and_offline_cache_fallback() {
+    use axum::extract::State as AxumState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::Arc;
+
+    let valid_sha = "abcdef0123456789abcdef0123456789abcdef01";
+    let body = Arc::new(format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "test-vault",
+            "display_name": "Test Vault",
+            "entries": [
+                {{
+                    "id": "skills-core",
+                    "kind": "skill-pack",
+                    "maintainer_tier": "first-party",
+                    "name": "Core Skills",
+                    "source": {{
+                        "type": "git",
+                        "repo_url": "https://github.com/example/airlock-vault.git",
+                        "subdir": "packs/skills-core",
+                        "git_tag": "v1.0.0",
+                        "commit_sha": "{valid_sha}"
+                    }},
+                    "update_policy_default": "auto"
+                }}
+            ]
+        }}"#
+    ));
+
+    let app = Router::new()
+        .route(
+            "/registry.json",
+            get(
+                |AxumState(payload): AxumState<Arc<String>>, headers: HeaderMap| async move {
+                    if headers
+                        .get("if-none-match")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("\"etag-v1\"")
+                    {
+                        return (StatusCode::NOT_MODIFIED, HeaderMap::new(), String::new())
+                            .into_response();
+                    }
+                    let mut resp_headers = HeaderMap::new();
+                    resp_headers.insert("etag", "\"etag-v1\"".parse().unwrap());
+                    (StatusCode::OK, resp_headers, (*payload).clone()).into_response()
+                },
+            ),
+        )
+        .with_state(body);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_etag_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let url = format!("http://{addr}/registry.json");
+    {
+        let mut cfg = state.config.write().await;
+        cfg.vault_sources.push(VaultSourceConfig {
+            id: "test-vault".to_string(),
+            display_name: "Test Vault".to_string(),
+            registry_url: url.clone(),
+            enabled: true,
+            last_etag: None,
+            last_checked_at: None,
+        });
+    }
+
+    // 1. Initial fetch returns 200 OK, writes disk cache, and persists ETag
+    let reg1 = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg1.entries.len(), 1);
+    {
+        let cfg = state.config.read().await;
+        assert_eq!(
+            cfg.vault_sources[0].last_etag.as_deref(),
+            Some("\"etag-v1\"")
+        );
+    }
+
+    // 2. Second fetch sends If-None-Match -> 304 Not Modified -> serves from local cache
+    let client = reqwest::Client::new();
+    let outcome_304 = fetch_vault_registry_http(&client, &url, Some("\"etag-v1\""))
+        .await
+        .unwrap();
+    assert_eq!(outcome_304, VaultFetchOutcome::NotModified);
+    let reg2 = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg2, reg1);
+
+    // 3. Shut down server -> refresh falls back to offline cache cleanly
+    server_handle.abort();
+    let reg_offline = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg_offline, reg1);
+
+    // 4. Catalog view detects update_available and dev_override suppression
+    let installed = vec![InstalledPluginRecord {
+        id: "plg_skills_core".to_string(),
+        name: "skills-core".to_string(),
+        version: "1.0.0".to_string(),
+        vault_entry_id: Some("skills-core".to_string()),
+        source_ref: Some("1111111111111111111111111111111111111111".to_string()),
+        pinned_tag: Some("v0.9.0".to_string()),
+        ..Default::default()
+    }];
+    let views = build_vault_catalog_views("test-vault", &reg1, &installed, "1.0.0", 1);
+    assert_eq!(views.len(), 1);
+    assert!(views[0].update_available);
+    assert!(views[0].compatibility_status.compatible);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn subdir_and_vault_metadata_persist_and_incompatible_plugin_is_blocked() {
+    let base = std::env::temp_dir().join("smart_mcp_subdir_compat_gate_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let repo_dir = base.join("monorepo");
+    let sub_ok = repo_dir.join("packs/ok-pack");
+    let sub_bad = repo_dir.join("packs/future-pack");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&sub_ok).unwrap();
+    fs::create_dir_all(&sub_bad).unwrap();
+
+    fs::write(
+        sub_ok.join("plugin.json"),
+        r#"{
+            "name": "ok-pack",
+            "version": "1.0.0",
+            "description": "Compatible subdir pack",
+            "compatibility": { "min_airlock_version": "1.0.0", "pack_api_version": 1 }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        sub_bad.join("plugin.json"),
+        r#"{
+            "name": "future-pack",
+            "version": "2.0.0",
+            "description": "Incompatible future pack",
+            "compatibility": { "min_airlock_version": "99.0.0", "pack_api_version": 1 }
+        }"#,
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    // 1. Compatible subdir pack persists source_subdir, vault_id, pinned_tag, update_policy
+    let preview_ok = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        repo_dir.to_str().unwrap(),
+        Some("packs/ok-pack"),
+        PluginSourcePin {
+            git_tag: Some("v1.0.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("ok-pack"),
+            update_policy_default: Some("auto"),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(preview_ok.compatibility.compatible);
+    assert_eq!(preview_ok.subdir.as_deref(), Some("packs/ok-pack"));
+
+    let rec = confirm_install_plugin(
+        &state,
+        &preview_ok.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.source_subdir.as_deref(), Some("packs/ok-pack"));
+    assert_eq!(rec.vault_id.as_deref(), Some("airlock-official"));
+    assert_eq!(rec.vault_entry_id.as_deref(), Some("ok-pack"));
+    assert_eq!(rec.pinned_tag.as_deref(), Some("v1.0.0"));
+    assert_eq!(rec.update_policy, "auto");
+
+    // 2. Incompatible pack is flagged in preview and blocked on confirm_install_plugin
+    let preview_bad = inspect_plugin_source(
+        &state,
+        "local",
+        repo_dir.to_str().unwrap(),
+        Some("packs/future-pack"),
+    )
+    .await
+    .unwrap();
+    assert!(!preview_bad.compatibility.compatible);
+    let err = confirm_install_plugin(
+        &state,
+        &preview_bad.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("tidak kompatibel"));
+
+    let _ = fs::remove_dir_all(&base);
+}

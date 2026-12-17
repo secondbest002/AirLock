@@ -1,5 +1,6 @@
 use super::manifest::*;
 use super::runtime::remove_dir_jailed;
+use super::vault::{is_valid_commit_sha, validate_git_ref_name};
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_hub::sanitize_namespace;
 use crate::plugin_scanner::{
@@ -277,11 +278,52 @@ fn build_mcp_preview_items(
     (items, all_secrets, warnings)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PluginSourcePin<'a> {
+    pub git_tag: Option<&'a str>,
+    pub expected_commit_sha: Option<&'a str>,
+    pub vault_id: Option<&'a str>,
+    pub vault_entry_id: Option<&'a str>,
+    pub update_policy_default: Option<&'a str>,
+}
+
+pub fn verify_expected_commit_sha(
+    expected: Option<&str>,
+    actual: Option<&str>,
+) -> Result<(), String> {
+    let Some(exp_raw) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if !is_valid_commit_sha(exp_raw) {
+        return Err(format!("expected_commit_sha tidak valid: '{exp_raw}'."));
+    }
+    let Some(act_raw) = actual.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("Gagal membaca commit SHA (HEAD) dari hasil clone Git.".to_string());
+    };
+    if !act_raw.eq_ignore_ascii_case(exp_raw) {
+        return Err(format!(
+            "Commit SHA mismatch: diharapkan '{exp_raw}', tetapi hasil clone adalah '{act_raw}'."
+        ));
+    }
+    Ok(())
+}
+
 pub async fn inspect_plugin_source(
     state: &AppState,
     source_type: &str,
     location: &str,
     subdir: Option<&str>,
+) -> Result<PluginInstallPreview, String> {
+    inspect_plugin_source_pinned(state, source_type, location, subdir, PluginSourcePin::default())
+        .await
+}
+
+pub async fn inspect_plugin_source_pinned(
+    state: &AppState,
+    source_type: &str,
+    location: &str,
+    subdir: Option<&str>,
+    pin: PluginSourcePin<'_>,
 ) -> Result<PluginInstallPreview, String> {
     let stype = source_type.trim().to_ascii_lowercase();
     let loc_trim = location.trim();
@@ -332,8 +374,17 @@ pub async fn inspect_plugin_source(
             )
             .map_err(|e| format!("Gagal membuat direktori staging plugin: {e}"))?;
 
+            let validated_tag = match pin.git_tag.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(t) => Some(validate_git_ref_name(t)?),
+                None => None,
+            };
+
             let mut cmd = Command::new("git");
-            cmd.args(["clone", "--depth", "1", "--", &validated_url])
+            cmd.args(["clone", "--depth", "1"]);
+            if let Some(ref tag) = validated_tag {
+                cmd.args(["--branch", tag]);
+            }
+            cmd.args(["--", &validated_url])
                 .arg(&staging_root)
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .stdin(Stdio::null())
@@ -380,6 +431,13 @@ pub async fn inspect_plugin_source(
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty());
+
+            if let Err(err) =
+                verify_expected_commit_sha(pin.expected_commit_sha, git_sha.as_deref())
+            {
+                let _ = fs::remove_dir_all(&canon);
+                return Err(err);
+            }
 
             (
                 Some(canon.clone()),
@@ -480,6 +538,22 @@ pub async fn inspect_plugin_source(
         }
     };
 
+    let mut warnings = warnings;
+    let compatibility = check_plugin_compatibility(
+        manifest.compatibility.as_ref(),
+        CURRENT_AIRLOCK_VERSION,
+        CURRENT_PACK_API_VERSION,
+    );
+    if !compatibility.compatible {
+        for reason in &compatibility.reasons {
+            warnings.push(format!("Inkompatibel dengan host: {reason}"));
+        }
+    }
+
+    let normalized_subdir = subdir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mcp_server_keys: Vec<String> = mcp_servers.iter().map(|m| m.server_key.clone()).collect();
     let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
     let entry = PluginStagingEntry {
@@ -489,12 +563,34 @@ pub async fn inspect_plugin_source(
         source_label,
         source_kind,
         source_ref,
+        source_subdir: normalized_subdir.clone(),
+        vault_id: pin
+            .vault_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        vault_entry_id: pin
+            .vault_entry_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        pinned_tag: pin
+            .git_tag
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        update_policy_default: pin
+            .update_policy_default
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| normalize_update_policy(s).to_string()),
         manifest: manifest.clone(),
         manifest_sha256: manifest_sha256.clone(),
         mcp_server_keys,
         skill_names,
         required_secrets: required_secrets.clone(),
         security_scan: security_scan.clone(),
+        compatibility: compatibility.clone(),
         created_at: Instant::now(),
     };
     state
@@ -507,7 +603,7 @@ pub async fn inspect_plugin_source(
         staging_id,
         source_type: stype,
         location: loc_trim.to_string(),
-        subdir: subdir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        subdir: normalized_subdir,
         manifest,
         manifest_sha256,
         mcp_servers,
@@ -515,6 +611,7 @@ pub async fn inspect_plugin_source(
         required_secrets,
         warnings,
         security_scan,
+        compatibility,
     })
 }
 
@@ -609,6 +706,13 @@ pub async fn confirm_install_plugin(
         let staged_ref = staging_guard
             .get(key)
             .ok_or_else(|| "Sesi preview/staging plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
+        if !staged_ref.compatibility.compatible {
+            return Err(format!(
+                "Instalasi plugin '{}' diblokir karena tidak kompatibel dengan versi Airlock saat ini: {}",
+                staged_ref.manifest.name,
+                staged_ref.compatibility.reasons.join("; ")
+            ));
+        }
         let scan_report = match &staged_ref.security_scan {
             Some(rep) => Some(rep.clone()),
             None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
@@ -769,11 +873,16 @@ pub async fn confirm_install_plugin(
         ui: staged.manifest.ui,
         enabled_extras: Vec::new(),
         runtime_status,
-        source_subdir: None,
-        vault_id: None,
-        vault_entry_id: None,
-        pinned_tag: None,
-        update_policy: default_plugin_update_policy(),
+        source_subdir: staged.source_subdir,
+        vault_id: staged.vault_id,
+        vault_entry_id: staged.vault_entry_id,
+        pinned_tag: staged.pinned_tag,
+        update_policy: staged
+            .update_policy_default
+            .as_deref()
+            .map(normalize_update_policy)
+            .unwrap_or("notify")
+            .to_string(),
         dev_override_path: None,
     };
 

@@ -384,6 +384,7 @@ pub struct PluginInstallPreview {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub security_scan: Option<SecurityScanReport>,
+    pub compatibility: PluginCompatibilityStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -395,12 +396,18 @@ pub struct PluginStagingEntry {
     pub source_label: String,
     pub source_kind: String,
     pub source_ref: Option<String>,
+    pub source_subdir: Option<String>,
+    pub vault_id: Option<String>,
+    pub vault_entry_id: Option<String>,
+    pub pinned_tag: Option<String>,
+    pub update_policy_default: Option<String>,
     pub manifest: PluginManifest,
     pub manifest_sha256: String,
     pub mcp_server_keys: Vec<String>,
     pub skill_names: Vec<String>,
     pub required_secrets: Vec<String>,
     pub security_scan: Option<SecurityScanReport>,
+    pub compatibility: PluginCompatibilityStatus,
     pub created_at: Instant,
 }
 
