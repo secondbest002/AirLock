@@ -314,17 +314,10 @@ def _resolve_library_root(raw: str | None) -> Path:
     allowed_roots = _allowed_library_roots()
     if raw:
         resolved = Path(raw).expanduser().resolve()
-        if allowed_roots:
-            if not any(resolved.is_relative_to(base) for base in allowed_roots):
-                raise HygieneError(
-                    f"Requested library_root '{resolved}' is outside allowed roots."
-                )
-        else:
-            fallback_root = Path(os.getcwd()).resolve()
-            if not resolved.is_relative_to(fallback_root):
-                raise HygieneError(
-                    f"Requested library_root '{resolved}' is outside workspace root '{fallback_root}'."
-                )
+        if allowed_roots and not any(resolved.is_relative_to(base) for base in allowed_roots):
+            raise HygieneError(
+                f"Requested library_root '{resolved}' is outside allowed roots."
+            )
         return resolved
     if allowed_roots:
         return allowed_roots[0]
