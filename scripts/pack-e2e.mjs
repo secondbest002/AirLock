@@ -710,6 +710,28 @@ function verifyBundledResourcesManifest() {
 
   const forbiddenSegmentRe = /(?:^|[\\/])(\.venv|venv|__pycache__|\.pytest_cache|node_modules)(?:[\\/]|$)|\.pyc$/i;
   const entries = Object.entries(resources);
+  const isStagedDirOnly =
+    entries.length === 1 &&
+    entries[0][0].replace(/\\/g, "/").replace(/\/+$/, "") === "target/staged-plugins" &&
+    String(entries[0][1]).replace(/\\/g, "/").replace(/\/+$/, "") === "plugins";
+  if (isStagedDirOnly) {
+    const stagedAbs = path.resolve(REPO_ROOT, "src-tauri", entries[0][0]);
+    if (fs.existsSync(stagedAbs)) {
+      let verifiedFiles = 0;
+      const walk = (dir) => {
+        for (const dirent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, dirent.name);
+          const rel = path.relative(stagedAbs, full);
+          assert.ok(!forbiddenSegmentRe.test(rel), `Forbidden artifact in staged plugins: ${rel}`);
+          if (dirent.isDirectory()) walk(full);
+          else verifiedFiles += 1;
+        }
+      };
+      walk(stagedAbs);
+      return { entries: 1, verifiedFiles };
+    }
+    return { entries: 1, verifiedFiles: 0 };
+  }
   assert.ok(entries.length >= 20, "expected bundled plugin entries in bundle.resources");
 
   let verifiedFiles = 0;
