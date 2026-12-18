@@ -604,7 +604,7 @@ async function main() {
     }
 
     // Basic modal ARIA & keyboard Escape smoke check
-    const modalAudit = await evalValue(`(() => {
+    const modalAudit = await cdp.evaluate(`(() => {
       const dialogs = Array.from(document.querySelectorAll("dialog"));
       const missingLabel = [];
       for (const d of dialogs) {
