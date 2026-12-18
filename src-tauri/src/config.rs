@@ -543,8 +543,28 @@ impl AppConfig {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        let Ok(mut cfg) = serde_json::from_str::<Self>(&raw) else {
-            return Self::default();
+        let mut cfg = match serde_json::from_str::<Self>(&raw) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let corrupt_path = path.with_extension(format!("json.corrupt.{ts}"));
+                match std::fs::copy(path, &corrupt_path) {
+                    Ok(_) => eprintln!(
+                        "[AirLock] Failed to parse config '{}' ({err}); backed up corrupt file to '{}' and falling back to defaults.",
+                        path.display(),
+                        corrupt_path.display()
+                    ),
+                    Err(copy_err) => eprintln!(
+                        "[AirLock] Failed to parse config '{}' ({err}); failed to back up to '{}' ({copy_err}); falling back to defaults.",
+                        path.display(),
+                        corrupt_path.display()
+                    ),
+                }
+                return Self::default();
+            }
         };
         if cfg.schema_version < CURRENT_CONFIG_SCHEMA_VERSION {
             let bak_path = path.with_extension("json.bak");

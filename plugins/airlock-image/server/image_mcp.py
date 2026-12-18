@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import os
 import sys
@@ -294,17 +295,40 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-_SERVICES_CACHE: dict[str, dict[str, Any]] = {}
+SERVICES_CACHE_MAX_ENTRIES = 8
+_SERVICES_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+def _allowed_library_roots() -> list[Path]:
+    roots: list[Path] = []
+    for env_key in ("AIRLOCK_IMAGE_LIBRARY", "AIRLOCK_WORKSPACE_DIR"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            resolved = Path(val).expanduser().resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+    return roots
 
 
 def _resolve_library_root(raw: str | None) -> Path:
-    candidate = (
-        raw
-        or os.environ.get("AIRLOCK_IMAGE_LIBRARY")
-        or os.environ.get("AIRLOCK_WORKSPACE_DIR")
-        or os.getcwd()
-    )
-    return Path(candidate).expanduser().resolve()
+    allowed_roots = _allowed_library_roots()
+    if raw:
+        resolved = Path(raw).expanduser().resolve()
+        if allowed_roots:
+            if not any(resolved.is_relative_to(base) for base in allowed_roots):
+                raise HygieneError(
+                    f"Requested library_root '{resolved}' is outside allowed roots."
+                )
+        else:
+            fallback_root = Path(os.getcwd()).resolve()
+            if not resolved.is_relative_to(fallback_root):
+                raise HygieneError(
+                    f"Requested library_root '{resolved}' is outside workspace root '{fallback_root}'."
+                )
+        return resolved
+    if allowed_roots:
+        return allowed_roots[0]
+    return Path(os.getcwd()).resolve()
 
 
 def _arg_library_root(args: dict[str, Any]) -> str | None:
@@ -312,25 +336,46 @@ def _arg_library_root(args: dict[str, Any]) -> str | None:
     return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
 
+def _close_services(svc: dict[str, Any]) -> None:
+    ingest = svc.get("ingest")
+    if ingest is not None and callable(getattr(ingest, "stop_watcher", None)):
+        try:
+            ingest.stop_watcher()
+        except Exception:
+            pass
+    db = svc.get("db")
+    if db is not None and callable(getattr(db, "close", None)):
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 def _get_services(library_root: str | None) -> dict[str, Any]:
     root = _resolve_library_root(library_root)
     key = str(root)
-    if key not in _SERVICES_CACHE:
-        db = ImageAirDB(root)
-        versions = VersionStore(db)
-        library = ImageLibrary(db, versions)
-        bibles = BibleManager(db)
-        prompts = PromptStudio(db, bibles)
-        ingest = IngestManager(db, library, versions, prompts)
-        _SERVICES_CACHE[key] = {
-            "db": db,
-            "versions": versions,
-            "library": library,
-            "bibles": bibles,
-            "prompts": prompts,
-            "ingest": ingest,
-        }
-    return _SERVICES_CACHE[key]
+    if key in _SERVICES_CACHE:
+        _SERVICES_CACHE.move_to_end(key)
+        return _SERVICES_CACHE[key]
+    db = ImageAirDB(root)
+    versions = VersionStore(db)
+    library = ImageLibrary(db, versions)
+    bibles = BibleManager(db)
+    prompts = PromptStudio(db, bibles)
+    ingest = IngestManager(db, library, versions, prompts)
+    svc = {
+        "db": db,
+        "versions": versions,
+        "library": library,
+        "bibles": bibles,
+        "prompts": prompts,
+        "ingest": ingest,
+    }
+    _SERVICES_CACHE[key] = svc
+    while len(_SERVICES_CACHE) > SERVICES_CACHE_MAX_ENTRIES:
+        _, evicted = _SERVICES_CACHE.popitem(last=False)
+        _close_services(evicted)
+    return svc
 
 
 def _clamp_max_chars(raw: Any) -> int:

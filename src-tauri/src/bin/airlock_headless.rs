@@ -147,8 +147,9 @@ async fn main() {
     ));
 
     // Headless mode has no desktop GUI to display OAuth consent popups;
-    // access is already gated by the secret /mcp/<token> endpoint.
-    state.require_oauth_consent.store(false, Ordering::SeqCst);
+    // keep consent enforcement enabled so unapproved OAuth clients fail closed.
+    // Access for automation is via the secret /mcp/<token> endpoint or pre-trusted clients.
+    state.require_oauth_consent.store(true, Ordering::SeqCst);
 
     // Apply CLI/env overrides cleanly
     if let Some(port) = cli.port {

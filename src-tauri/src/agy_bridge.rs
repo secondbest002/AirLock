@@ -142,6 +142,32 @@ fn configure_agy_base_cmd(bin: &Path, cwd: Option<&Path>) -> Command {
     cmd
 }
 
+fn redact_mcp_token_in_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(idx) = rest.find("/mcp/") {
+        out.push_str(&rest[..idx + 5]);
+        let after = &rest[idx + 5..];
+        let token_len = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}' | '?' | '#' | '&')
+            })
+            .unwrap_or(after.len());
+        if token_len > 0 {
+            out.push_str("<redacted>");
+            rest = &after[token_len..];
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_agy_args_for_error(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| redact_mcp_token_in_str(a)).collect()
+}
+
 async fn run_agy_oneshot(
     bin: &Path,
     args: &[&str],
@@ -154,9 +180,13 @@ async fn run_agy_oneshot(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Gagal menjalankan agy {:?}: {e}", args))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "Gagal menjalankan agy {:?}: {}",
+            redact_agy_args_for_error(args),
+            redact_mcp_token_in_str(&e.to_string())
+        )
+    })?;
 
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
@@ -183,7 +213,10 @@ async fn run_agy_oneshot(
             terminate_and_reap_child(&mut child).await;
             out_task.abort();
             err_task.abort();
-            return Err(format!("Gagal menunggu proses agy: {e}"));
+            return Err(format!(
+                "Gagal menunggu proses agy: {}",
+                redact_mcp_token_in_str(&e.to_string())
+            ));
         }
         Err(_) => {
             terminate_and_reap_child(&mut child).await;
@@ -191,7 +224,7 @@ async fn run_agy_oneshot(
             err_task.abort();
             return Err(format!(
                 "Perintah agy {:?} melebihi batas waktu ({timeout_secs}s). Pastikan Anda sudah login via terminal (`agy`).",
-                args
+                redact_agy_args_for_error(args)
             ));
         }
     };
@@ -199,8 +232,8 @@ async fn run_agy_oneshot(
     let stdout_raw = out_task.await.unwrap_or_default();
     let stderr_raw = err_task.await.unwrap_or_default();
     let re = ansi_regex();
-    let stdout = re.replace_all(&stdout_raw, "").trim().to_string();
-    let stderr = re.replace_all(&stderr_raw, "").trim().to_string();
+    let stdout = redact_mcp_token_in_str(re.replace_all(&stdout_raw, "").trim());
+    let stderr = redact_mcp_token_in_str(re.replace_all(&stderr_raw, "").trim());
 
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
@@ -320,7 +353,7 @@ pub async fn register_airlock_mcp_in_agy(
     };
 
     if code != 0 {
-        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let detail = redact_mcp_token_in_str(if !stderr.is_empty() { &stderr } else { &stdout });
         return Err(format!("`agy mcp add` gagal (exit {code}): {detail}"));
     }
 

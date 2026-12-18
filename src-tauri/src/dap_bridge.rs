@@ -380,13 +380,9 @@ mod inner {
             .unwrap_or_else(|| json!({}));
         if let Some(obj) = target_args.as_object_mut() {
             if let Some(prog) = args.get("program").and_then(|v| v.as_str()) {
-                let resolved_prog = if Path::new(prog).is_absolute() {
-                    prog.to_string()
-                } else {
-                    resolve_jailed_path(&ws.canon_root, prog)
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| prog.to_string())
-                };
+                let resolved_prog = resolve_jailed_path(&ws.canon_root, prog)?
+                    .to_string_lossy()
+                    .to_string();
                 obj.entry("program".to_string())
                     .or_insert_with(|| json!(resolved_prog));
             }

@@ -718,19 +718,22 @@ pub async fn confirm_install_plugin(
             ));
         }
         let scan_report = match &staged_ref.security_scan {
-            Some(rep) => Some(rep.clone()),
-            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+            Some(rep) => rep.clone(),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).map_err(
+                |e| format!(
+                    "Gagal memindai keamanan plugin '{}': {e}",
+                    staged_ref.manifest.name
+                ),
+            )?,
         };
-        if let Some(ref rep) = scan_report {
-            if let InstallPolicyDecision::Blocked {
-                critical_count,
-                summary,
-            } = evaluate_install_policy(rep, allow_critical_override)
-            {
-                return Err(format!(
-                    "Instalasi plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
-                ));
-            }
+        if let InstallPolicyDecision::Blocked {
+            critical_count,
+            summary,
+        } = evaluate_install_policy(&scan_report, allow_critical_override)
+        {
+            return Err(format!(
+                "Instalasi plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+            ));
         }
     }
 
@@ -1055,19 +1058,22 @@ where
             ));
         }
         let scan_report = match &staged_ref.security_scan {
-            Some(rep) => Some(rep.clone()),
-            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+            Some(rep) => rep.clone(),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).map_err(
+                |e| format!(
+                    "Gagal memindai keamanan update plugin '{}': {e}",
+                    staged_ref.manifest.name
+                ),
+            )?,
         };
-        if let Some(ref rep) = scan_report {
-            if let InstallPolicyDecision::Blocked {
-                critical_count,
-                summary,
-            } = evaluate_install_policy(rep, allow_critical_override)
-            {
-                return Err(format!(
-                    "Update plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
-                ));
-            }
+        if let InstallPolicyDecision::Blocked {
+            critical_count,
+            summary,
+        } = evaluate_install_policy(&scan_report, allow_critical_override)
+        {
+            return Err(format!(
+                "Update plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+            ));
         }
     }
 

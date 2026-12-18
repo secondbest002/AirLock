@@ -573,6 +573,55 @@ pub async fn exec_git_ops_with_mode(
             .await
             .map_err(|e| format!("Task shadow_git gagal: {e}"))??;
 
+            if op == "shadow_rollback" {
+                let target_label = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                state
+                    .record_audit(
+                        AuditEntry {
+                            id: AppState::next_audit_id(),
+                            timestamp: AppState::now_timestamp(),
+                            source: source.to_string(),
+                            tool_name: "git_ops".to_string(),
+                            target_path: None,
+                            summary: format!("shadow_rollback to {target_label}"),
+                            diff_text: Some(out_text.clone()),
+                            can_revert: false,
+                            reverted: false,
+                            tokens_saved: 0,
+                            original_content: None,
+                            original_blob_hash: None,
+                            file_existed_before: false,
+                            post_edit_hash: None,
+                            group_id: None,
+                            move_from_path: None,
+                            workspace_id: Some(ws.id.clone()),
+                            workspace_alias: Some(ws.alias.clone()),
+                            workspace_root: Some(ws.clean_path.clone()),
+                            pack_id: None,
+                        },
+                        0,
+                    )
+                    .await;
+                let invalidated_paths: Vec<String> =
+                    crate::verification_ledger::VerificationLedger::load_for_workspace(root, &ws.id)
+                        .map(|ledger| {
+                            ledger
+                                .entries()
+                                .values()
+                                .flat_map(|e| e.covered_paths.iter().cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                if !invalidated_paths.is_empty() {
+                    state
+                        .verification_tracker
+                        .record_mutated_paths(root, &ws.id, &invalidated_paths);
+                }
+            }
+
             return Ok(format!("GIT OP: {op} (exit 0)\n{out_text}"));
         }
         "status" => {

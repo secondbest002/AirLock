@@ -48,6 +48,91 @@ BLOCKED_ACTIONS = frozenset(
     }
 )
 
+BLOCKED_ACTION_FLAGS = frozenset(
+    {
+        "-o",
+        "--output",
+        "--output-dir",
+        "--out",
+        "--exec",
+        "--exec-cmd",
+        "--cookies",
+        "--cookies-from-browser",
+        "--config",
+        "--config-location",
+        "--proxy",
+        "--plugin-dirs",
+        "--cache-dir",
+        "--home",
+        "--paths",
+        "--batch-file",
+        "--load-info-json",
+        "--print-to-file",
+        "--write-info-json",
+        "--write-subs",
+        "--write-auto-subs",
+        "--write-thumbnail",
+        "--download",
+    }
+)
+
+# Strict allowlist of safe read-only flags keyed by (channel, action).
+# Actions not listed accept positional arguments only.
+ALLOWED_ACTION_FLAGS: dict[tuple[str, str], frozenset[str]] = {
+    ("youtube", "search"): frozenset({"--limit", "-n", "--json"}),
+    ("youtube", "info"): frozenset({"--json"}),
+    ("youtube", "subtitles"): frozenset({"--lang", "--langs", "--json"}),
+    ("web", "read"): frozenset({"--json", "--format"}),
+    ("web", "search"): frozenset({"--limit", "-n", "--json"}),
+    ("reddit", "search"): frozenset({"--limit", "-n", "--sort", "--time", "--json"}),
+    ("reddit", "post"): frozenset({"--limit", "-n", "--json"}),
+    ("reddit", "subreddit"): frozenset({"--limit", "-n", "--sort", "--time", "--json"}),
+    ("reddit", "comments"): frozenset({"--limit", "-n", "--sort", "--json"}),
+    ("bilibili", "search"): frozenset({"--limit", "-n", "--page", "--json"}),
+    ("bilibili", "trending"): frozenset({"--limit", "-n", "--json"}),
+    ("bilibili", "info"): frozenset({"--json"}),
+    ("github", "search"): frozenset({"--limit", "-n", "--sort", "--order", "--json"}),
+    ("github", "repo"): frozenset({"--json"}),
+    ("github", "issue"): frozenset({"--state", "--limit", "-n", "--json"}),
+    ("github", "issues"): frozenset({"--state", "--limit", "-n", "--json"}),
+    ("github", "pr"): frozenset({"--state", "--limit", "-n", "--json"}),
+    ("github", "prs"): frozenset({"--state", "--limit", "-n", "--json"}),
+    ("github", "readme"): frozenset({"--json"}),
+}
+
+
+def validate_action_args(
+    channel: str, action: str, extra_raw: Any
+) -> tuple[list[str] | None, str | None]:
+    """Validate reach_action extra args against a strict per-channel/action flag allowlist."""
+    if not isinstance(extra_raw, list):
+        return None, "'args' must be a list of strings."
+    allowed_flags = ALLOWED_ACTION_FLAGS.get((channel, action), frozenset())
+    extra: list[str] = []
+    for item in extra_raw:
+        token = str(item)
+        stripped = token.strip()
+        if not stripped:
+            continue
+        if "\x00" in token:
+            return None, "Invalid argument: null byte is not allowed."
+        if stripped.startswith("-") and stripped != "-":
+            flag_name = stripped.split("=", 1)[0].lower()
+            if flag_name in BLOCKED_ACTION_FLAGS or (
+                len(flag_name) > 2 and flag_name.startswith("-o")
+            ):
+                return (
+                    None,
+                    f"Flag '{flag_name}' is blocked because this plugin is strictly read-only.",
+                )
+            if flag_name not in allowed_flags:
+                return (
+                    None,
+                    f"Flag '{flag_name}' is not allowed for {channel} {action}.",
+                )
+        extra.append(token)
+    return extra, None
+
 DEFAULT_MAX_CHARS = 12000
 MIN_MAX_CHARS = 500
 MAX_MAX_CHARS = 50000
@@ -408,7 +493,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if err:
             return _mcp_text_result(err, is_error=True)
         action = str(args.get("action") or "").strip().lower()
-        if not action or any(c.isspace() for c in action):
+        if not action or action.startswith("-") or any(c.isspace() for c in action):
             return _mcp_text_result("Invalid 'action': must be a single non-empty token.", is_error=True)
         if action in BLOCKED_ACTIONS:
             return _mcp_text_result(
@@ -416,10 +501,9 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 "Run setup/login/configure commands directly in your local terminal.",
                 is_error=True,
             )
-        extra_raw = args.get("args", [])
-        if not isinstance(extra_raw, list):
-            return _mcp_text_result("'args' must be a list of strings.", is_error=True)
-        extra = [str(item) for item in extra_raw if str(item).strip()]
+        extra, arg_err = validate_action_args(channel, action, args.get("args", []))
+        if arg_err or extra is None:
+            return _mcp_text_result(arg_err or "Invalid 'args'.", is_error=True)
         res = run_cli([channel, action, *extra], max_chars=max_chars, channel=channel)
         return _format_cli_result(res)
 

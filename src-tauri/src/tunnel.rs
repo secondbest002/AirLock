@@ -72,23 +72,14 @@ fn find_tailscale_binary() -> Option<PathBuf> {
 }
 
 fn spawn_cloudflared(args: &[&str], tunnel_token: Option<&str>) -> Result<Child, String> {
-    let mut cmd = if let Some(bin) = find_cloudflared_binary() {
-        let mut c = Command::new(bin);
-        c.args(args);
-        c
-    } else if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd.exe");
-        let mut full_args = vec!["/C", "npx", "-y", "cloudflared"];
-        full_args.extend_from_slice(args);
-        c.args(&full_args);
-        c
-    } else {
-        let mut c = Command::new("npx");
-        let mut full_args = vec!["-y", "cloudflared"];
-        full_args.extend_from_slice(args);
-        c.args(&full_args);
-        c
+    let Some(bin) = find_cloudflared_binary() else {
+        return Err(
+            "Binary `cloudflared` tidak ditemukan. Instal cloudflared resmi (mis. via winget, brew, atau package manager OS / https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) alih-alih fallback npx."
+                .to_string(),
+        );
     };
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
 
     if let Some(tok) = tunnel_token {
         cmd.env("TUNNEL_TOKEN", tok);
@@ -101,7 +92,7 @@ fn spawn_cloudflared(args: &[&str], tunnel_token: Option<&str>) -> Result<Child,
     configure_child_process_group(&mut cmd);
 
     cmd.spawn()
-        .map_err(|e| format!("Gagal menjalankan cloudflared / npx: {e}"))
+        .map_err(|e| format!("Gagal menjalankan cloudflared: {e}"))
 }
 
 fn normalize_public_url(raw: &str) -> Option<String> {

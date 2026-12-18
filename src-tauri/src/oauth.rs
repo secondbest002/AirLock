@@ -291,12 +291,12 @@ pub async fn handle_oauth_register(
         .cloned()
         .collect();
 
-    if !raw_uris.is_empty() && redirect_uris.is_empty() {
+    if raw_uris.is_empty() || redirect_uris.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_redirect_uri",
-                "error_description": "redirect_uris must be https or http loopback"
+                "error_description": "At least one valid https or http loopback redirect_uri is required"
             })),
         )
             .into_response();
@@ -533,8 +533,7 @@ pub async fn handle_oauth_authorize(
             )
                 .into_response();
         };
-        let uri_allowed = client.redirect_uris.is_empty()
-            || client.redirect_uris.iter().any(|u| u == &redirect_uri);
+        let uri_allowed = client.redirect_uris.iter().any(|u| u == &redirect_uri);
         if !uri_allowed {
             return (
                 StatusCode::BAD_REQUEST,

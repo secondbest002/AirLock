@@ -312,6 +312,9 @@ dist/
 build/
 .next/
 __pycache__/
+.env
+.env.*
+.venv/
 ";
         let _ = std::fs::write(&exclude_path, exclude_rules);
         Ok(())
@@ -447,7 +450,7 @@ __pycache__/
             .to_string();
 
         // Restore all tracked files to exact checkpoint tree, then clean untracked shell artifacts
-        // while strictly preserving real .git/, .airlock/, target/, and node_modules/.
+        // while strictly preserving real .git/, .airlock/, target/, node_modules/, env files, venv, and build outputs.
         self.run_git(&["read-tree", "--reset", "-u", &resolved])?;
         let cleaned = self.run_git(&[
             "clean",
@@ -460,6 +463,20 @@ __pycache__/
             "target",
             "-e",
             "node_modules",
+            "-e",
+            "dist",
+            "-e",
+            "build",
+            "-e",
+            ".next",
+            "-e",
+            "__pycache__",
+            "-e",
+            ".env",
+            "-e",
+            ".env.*",
+            "-e",
+            ".venv",
         ])?;
         Ok(format!(
             "SHADOW_ROLLBACK_OK: {}\n{}",
