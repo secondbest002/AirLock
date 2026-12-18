@@ -750,18 +750,92 @@ function formatSummary(title, summary) {
   }
 }
 
+async function runMockPackE2E() {
+  const packDir = path.join(REPO_ROOT, "tests", "fixtures", "mock-pack");
+  const manifestPath = path.join(packDir, "plugin.json");
+  const scriptPath = path.join(packDir, "server", "mock_mcp.mjs");
+  const uiHtmlPath = path.join(packDir, "ui", "index.html");
+  const uiAppPath = path.join(packDir, "ui", "app.js");
+
+  assert.ok(fs.existsSync(manifestPath), "Missing mock-pack plugin.json");
+  assert.ok(fs.existsSync(scriptPath), "Missing mock-pack MCP server");
+  assert.ok(fs.existsSync(uiHtmlPath), "Missing mock-pack ui/index.html");
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.compatibility?.pack_api_version, 1, "mock-pack must declare pack_api_version=1");
+  const html = fs.readFileSync(uiHtmlPath, "utf8");
+  assert.ok(html.includes("Content-Security-Policy"), "mock-pack ui/index.html must include CSP meta tag");
+
+  const runner = {
+    command: process.execPath,
+    args: [scriptPath],
+    cwd: packDir,
+    label: "fixture:mock-pack",
+  };
+  const client = new StdioMcpClient("MockPack", runner);
+  try {
+    const init = await client.request(
+      "initialize",
+      { protocolVersion: "2024-11-05", capabilities: {} },
+      "initialize"
+    );
+    assert.equal(init.result.serverInfo.name, "mock-pack");
+    client.notify("notifications/initialized");
+
+    const listResp = await client.request("tools/list", {}, "tools/list");
+    const toolNames = new Set((listResp.result.tools || []).map((t) => t.name));
+    assert.ok(toolNames.has("mock_echo"), "mock-pack must expose mock_echo");
+    const uiTools = assertUiContractMatchesServer("MockPack", uiAppPath, toolNames);
+
+    const echoRes = await client.callTool(
+      "mock_echo",
+      { message: "decoupled-ci-ok" },
+      "mock_echo"
+    );
+    assert.equal(echoRes.payload.echoed, "decoupled-ci-ok");
+    assert.equal(echoRes.payload.pack, "mock-pack");
+
+    return {
+      runnerLabel: runner.label,
+      uiToolsCount: uiTools.length,
+      timings: client.timings,
+    };
+  } finally {
+    await client.close();
+  }
+}
+
 async function main() {
   const startedAt = performance.now();
+  const mockOnly = process.argv.includes("--mock-only");
+
+  const mockSummary = await runMockPackE2E();
+  formatSummary("MockPack", mockSummary);
+
+  if (mockOnly) {
+    const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    console.log(`\nMOCK PACK E2E CHECKS PASSED in ${totalSec}s.`);
+    return;
+  }
+
   const pkgCheck = verifyBundledResourcesManifest();
   console.log(
     `[PASS] Bundled tauri.conf.json resources | mappings=${pkgCheck.entries} | matched_sources=${pkgCheck.verifiedFiles}`
   );
 
-  const nbSummary = await runNotebookAirE2E();
-  formatSummary("NotebookAir", nbSummary);
+  if (fs.existsSync(path.join(REPO_ROOT, "plugins", "airlock-notebook", "server", "notebook_mcp.py"))) {
+    const nbSummary = await runNotebookAirE2E();
+    formatSummary("NotebookAir", nbSummary);
+  } else {
+    console.log("[SKIP] NotebookAir decoupled from core repository");
+  }
 
-  const imgSummary = await runImageAirE2E();
-  formatSummary("ImageAir", imgSummary);
+  if (fs.existsSync(path.join(REPO_ROOT, "plugins", "airlock-image", "server", "image_mcp.py"))) {
+    const imgSummary = await runImageAirE2E();
+    formatSummary("ImageAir", imgSummary);
+  } else {
+    console.log("[SKIP] ImageAir decoupled from core repository");
+  }
 
   const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
   console.log(`\nALL PACK E2E CHECKS PASSED in ${totalSec}s.`);

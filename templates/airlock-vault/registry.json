@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "vault_id": "airlock-official",
+  "display_name": "Airlock Official Vault",
+  "updated_at": "2026-12-18T00:00:00Z",
+  "entries": [
+    {
+      "id": "airlock-notebook",
+      "kind": "pack",
+      "display_name": "NotebookAir",
+      "description": "Academic corpus ingestion, grounded retrieval, and claim-evidence ledger pack.",
+      "maintainer": "first-party",
+      "repo_url": "https://github.com/OWNER/airlock-notebook.git",
+      "git_tag": "v0.1.0",
+      "commit_sha": "0000000000000000000000000000000000000000",
+      "subdir": "",
+      "update_policy": "notify",
+      "compatibility": {
+        "min_airlock_version": "1.0.0",
+        "pack_api_version": 1
+      },
+      "license": "MIT",
+      "status": "placeholder"
+    },
+    {
+      "id": "airlock-image",
+      "kind": "pack",
+      "display_name": "ImageAir",
+      "description": "Visual asset library, prompt studio, and contact-sheet curation pack.",
+      "maintainer": "first-party",
+      "repo_url": "https://github.com/OWNER/airlock-image.git",
+      "git_tag": "v0.1.0",
+      "commit_sha": "0000000000000000000000000000000000000000",
+      "subdir": "",
+      "update_policy": "notify",
+      "compatibility": {
+        "min_airlock_version": "1.0.0",
+        "pack_api_version": 1
+      },
+      "license": "MIT",
+      "status": "placeholder"
+    }
+  ]
+}

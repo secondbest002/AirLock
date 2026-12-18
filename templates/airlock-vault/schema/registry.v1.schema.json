@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Airlock Vault Registry v1",
+  "type": "object",
+  "required": ["schema_version", "vault_id", "display_name", "updated_at", "entries"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "vault_id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "display_name": { "type": "string", "minLength": 1 },
+    "updated_at": { "type": "string", "minLength": 1 },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "display_name",
+          "description",
+          "maintainer",
+          "repo_url",
+          "git_tag",
+          "commit_sha",
+          "update_policy",
+          "compatibility",
+          "license"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "kind": { "enum": ["pack", "mcp-plugin", "skill-pack"] },
+          "display_name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "maintainer": { "enum": ["first-party", "curated-upstream"] },
+          "repo_url": { "type": "string", "pattern": "^https://" },
+          "git_tag": { "type": "string", "minLength": 1 },
+          "commit_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "subdir": { "type": "string" },
+          "update_policy": { "enum": ["auto", "notify", "manual"] },
+          "compatibility": {
+            "type": "object",
+            "required": ["min_airlock_version", "pack_api_version"],
+            "properties": {
+              "min_airlock_version": { "type": "string", "minLength": 1 },
+              "max_airlock_version": { "type": "string" },
+              "pack_api_version": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "license": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["active", "placeholder", "deprecated"] }
+        }
+      }
+    }
+  }
+}
