@@ -1044,10 +1044,12 @@ pub async fn exec_file_ops(
             let original = fs::read_to_string(&target).map_err(|_| {
                 format!("'{rel_path}' bukan file teks UTF-8 sehingga tidak dapat di-snapshot untuk rollback aman.")
             })?;
-            let blob_hash = state.snapshot_store.save_blob(&original).ok_or_else(|| {
-                format!("Gagal membuat snapshot backup untuk '{rel_path}'; penghapusan dibatalkan demi keamanan.")
-            })?;
-            let blob_hash = Some(blob_hash);
+            let blob_hash = state.snapshot_store.save_blob(&original);
+            if state.snapshot_store.is_persistent() && blob_hash.is_none() {
+                return Err(format!(
+                    "Gagal membuat snapshot backup untuk '{rel_path}'; penghapusan dibatalkan demi keamanan."
+                ));
+            }
             fs::remove_file(&target)
                 .map_err(|e| format!("Gagal menghapus '{rel_path}': {e}"))?;
 

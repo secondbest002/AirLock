@@ -97,6 +97,10 @@ impl SnapshotStore {
         }
     }
 
+    pub fn is_persistent(&self) -> bool {
+        self.snapshots_dir.is_some()
+    }
+
     pub fn save_blob(&self, content: &str) -> Option<String> {
         let dir = self.snapshots_dir.as_ref()?;
         if std::fs::create_dir_all(dir).is_err() {
