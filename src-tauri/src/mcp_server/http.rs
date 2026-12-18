@@ -247,18 +247,36 @@ async fn process_mcp_get(
                 })
                 .await;
 
+            struct SseSessionGuard {
+                state: Arc<AppState>,
+                sid: String,
+            }
+            impl Drop for SseSessionGuard {
+                fn drop(&mut self) {
+                    let st = Arc::clone(&self.state);
+                    let sid = std::mem::take(&mut self.sid);
+                    if !sid.is_empty() {
+                        tokio::spawn(async move {
+                            st.resource_subscriptions.clear_session(&sid).await;
+                        });
+                    }
+                }
+            }
             let rx = state.resource_subscriptions.subscribe_events();
-            let st_stream = Arc::clone(&state);
-            let sid_stream = sid.clone();
+            let guard = SseSessionGuard {
+                state: Arc::clone(&state),
+                sid: sid.clone(),
+            };
             let stream = Box::pin(futures_util::stream::unfold(
-                (rx, st_stream, sid_stream),
-                |(mut rx, st, sid)| async move {
+                (rx, guard),
+                |(mut rx, guard)| async move {
                     loop {
                         match rx.recv().await {
                             Ok(evt) => {
-                                if st
+                                if guard
+                                    .state
                                     .resource_subscriptions
-                                    .is_session_subscribed(&sid, &evt.uri)
+                                    .is_session_subscribed(&guard.sid, &evt.uri)
                                     .await
                                 {
                                     let payload = json!({
@@ -269,7 +287,7 @@ async fn process_mcp_get(
                                     let data = serde_json::to_string(&payload)
                                         .unwrap_or_else(|_| "{}".to_string());
                                     let ev = Event::default().event("message").data(data);
-                                    return Some((Ok::<Event, Infallible>(ev), (rx, st, sid)));
+                                    return Some((Ok::<Event, Infallible>(ev), (rx, guard)));
                                 }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,

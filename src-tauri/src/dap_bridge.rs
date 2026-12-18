@@ -155,6 +155,20 @@ mod inner {
                 events.push_back(msg);
                 continue;
             }
+            if msg_type == "request" {
+                let req_seq = msg.get("seq").and_then(|v| v.as_i64()).unwrap_or(0);
+                let req_cmd = msg.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                let reply = json!({
+                    "seq": 0,
+                    "type": "response",
+                    "request_seq": req_seq,
+                    "success": false,
+                    "command": req_cmd,
+                    "message": "Reverse request not supported by Airlock DAP bridge",
+                });
+                let _ = write_lsp_message(writer, &reply).await;
+                continue;
+            }
             if msg_type == "response"
                 && msg.get("request_seq").and_then(|v| v.as_i64()) == Some(seq)
             {

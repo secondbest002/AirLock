@@ -248,7 +248,18 @@ pub fn prune_orphan_worktrees(base_repo_root: &Path, active_run_ids: &HashSet<St
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if active_run_ids.contains(&name) {
+        if path.join(".airlock-manual").exists() {
+            continue;
+        }
+        let is_active = if cfg!(target_os = "windows") {
+            let lower = name.to_ascii_lowercase();
+            active_run_ids
+                .iter()
+                .any(|id| id.to_ascii_lowercase() == lower)
+        } else {
+            active_run_ids.contains(&name)
+        };
+        if is_active {
             continue;
         }
         let wt_str = path.to_string_lossy().to_string();

@@ -928,6 +928,14 @@ pub async fn exec_git_ops_with_mode(
     let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
     let (exit_code, stdout, stderr) =
         crate::process_util::run_git_command_bounded(root, &arg_refs, is_ro_git, 15).await?;
+    if op == "worktree_create" && exit_code == 0 {
+        if let Some(raw_name) = args.get("target").and_then(|v| v.as_str()) {
+            if let Ok(slug) = sanitize_worktree_slug(raw_name) {
+                let marker = root.join(".airlock").join("worktrees").join(slug).join(".airlock-manual");
+                let _ = fs::write(marker, "manual\n");
+            }
+        }
+    }
     let (compressed, saved_bytes) = compress_output(&stdout, &stderr, 80);
     let tokens_saved = saved_bytes / 4;
 
@@ -1036,7 +1044,10 @@ pub async fn exec_file_ops(
             let original = fs::read_to_string(&target).map_err(|_| {
                 format!("'{rel_path}' bukan file teks UTF-8 sehingga tidak dapat di-snapshot untuk rollback aman.")
             })?;
-            let blob_hash = state.snapshot_store.save_blob(&original);
+            let blob_hash = state.snapshot_store.save_blob(&original).ok_or_else(|| {
+                format!("Gagal membuat snapshot backup untuk '{rel_path}'; penghapusan dibatalkan demi keamanan.")
+            })?;
+            let blob_hash = Some(blob_hash);
             fs::remove_file(&target)
                 .map_err(|e| format!("Gagal menghapus '{rel_path}': {e}"))?;
 
@@ -1084,6 +1095,11 @@ pub async fn exec_file_ops(
             check_sensitive_guard_for_workspace(state, ws, &dest, dest_rel).await?;
             if !target.exists() {
                 return Err(format!("Sumber '{rel_path}' tidak ditemukan."));
+            }
+            if target.is_dir() {
+                return Err(format!(
+                    "'{rel_path}' adalah direktori; file_ops move hanya mengizinkan pemindahan file tunggal agar rollback tetap aman."
+                ));
             }
             if dest.exists() {
                 return Err(format!("Tujuan '{dest_rel}' sudah ada."));

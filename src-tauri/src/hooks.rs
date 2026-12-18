@@ -92,6 +92,13 @@ fn should_skip_debounced(
             return true;
         }
     }
+    if guard.len() > 256 {
+        let max_age = std::time::Duration::from_millis(debounce_ms.max(60_000));
+        guard.retain(|_, ts| now.duration_since(*ts) < max_age);
+        if guard.len() > 512 {
+            guard.clear();
+        }
+    }
     guard.insert(key, now);
     false
 }

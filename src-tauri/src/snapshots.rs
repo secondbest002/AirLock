@@ -106,16 +106,20 @@ impl SnapshotStore {
         let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let blob_path = dir.join(format!("{hash}.blob"));
         if !blob_path.exists() {
-            let tmp_path = dir.join(format!("{hash}.blob.tmp"));
+            let pid = std::process::id();
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = dir.join(format!("{hash}.{pid}.{nonce}.blob.tmp"));
             if std::fs::write(&tmp_path, content).is_err() {
                 return None;
             }
             if std::fs::rename(&tmp_path, &blob_path).is_err() {
-                if std::fs::write(&blob_path, content).is_err() {
-                    let _ = std::fs::remove_file(&tmp_path);
+                let _ = std::fs::remove_file(&tmp_path);
+                if !blob_path.exists() {
                     return None;
                 }
-                let _ = std::fs::remove_file(&tmp_path);
             }
         }
         Some(hash)
@@ -142,11 +146,15 @@ impl SnapshotStore {
         let Ok(json_str) = serde_json::to_string_pretty(slice) else {
             return;
         };
-        let tmp_path = path.with_extension("json.tmp");
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
         if std::fs::write(&tmp_path, &json_str).is_ok()
             && std::fs::rename(&tmp_path, path).is_err()
         {
-            let _ = std::fs::write(path, &json_str);
             let _ = std::fs::remove_file(&tmp_path);
         }
     }
@@ -173,11 +181,15 @@ impl SnapshotStore {
         let Ok(json_str) = serde_json::to_string_pretty(slice) else {
             return;
         };
-        let tmp_path = path.with_extension("json.tmp");
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
         if std::fs::write(&tmp_path, &json_str).is_ok()
             && std::fs::rename(&tmp_path, path).is_err()
         {
-            let _ = std::fs::write(path, &json_str);
             let _ = std::fs::remove_file(&tmp_path);
         }
     }

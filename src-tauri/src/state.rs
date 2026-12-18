@@ -113,6 +113,8 @@ pub struct OAuthTokenRecord {
     pub expires_at_epoch: Option<u64>,
     #[serde(default)]
     pub issued_at_epoch: u64,
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

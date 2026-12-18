@@ -38,7 +38,7 @@ fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
-pub(super) fn remove_dir_jailed(root: &Path, target: &Path) -> Result<(), String> {
+pub(super) fn remove_dir_jailed_blocking(root: &Path, target: &Path) -> Result<(), String> {
     if !target.exists() {
         return Ok(());
     }

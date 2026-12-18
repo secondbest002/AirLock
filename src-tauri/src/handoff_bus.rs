@@ -144,14 +144,31 @@ pub fn save_handoffs_to_path(path: &Path, entries: &[HandoffEnvelope]) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(path, json);
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
+        if std::fs::write(&tmp, &json).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::write(path, &json);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
 }
 
+fn handoffs_persist_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 async fn persist_handoffs(state: &AppState) {
+    let _guard = handoffs_persist_lock().lock().await;
     if let Some(path) = state.handoffs_store_path() {
         let entries = state.cross_pack_handoffs.read().await.clone();
-        save_handoffs_to_path(&path, &entries);
+        let _ = tokio::task::spawn_blocking(move || save_handoffs_to_path(&path, &entries)).await;
     }
 }
 

@@ -191,17 +191,22 @@ async fn run_agy_oneshot(
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
 
+    const MAX_AGY_ONESHOT_BYTES: u64 = 4 * 1024 * 1024;
     let out_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(ref mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf).await;
+            let _ = tokio::io::AsyncReadExt::take(pipe, MAX_AGY_ONESHOT_BYTES)
+                .read_to_end(&mut buf)
+                .await;
         }
         String::from_utf8_lossy(&buf).to_string()
     });
     let err_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(ref mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf).await;
+            let _ = tokio::io::AsyncReadExt::take(pipe, MAX_AGY_ONESHOT_BYTES)
+                .read_to_end(&mut buf)
+                .await;
         }
         String::from_utf8_lossy(&buf).to_string()
     });
@@ -520,7 +525,11 @@ pub async fn run_agy_print_headless(
             while let Ok(Some(raw_line)) = reader.next_line().await {
                 let clean = re.replace_all(&raw_line, "");
                 match parse_agy_stream_json_line(&clean) {
-                    AgyStreamEvent::TextDelta(t) => streamed.push_str(&t),
+                    AgyStreamEvent::TextDelta(t) => {
+                        if streamed.len() < 2 * 1024 * 1024 {
+                            streamed.push_str(&t);
+                        }
+                    }
                     AgyStreamEvent::FinalResult {
                         text,
                         conversation_id,
@@ -529,7 +538,7 @@ pub async fn run_agy_print_headless(
                         if conversation_id.is_some() {
                             conv_id = conversation_id;
                         }
-                        if is_error && !text.is_empty() {
+                        if is_error && !text.is_empty() && errors.len() < 50 {
                             errors.push(text.clone());
                         }
                         if !text.is_empty() {
