@@ -584,6 +584,28 @@ impl LspManager {
         let profile = SystemProfile::current();
         let max_active_lsp = profile.max_active_lsp_servers();
 
+        // Purge exited servers before computing active_count / LRU eviction
+        // so healthy warm servers aren't needlessly evicted in Eco mode.
+        let exited_keys: Vec<String> = {
+            let servers = self.servers.read().await;
+            let mut dead = Vec::new();
+            for (k, cli) in servers.iter() {
+                let mut child = cli.child.lock().await;
+                let exited = matches!(child.try_wait(), Ok(Some(_)));
+                drop(child);
+                if exited {
+                    dead.push(k.clone());
+                }
+            }
+            dead
+        };
+        if !exited_keys.is_empty() {
+            let mut servers = self.servers.write().await;
+            for k in exited_keys {
+                servers.remove(&k);
+            }
+        }
+
         // Evict LRU servers to enforce SystemProfile::max_active_lsp_servers() (1 in Eco, 2 in Standard)
         loop {
             let oldest_to_evict = {
@@ -2067,7 +2089,9 @@ fn lsp_line_col_to_byte_offset(text: &str, line_0: usize, char_0: usize) -> usiz
     }
     let slice = &text[line_start..];
     let line_end = slice.find('\n').unwrap_or(slice.len());
-    let line_str = &slice[..line_end];
+    let line_str = slice[..line_end]
+        .strip_suffix('\r')
+        .unwrap_or(&slice[..line_end]);
     let mut utf16_units = 0usize;
     for (byte_idx, ch) in line_str.char_indices() {
         if utf16_units >= char_0 {
@@ -2230,11 +2254,20 @@ async fn apply_workspace_edit_transactional(
 
     let group_id = format!("lsp-{}", &AppState::generate_token()[..8]);
     let mut diffs = Vec::with_capacity(planned.len());
+    let mut written_backups: Vec<(PathBuf, String)> = Vec::with_capacity(planned.len());
     let files_count = planned.len();
 
     for item in planned {
-        fs::write(&item.target, &item.updated)
-            .map_err(|e| format!("Gagal menulis hasil LSP {op_label} ke '{}': {e}", item.rel_path))?;
+        if let Err(e) = fs::write(&item.target, &item.updated) {
+            for (prev_path, prev_orig) in written_backups.into_iter().rev() {
+                let _ = fs::write(&prev_path, &prev_orig);
+            }
+            return Err(format!(
+                "Gagal menulis hasil LSP {op_label} ke '{}': {e}",
+                item.rel_path
+            ));
+        }
+        written_backups.push((item.target.clone(), item.original.clone()));
         let blob_hash = state.snapshot_store.save_blob(&item.original);
         let post_hash = sha256_hex(item.updated.as_bytes());
         diffs.push(item.diff_text.clone());

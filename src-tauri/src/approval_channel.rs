@@ -111,11 +111,12 @@ pub async fn handle_resolve_approval(
         };
     }
 
-    let elic_entry = {
-        let mut pending = state.pending_elicitations.write().await;
-        pending.remove(&request_id)
-    };
-    if let Some((_, tx)) = elic_entry {
+    let is_elic = state
+        .pending_elicitations
+        .read()
+        .await
+        .contains_key(&request_id);
+    if is_elic {
         let action = match payload.decision.trim().to_ascii_lowercase().as_str() {
             "accept" | "approve" | "allow" | "yes" => ElicitationAction::Accept,
             "decline" | "deny" | "no" => ElicitationAction::Decline,
@@ -128,19 +129,25 @@ pub async fn handle_resolve_approval(
                     .into_response();
             }
         };
-        let _ = tx.send(ElicitationResponse {
-            action,
-            content: payload.content,
-        });
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "kind": "elicitation",
-                "request_id": request_id,
-            })),
-        )
-            .into_response();
+        let elic_entry = {
+            let mut pending = state.pending_elicitations.write().await;
+            pending.remove(&request_id)
+        };
+        if let Some((_, tx)) = elic_entry {
+            let _ = tx.send(ElicitationResponse {
+                action,
+                content: payload.content,
+            });
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "kind": "elicitation",
+                    "request_id": request_id,
+                })),
+            )
+                .into_response();
+        }
     }
 
     (

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 PLUGINS_DIR = Path(__file__).resolve().parent
-DECLARATIVE_SLUGS = ("codebase-memory", "greenci", "scrapling")
+DECLARATIVE_SLUGS = ("agent-reach", "codebase-memory", "greenci", "scrapling")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$")
 SECRET_PLACEHOLDER_RE = re.compile(r"\$\{SECRET:([A-Za-z0-9_.-]+)\}")
 DANGEROUS_PATTERNS = (

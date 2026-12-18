@@ -2480,10 +2480,17 @@ pub(crate) async fn exec_multi_surgical_edit(
 
     let mut diffs = Vec::with_capacity(prepared_list.len());
     let mut edited_paths = Vec::with_capacity(prepared_list.len());
+    let mut written_backups: Vec<(PathBuf, String)> = Vec::with_capacity(prepared_list.len());
     let files_count = prepared_list.len();
 
     for prep in prepared_list {
-        apply_prepared_edit(&prep)?;
+        if let Err(err) = apply_prepared_edit(&prep) {
+            for (prev_path, prev_orig) in written_backups.into_iter().rev() {
+                let _ = fs::write(&prev_path, &prev_orig);
+            }
+            return Err(err);
+        }
+        written_backups.push((prep.target.clone(), prep.original.clone()));
         let blob_hash = state.snapshot_store.save_blob(&prep.original);
         diffs.push(prep.diff_text.clone());
         edited_paths.push(prep.rel_path.clone());

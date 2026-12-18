@@ -17,6 +17,22 @@ fn default_workspace_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+async fn shutdown_all_subsystems(state: &Arc<AppState>) {
+    static SHUTDOWN_STARTED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    state.automations.cancel_all_runs().await;
+    jobs::stop_all_jobs(state).await;
+    state.mcp_hub.shutdown_all().await;
+    state.lsp_manager.shutdown_all().await;
+    state.dap_manager.shutdown_all().await;
+    state.pty_manager.shutdown_all().await;
+    tunnel::stop_tunnel(state).await;
+    mcp_server::stop_server(state).await;
+}
+
 async fn build_pack_ui_http_response(
     state: &AppState,
     raw_uri: &str,
@@ -242,14 +258,7 @@ fn main() {
                         "quit" => {
                             let app_clone = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                st.automations.cancel_all_runs().await;
-                                jobs::stop_all_jobs(&st).await;
-                                st.mcp_hub.shutdown_all().await;
-                                st.lsp_manager.shutdown_all().await;
-                                st.dap_manager.shutdown_all().await;
-                                st.pty_manager.shutdown_all().await;
-                                tunnel::stop_tunnel(&st).await;
-                                mcp_server::stop_server(&st).await;
+                                shutdown_all_subsystems(&st).await;
                                 app_clone.exit(0);
                             });
                         }
@@ -402,7 +411,13 @@ fn main() {
             commands::automations::cancel_automation_run,
             commands::automations::list_automation_runs
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<Arc<AppState>>();
+                tauri::async_runtime::block_on(shutdown_all_subsystems(state.inner()));
+            }
+        });
 }
 

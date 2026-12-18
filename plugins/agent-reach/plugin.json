@@ -13,5 +13,9 @@
     "github",
     "mcp",
     "research"
+  ],
+  "required_secrets": [
+    "GROQ_API_KEY",
+    "HTTPS_PROXY"
   ]
 }
