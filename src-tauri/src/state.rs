@@ -1921,6 +1921,7 @@ mod tests {
                 client_id: "cid_legacy".to_string(),
                 expires_at_epoch: None,
                 issued_at_epoch: 1000,
+                resource: None,
             },
         );
         let mut legacy_refresh = HashMap::new();
@@ -1930,6 +1931,7 @@ mod tests {
                 client_id: "cid_legacy".to_string(),
                 expires_at_epoch: None,
                 issued_at_epoch: 1000,
+                resource: None,
             },
         );
         let legacy_auth = PersistedAuth {

@@ -441,9 +441,9 @@ pub async fn purge_plugin_runtime(
     let cache_dir = state.plugin_cache_dir(plugin_id)?;
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        remove_dir_jailed(&rt_root, &rt_dir)?;
+        remove_dir_jailed_blocking(&rt_root, &rt_dir)?;
         if include_caches {
-            remove_dir_jailed(&cache_root, &cache_dir)?;
+            remove_dir_jailed_blocking(&cache_root, &cache_dir)?;
         }
         Ok(())
     })

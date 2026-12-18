@@ -126,7 +126,10 @@ pub async fn scan_plugin_or_skills(
                     .chain(cfg.installed_plugins.iter().map(|p| PathBuf::from(&p.install_dir)))
                     .filter_map(|p| std::fs::canonicalize(&p).ok())
                     .collect();
-                if let Some(home) = dirs::home_dir() {
+                if let Some(home) = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(PathBuf::from)
+                {
                     if let Ok(skills_root) = std::fs::canonicalize(home.join(".airlock").join("skills")) {
                         roots.push(skills_root);
                     }
