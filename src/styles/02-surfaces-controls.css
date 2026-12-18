@@ -490,7 +490,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  z-index: 80;
+  z-index: var(--z-toast);
   pointer-events: none;
 }
 

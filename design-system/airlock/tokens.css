@@ -6,6 +6,15 @@
    ========================================================================== */
 
 :root {
+  /* --- Z-Index Layer Scale --- */
+  --z-base: 1;
+  --z-header: 20;
+  --z-rail: 25;
+  --z-tooltip: 30;
+  --z-dropdown: 40;
+  --z-toast: 80;
+  --z-overlay: 120;
+
   /* Adapt native controls, scrollbars, and canvas to system or manual override */
   color-scheme: light dark;
 
