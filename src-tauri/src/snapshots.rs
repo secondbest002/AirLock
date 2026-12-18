@@ -252,12 +252,7 @@ impl ShadowGitStore {
     }
 
     fn git_cmd(&self) -> std::process::Command {
-        let mut cmd = std::process::Command::new("git");
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        let mut cmd = crate::process_util::build_std_git_command(&self.work_tree, &[], false);
         let git_dir_str = crate::workspace::clean_path_string(&self.shadow_git_dir);
         let work_tree_str = crate::workspace::clean_path_string(&self.work_tree);
         let index_str = crate::workspace::clean_path_string(&self.shadow_git_dir.join("index"));
@@ -266,8 +261,6 @@ impl ShadowGitStore {
             .env("GIT_DIR", git_dir_str)
             .env("GIT_WORK_TREE", work_tree_str)
             .env("GIT_INDEX_FILE", index_str)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_PAGER", "cat")
             .env("GIT_AUTHOR_NAME", "AirLock Shadow")
             .env("GIT_AUTHOR_EMAIL", "shadow@airlock.local")
             .env("GIT_COMMITTER_NAME", "AirLock Shadow")

@@ -859,6 +859,18 @@ async function main() {
     console.log("[SKIP] ImageAir decoupled from core repository");
   }
 
+  const declarativePacks = ["agent-reach", "scrapling", "greenci"];
+  for (const packId of declarativePacks) {
+    const manifestPath = path.join(REPO_ROOT, "plugins", packId, "plugin.json");
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      assert.ok(parsed.id || parsed.name, `Declarative plugin '${packId}' missing id/name in plugin.json`);
+      console.log(`[PASS] Declarative manifest | id=${parsed.id ?? parsed.name} | file=plugins/${packId}/plugin.json`);
+    } else {
+      console.log(`[SKIP] Declarative plugin '${packId}' not present in core repository`);
+    }
+  }
+
   const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
   console.log(`\nALL PACK E2E CHECKS PASSED in ${totalSec}s.`);
 }

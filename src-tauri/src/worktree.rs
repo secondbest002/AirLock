@@ -24,14 +24,7 @@ pub struct WorktreeDiffSummary {
 }
 
 fn git_cmd(cwd: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    cmd
+    crate::process_util::build_std_git_command(cwd, &[], false)
 }
 
 fn run_git_capture(cwd: &Path, args: &[&str]) -> Result<String, String> {

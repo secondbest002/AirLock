@@ -5,7 +5,6 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 pub const MAX_OUTPUT_EXCERPT_CHARS: usize = 512;
@@ -1078,14 +1077,9 @@ fn run_git_capture_fast(workspace_root: &Path, args: &[&str]) -> Option<String> 
     if !workspace_root.join(".git").exists() {
         return None;
     }
-    let mut cmd = Command::new("git");
-    cmd.current_dir(workspace_root).args(args);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd.output().ok()?;
+    let out = crate::process_util::build_std_git_command(workspace_root, args, true)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
