@@ -56,6 +56,10 @@ jobs:
       - name: Run frontend unit tests
         run: npm test
 
+      - name: Stage bundled plugins for Tauri resource check
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/stage-bundled-plugins.ps1 -DestDir src-tauri/target/staged-plugins
+
       - name: Cargo check (all targets)
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
