@@ -200,7 +200,6 @@ function renderSingleView(view: ViewKey, snap: DashboardSnapshot): void {
 function markAllViewsDirty(): void {
   dirtyViews.add("bridge");
   dirtyViews.add("plugins");
-  dirtyViews.add("pack-host");
   dirtyViews.add("codeair");
   dirtyViews.add("audit");
   if (isFullMode()) {
@@ -285,6 +284,7 @@ function renderSnapshot(snap: DashboardSnapshot): void {
 
   renderStatusbarMeta(snap);
   renderWorkspaceView(snap, renderSnapshot);
+  renderPackHostView(snap);
   markAllViewsDirty();
   flushDirtyViewsForTab(getActiveTab(), snap);
 

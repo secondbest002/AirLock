@@ -645,12 +645,17 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             let pack_policy = crate::plugins::resolve_pack_policy(state, ctx.tool_pack).await;
             let skills_list = build_skills_rpc_list(state, pinned_ws, &pack_policy).await;
             let server_info = resolve_pack_server_info(state, ctx.tool_pack, ctx.base_url).await;
+            let server_info_meta = server_info.clone();
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
                 "result": {
-                    "protocolVersions": ["2025-03-26", "2026-06-01"],
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28", "2025-11-25", "2025-03-26"],
+                    "protocolVersions": ["2026-07-28", "2025-11-25", "2025-03-26", "2026-06-01"],
                     "serverInfo": server_info,
+                    "ttlMs": 60000,
+                    "cacheScope": "private",
                     "capabilities": {
                         "tools": { "listChanged": true },
                         "resources": { "subscribe": true, "listChanged": true },
@@ -680,7 +685,10 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                         "pinnedWorkspace": pinned_ws,
                         "toolPack": pack_policy.pack_id()
                     },
-                    "_meta": { "cacheControl": { "type": "ephemeral" } }
+                    "_meta": {
+                        "io.modelcontextprotocol/serverInfo": server_info_meta,
+                        "cacheControl": { "type": "ephemeral" }
+                    }
                 }
             })
         }
