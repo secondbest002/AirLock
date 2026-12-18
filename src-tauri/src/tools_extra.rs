@@ -10,8 +10,83 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+/// Maximum text file size read eagerly into memory by outline/AST scanners (2 MiB).
+pub(crate) const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Returns true for known binary/media/archive/font file extensions that should
+/// not be read as UTF-8 source text.
+pub(crate) fn is_binary_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "wav"
+            | "mp3"
+            | "ogg"
+            | "flac"
+            | "mp4"
+            | "avi"
+            | "mkv"
+            | "mov"
+            | "mdl"
+            | "spr"
+            | "bsp"
+            | "wad"
+            | "pak"
+            | "vpk"
+            | "gcf"
+            | "dem"
+            | "dll"
+            | "exe"
+            | "so"
+            | "dylib"
+            | "sys"
+            | "o"
+            | "obj"
+            | "lib"
+            | "a"
+            | "pdb"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "tga"
+            | "ico"
+            | "webp"
+            | "psd"
+            | "dds"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "tar"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "bin"
+            | "dat"
+            | "db"
+            | "sqlite"
+            | "class"
+            | "jar"
+            | "pyc"
+            | "wasm"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+    )
+}
 
 static OUTLINE_RE_RS: OnceLock<Regex> = OnceLock::new();
 static OUTLINE_RE_JS: OnceLock<Regex> = OnceLock::new();
@@ -318,6 +393,19 @@ pub async fn exec_code_outline(
 
     let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
     check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    if is_binary_extension(&target) {
+        return Err(format!(
+            "File biner tidak didukung untuk code_outline: '{rel_path}'."
+        ));
+    }
+    let file_len = fs::metadata(&target)
+        .map_err(|e| format!("Gagal membaca metadata '{rel_path}': {e}"))?
+        .len();
+    if file_len > MAX_TEXT_FILE_BYTES {
+        return Err(format!(
+            "File '{rel_path}' terlalu besar ({file_len} bytes; batas {MAX_TEXT_FILE_BYTES} bytes) untuk code_outline."
+        ));
+    }
     let content = fs::read_to_string(&target)
         .map_err(|e| format!("Gagal membaca file '{rel_path}': {e}"))?;
 

@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 
+from http_safety import MAX_HTTP_BYTES, UnsafeUrlError, safe_http_request
+
 DEFAULT_EMBEDDING_MODEL = "google/embeddinggemma-300m"
 DEFAULT_EMBEDDING_DIM = 768
 
@@ -538,16 +540,17 @@ class GeminiEmbedder(BaseEmbedder):
         if self._transport is not None:
             data = self._transport(url, payload, headers)
         else:
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-            except urllib.error.URLError as exc:
+                body, _ = safe_http_request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                    timeout=self.timeout,
+                    max_bytes=MAX_HTTP_BYTES,
+                )
+                data = json.loads(body.decode("utf-8"))
+            except (urllib.error.URLError, UnsafeUrlError, ValueError) as exc:
                 raise RuntimeError(f"Gemini embedding request failed: {exc}") from exc
 
         values = data.get("embedding", {}).get("values")

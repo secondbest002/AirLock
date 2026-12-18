@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image
 
 MAX_IMAGE_PIXELS = 80_000_000  # Supports 8K (7680x4320 / 8192x8192), guards Celeron N4000 RAM
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS  # Initialize once at import for thread safety
 MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 MB per ingest
 
 ALLOWED_IMAGE_FORMATS = frozenset({"PNG", "WEBP", "JPG", "TGA", "SVG"})
@@ -361,8 +362,6 @@ def validate_and_inspect(
         )
 
     # Raster image validation with Pillow decompression-bomb guard
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = max_pixels
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -396,8 +395,6 @@ def validate_and_inspect(
         ) from exc
     except Exception as exc:
         raise HygieneError("CORRUPT_IMAGE", f"Failed to decode image '{p.name}': {exc}") from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
 
     c2pa_status, generator_tag, c2pa_summary = detect_c2pa_and_generator(raw_bytes, meta_sanitized)
     return ImageInspection(
@@ -688,28 +685,23 @@ def strip_metadata(
         if strip_metadata_header_only(src, dst):
             return dst
 
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    try:
-        with Image.open(src) as img:
-            img.load()
-            # Recreate image from raw pixel buffer to guarantee zero metadata carryover
-            if out_fmt == "JPG":
-                clean = img.convert("RGB")
-                clean.save(dst, format="JPEG", quality=quality, optimize=True)
-            elif out_fmt == "PNG":
-                mode = "RGBA" if info.has_alpha else "RGB"
-                clean = img.convert(mode)
-                clean.save(dst, format="PNG", optimize=True)
-            elif out_fmt == "WEBP":
-                mode = "RGBA" if info.has_alpha else "RGB"
-                clean = img.convert(mode)
-                clean.save(dst, format="WEBP", quality=quality)
-            elif out_fmt == "TGA":
-                mode = "RGBA" if info.has_alpha else "RGB"
-                clean = img.convert(mode)
-                clean.save(dst, format="TGA", compression="tga_rle")
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    with Image.open(src) as img:
+        img.load()
+        # Recreate image from raw pixel buffer to guarantee zero metadata carryover
+        if out_fmt == "JPG":
+            clean = img.convert("RGB")
+            clean.save(dst, format="JPEG", quality=quality, optimize=True)
+        elif out_fmt == "PNG":
+            mode = "RGBA" if info.has_alpha else "RGB"
+            clean = img.convert(mode)
+            clean.save(dst, format="PNG", optimize=True)
+        elif out_fmt == "WEBP":
+            mode = "RGBA" if info.has_alpha else "RGB"
+            clean = img.convert(mode)
+            clean.save(dst, format="WEBP", quality=quality)
+        elif out_fmt == "TGA":
+            mode = "RGBA" if info.has_alpha else "RGB"
+            clean = img.convert(mode)
+            clean.save(dst, format="TGA", compression="tga_rle")
 
     return dst

@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
 
+from http_safety import MAX_HTTP_BYTES, UnsafeUrlError, safe_http_request
+
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b", re.IGNORECASE)
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -315,12 +317,17 @@ def fetch_zotero_local_api(
         if transport is not None:
             batch, resp_headers = transport(url, headers)
         else:
-            req = urllib.request.Request(url, headers=headers, method="GET")
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    batch = json.loads(resp.read().decode("utf-8"))
-                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            except urllib.error.URLError as exc:
+                body, resp_headers = safe_http_request(
+                    url,
+                    headers=headers,
+                    method="GET",
+                    timeout=timeout,
+                    max_bytes=MAX_HTTP_BYTES,
+                    allow_loopback_http=True,
+                )
+                batch = json.loads(body.decode("utf-8"))
+            except (urllib.error.URLError, UnsafeUrlError, ValueError) as exc:
                 raise RuntimeError(f"Failed to connect to Zotero Local API at {url}: {exc}") from exc
 
         if not batch:

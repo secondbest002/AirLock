@@ -78,7 +78,11 @@ export function closeDiagnosticsDrawer(): void {
   if (activeUpdateStagingId) {
     const stagingId = activeUpdateStagingId;
     activeUpdateStagingId = null;
-    void invoke("cancel_plugin_staging", { stagingId }).catch(() => {});
+    void invoke("cancel_plugin_staging", { stagingId }).catch((err) => {
+      if (import.meta.env.MODE !== "preview") {
+        console.warn("[plugins] cancel_plugin_staging failed:", err);
+      }
+    });
   }
 }
 
@@ -1035,8 +1039,10 @@ function openPluginExtrasModal(plugin: PluginSummary): void {
         diskSummaryEl.textContent = formatDiskSummaryLine(fresh);
       }
     })
-    .catch(() => {
-      // keep existing cached summary
+    .catch((err) => {
+      if (import.meta.env.MODE !== "preview") {
+        console.warn(`[plugins] get_plugin_disk_usage(${plugin.id}) failed:`, err);
+      }
     });
 
   const listEl = $("plugin-extras-list");
@@ -1236,8 +1242,10 @@ function renderPluginsTable(
             diskLabel.textContent = formatBytesCompact(usage.total_bytes);
             diskLabel.title = `Runtime: ${formatBytesCompact(usage.runtime_bytes)} · Cache: ${formatBytesCompact(usage.cache_bytes)}`;
           })
-          .catch(() => {
-            // keep initial disk summary if backend probe fails
+          .catch((err) => {
+            if (import.meta.env.MODE !== "preview") {
+              console.warn(`[plugins] get_plugin_disk_usage(${plg.id}) failed:`, err);
+            }
           })
           .finally(() => {
             diskUsagePending.delete(plg.id);
@@ -2144,12 +2152,19 @@ export function initPluginsView(
 
   const skillSearchEl = document.getElementById("skills-search-input") as HTMLInputElement | null;
   if (skillSearchEl) {
+    let skillSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     skillSearchEl.addEventListener("input", () => {
       skillSearchQuery = skillSearchEl.value;
-      const snap = getSnap();
-      if (snap) {
-        renderSkillsTable(snap.skills ?? [], onSnapshot);
+      if (skillSearchDebounceTimer !== null) {
+        clearTimeout(skillSearchDebounceTimer);
       }
+      skillSearchDebounceTimer = setTimeout(() => {
+        skillSearchDebounceTimer = null;
+        const snap = getSnap();
+        if (snap) {
+          renderSkillsTable(snap.skills ?? [], onSnapshot);
+        }
+      }, 150);
     });
   }
 

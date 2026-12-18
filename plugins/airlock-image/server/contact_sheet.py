@@ -160,42 +160,37 @@ def create_grid(
     canvas_w = cols * cell_px + (cols + 1) * gutter
     canvas_h = header_h + rows * cell_px + (rows + 1) * gutter
 
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    try:
-        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        font = _load_font(18)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    font = _load_font(18)
 
-        if title:
-            draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
+    if title:
+        draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
 
-        placements: list[dict[str, Any]] = []
-        for idx, aid in enumerate(selected):
-            blob_path, dto = _resolve_asset_blob(svc, aid)
-            col = idx % cols
-            row = idx // cols
-            x0 = gutter + col * (cell_px + gutter)
-            y0 = header_h + row * (cell_px + gutter)
+    placements: list[dict[str, Any]] = []
+    for idx, aid in enumerate(selected):
+        blob_path, dto = _resolve_asset_blob(svc, aid)
+        col = idx % cols
+        row = idx // cols
+        x0 = gutter + col * (cell_px + gutter)
+        y0 = header_h + row * (cell_px + gutter)
 
-            draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
-            px = x0 + (cell_px - contained.width) // 2
-            py = y0 + (cell_px - contained.height) // 2
-            _paste_tile(canvas, contained, (px, py))
+        draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
+        contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+        px = x0 + (cell_px - contained.width) // 2
+        py = y0 + (cell_px - contained.height) // 2
+        _paste_tile(canvas, contained, (px, py))
 
-            role_label = (roles[idx] if (roles and idx < len(roles) and roles[idx].strip()) else f"REF_{idx + 1}").upper()
-            badge_text = f"[{idx + 1}: {role_label}]"
-            _draw_badge(draw, (x0 + 10, y0 + 10), badge_text, font)
-            placements.append({"slot": idx + 1, "role": role_label, "badge": badge_text, "asset_id": aid, "title": dto["title"]})
+        role_label = (roles[idx] if (roles and idx < len(roles) and roles[idx].strip()) else f"REF_{idx + 1}").upper()
+        badge_text = f"[{idx + 1}: {role_label}]"
+        _draw_badge(draw, (x0 + 10, y0 + 10), badge_text, font)
+        placements.append({"slot": idx + 1, "role": role_label, "badge": badge_text, "asset_id": aid, "title": dto["title"]})
 
-        out_dir = svc["db"].library_root / "_contact_sheets"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_name = f"sheet_{grid}_{new_id('cs')}.png"
-        out_path = out_dir / out_name
-        canvas.save(out_path, format="PNG", optimize=True)
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    out_dir = svc["db"].library_root / "_contact_sheets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_name = f"sheet_{grid}_{new_id('cs')}.png"
+    out_path = out_dir / out_name
+    canvas.save(out_path, format="PNG", optimize=True)
 
     result: dict[str, Any] = {
         "sheet_path": out_path.relative_to(svc["db"].library_root).as_posix(),
@@ -236,32 +231,27 @@ def create_turnaround(
     canvas_w = cols * cell_px + (cols + 1) * gutter
     canvas_h = header_h + cell_px + gutter
 
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    try:
-        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
-        font = _load_font(18)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
+    font = _load_font(18)
 
-        slots: list[dict[str, Any]] = []
-        for idx, aid in enumerate(selected):
-            blob_path, dto = _resolve_asset_blob(svc, aid)
-            x0 = gutter + idx * (cell_px + gutter)
-            y0 = header_h
-            draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
-            _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
-            badge = f"[{idx + 1}: {roles[idx]}]"
-            _draw_badge(draw, (x0 + 10, y0 + 10), badge, font)
-            slots.append({"slot": idx + 1, "role": roles[idx], "badge": badge, "asset_id": aid, "title": dto["title"]})
+    slots: list[dict[str, Any]] = []
+    for idx, aid in enumerate(selected):
+        blob_path, dto = _resolve_asset_blob(svc, aid)
+        x0 = gutter + idx * (cell_px + gutter)
+        y0 = header_h
+        draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
+        contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+        _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
+        badge = f"[{idx + 1}: {roles[idx]}]"
+        _draw_badge(draw, (x0 + 10, y0 + 10), badge, font)
+        slots.append({"slot": idx + 1, "role": roles[idx], "badge": badge, "asset_id": aid, "title": dto["title"]})
 
-        out_dir = svc["db"].library_root / "_contact_sheets"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"turnaround_{new_id('ta')}.png"
-        canvas.save(out_path, format="PNG", optimize=True)
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    out_dir = svc["db"].library_root / "_contact_sheets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"turnaround_{new_id('ta')}.png"
+    canvas.save(out_path, format="PNG", optimize=True)
 
     res: dict[str, Any] = {
         "sheet_path": out_path.relative_to(svc["db"].library_root).as_posix(),
@@ -293,72 +283,67 @@ def add_markup(
         raise ValueError("annotations must be a non-empty list.")
 
     blob_path, dto = _resolve_asset_blob(svc, asset_id)
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    try:
-        with Image.open(blob_path) as base_im:
-            base_im.load()
-            canvas = base_im.convert("RGBA")
-        w, h = canvas.size
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        font = _load_font(max(16, min(28, w // 36)))
+    with Image.open(blob_path) as base_im:
+        base_im.load()
+        canvas = base_im.convert("RGBA")
+    w, h = canvas.size
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    font = _load_font(max(16, min(28, w // 36)))
 
-        applied: list[dict[str, Any]] = []
-        for idx, ann in enumerate(annotations, start=1):
-            kind = str(ann.get("type") or ann.get("kind") or "circle").lower()
-            color_raw = ann.get("color") or [255, 68, 68]
-            color = (int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
-            stroke = max(2, int(ann.get("width", max(3, w // 240))))
-            label = str(ann.get("label") or "").strip()
+    applied: list[dict[str, Any]] = []
+    for idx, ann in enumerate(annotations, start=1):
+        kind = str(ann.get("type") or ann.get("kind") or "circle").lower()
+        color_raw = ann.get("color") or [255, 68, 68]
+        color = (int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
+        stroke = max(2, int(ann.get("width", max(3, w // 240))))
+        label = str(ann.get("label") or "").strip()
 
-            if kind == "circle":
-                if "x" not in ann and ("x1" in ann or "x2" in ann):
-                    x1_f = float(ann.get("x1", 0.35))
-                    y1_f = float(ann.get("y1", 0.35))
-                    x2_f = float(ann.get("x2", 0.65))
-                    y2_f = float(ann.get("y2", 0.65))
-                    cx = _norm_or_px((x1_f + x2_f) / 2.0, w)
-                    cy = _norm_or_px((y1_f + y2_f) / 2.0, h)
-                    rx = max(8, _norm_or_px(max(abs(x2_f - x1_f), abs(y2_f - y1_f)) / 2.0, min(w, h)))
-                else:
-                    cx = _norm_or_px(float(ann.get("x", 0.5)), w)
-                    cy = _norm_or_px(float(ann.get("y", 0.5)), h)
-                    rx = _norm_or_px(float(ann.get("r", 0.15)), min(w, h))
-                bbox = (cx - rx, cy - rx, cx + rx, cy + rx)
-                _draw_dashed_ellipse(draw, bbox, color, width=stroke)
-                if label:
-                    _draw_badge(draw, (max(8, cx - rx), max(8, cy - rx - 34)), f"{idx}. {label}", font)
-            elif kind == "box":
-                x1 = _norm_or_px(float(ann.get("x1", 0.2)), w)
-                y1 = _norm_or_px(float(ann.get("y1", 0.2)), h)
-                x2 = _norm_or_px(float(ann.get("x2", 0.8)), w)
-                y2 = _norm_or_px(float(ann.get("y2", 0.8)), h)
-                draw.rectangle([x1, y1, x2, y2], outline=color + (255,), width=stroke)
-                if label:
-                    _draw_badge(draw, (x1, max(8, y1 - 34)), f"{idx}. {label}", font)
-            elif kind == "arrow":
-                sx = _norm_or_px(float(ann.get("x1", 0.2)), w)
-                sy = _norm_or_px(float(ann.get("y1", 0.2)), h)
-                ex = _norm_or_px(float(ann.get("x2", 0.5)), w)
-                ey = _norm_or_px(float(ann.get("y2", 0.5)), h)
-                _draw_arrow(draw, (sx, sy), (ex, ey), color, width=stroke)
-                if label:
-                    _draw_badge(draw, (sx, max(8, sy - 34)), f"{idx}. {label}", font)
-            elif kind == "callout":
-                tx = _norm_or_px(float(ann.get("x", ann.get("x1", 0.1))), w)
-                ty = _norm_or_px(float(ann.get("y", ann.get("y1", 0.1))), h)
-                _draw_badge(draw, (tx, ty), label or f"Callout {idx}", font)
+        if kind == "circle":
+            if "x" not in ann and ("x1" in ann or "x2" in ann):
+                x1_f = float(ann.get("x1", 0.35))
+                y1_f = float(ann.get("y1", 0.35))
+                x2_f = float(ann.get("x2", 0.65))
+                y2_f = float(ann.get("y2", 0.65))
+                cx = _norm_or_px((x1_f + x2_f) / 2.0, w)
+                cy = _norm_or_px((y1_f + y2_f) / 2.0, h)
+                rx = max(8, _norm_or_px(max(abs(x2_f - x1_f), abs(y2_f - y1_f)) / 2.0, min(w, h)))
             else:
-                raise ValueError(f"Unsupported markup type '{kind}'. Expected circle, box, arrow, or callout.")
+                cx = _norm_or_px(float(ann.get("x", 0.5)), w)
+                cy = _norm_or_px(float(ann.get("y", 0.5)), h)
+                rx = _norm_or_px(float(ann.get("r", 0.15)), min(w, h))
+            bbox = (cx - rx, cy - rx, cx + rx, cy + rx)
+            _draw_dashed_ellipse(draw, bbox, color, width=stroke)
+            if label:
+                _draw_badge(draw, (max(8, cx - rx), max(8, cy - rx - 34)), f"{idx}. {label}", font)
+        elif kind == "box":
+            x1 = _norm_or_px(float(ann.get("x1", 0.2)), w)
+            y1 = _norm_or_px(float(ann.get("y1", 0.2)), h)
+            x2 = _norm_or_px(float(ann.get("x2", 0.8)), w)
+            y2 = _norm_or_px(float(ann.get("y2", 0.8)), h)
+            draw.rectangle([x1, y1, x2, y2], outline=color + (255,), width=stroke)
+            if label:
+                _draw_badge(draw, (x1, max(8, y1 - 34)), f"{idx}. {label}", font)
+        elif kind == "arrow":
+            sx = _norm_or_px(float(ann.get("x1", 0.2)), w)
+            sy = _norm_or_px(float(ann.get("y1", 0.2)), h)
+            ex = _norm_or_px(float(ann.get("x2", 0.5)), w)
+            ey = _norm_or_px(float(ann.get("y2", 0.5)), h)
+            _draw_arrow(draw, (sx, sy), (ex, ey), color, width=stroke)
+            if label:
+                _draw_badge(draw, (sx, max(8, sy - 34)), f"{idx}. {label}", font)
+        elif kind == "callout":
+            tx = _norm_or_px(float(ann.get("x", ann.get("x1", 0.1))), w)
+            ty = _norm_or_px(float(ann.get("y", ann.get("y1", 0.1))), h)
+            _draw_badge(draw, (tx, ty), label or f"Callout {idx}", font)
+        else:
+            raise ValueError(f"Unsupported markup type '{kind}'. Expected circle, box, arrow, or callout.")
 
-            applied.append({"index": idx, "type": kind, "label": label})
+        applied.append({"index": idx, "type": kind, "label": label})
 
-        out_dir = svc["db"].library_root / "_contact_sheets"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"markup_{asset_id}_{new_id('mk')}.png"
-        canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    out_dir = svc["db"].library_root / "_contact_sheets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"markup_{asset_id}_{new_id('mk')}.png"
+    canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
 
     res: dict[str, Any] = {
         "source_asset_id": asset_id,
@@ -400,32 +385,27 @@ def compare_side_by_side(
     canvas_w = cols * cell_px + (cols + 1) * gutter
     canvas_h = header_h + cell_px + gutter
 
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    try:
-        canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
-        draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
-        font = _load_font(18)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), _DEFAULT_BG)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw.text((gutter, 14), title, fill=(245, 245, 245), font=_load_font(20))
+    font = _load_font(18)
 
-        items: list[dict[str, Any]] = []
-        for idx, aid in enumerate(selected):
-            blob_path, dto = _resolve_asset_blob(svc, aid)
-            x0 = gutter + idx * (cell_px + gutter)
-            y0 = header_h
-            draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
-            contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
-            _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
-            lbl = eff_labels[idx] if idx < len(eff_labels) else f"ITEM_{idx + 1}"
-            _draw_badge(draw, (x0 + 10, y0 + 10), f"{lbl} ({dto['width']}x{dto['height']})", font)
-            items.append({"asset_id": aid, "label": lbl, "width": dto["width"], "height": dto["height"]})
+    items: list[dict[str, Any]] = []
+    for idx, aid in enumerate(selected):
+        blob_path, dto = _resolve_asset_blob(svc, aid)
+        x0 = gutter + idx * (cell_px + gutter)
+        y0 = header_h
+        draw.rectangle([x0, y0, x0 + cell_px, y0 + cell_px], fill=_DEFAULT_CELL_BG + (255,), outline=_DEFAULT_BORDER + (255,), width=2)
+        contained = _load_tile_image(blob_path, (cell_px - 16, cell_px - 16))
+        _paste_tile(canvas, contained, (x0 + (cell_px - contained.width) // 2, y0 + (cell_px - contained.height) // 2))
+        lbl = eff_labels[idx] if idx < len(eff_labels) else f"ITEM_{idx + 1}"
+        _draw_badge(draw, (x0 + 10, y0 + 10), f"{lbl} ({dto['width']}x{dto['height']})", font)
+        items.append({"asset_id": aid, "label": lbl, "width": dto["width"], "height": dto["height"]})
 
-        out_dir = svc["db"].library_root / "_contact_sheets"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"compare_{new_id('cmp')}.png"
-        canvas.save(out_path, format="PNG", optimize=True)
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    out_dir = svc["db"].library_root / "_contact_sheets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"compare_{new_id('cmp')}.png"
+    canvas.save(out_path, format="PNG", optimize=True)
 
     res: dict[str, Any] = {
         "compare_path": out_path.relative_to(svc["db"].library_root).as_posix(),

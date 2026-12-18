@@ -52,6 +52,7 @@
 
   const state = {
     nonce: "",
+    hostOrigin: "",
     namespace: "image",
     workspaceId: "",
     workspace: "",
@@ -148,9 +149,47 @@
     return "ia-req-" + String(state.requestSeq) + "-" + String(Date.now());
   }
 
+  function isAllowedHostOrigin(origin) {
+    if (typeof origin !== "string" || !origin || origin === "null") return false;
+    if (
+      window.location &&
+      window.location.origin &&
+      window.location.origin !== "null" &&
+      origin === window.location.origin
+    ) {
+      return true;
+    }
+    return /^(?:tauri:\/\/localhost|https?:\/\/(?:tauri\.localhost|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?))$/i.test(
+      origin
+    );
+  }
+
+  function resolveInitialHostOrigin() {
+    if (document.referrer) {
+      try {
+        const refOrigin = new URL(document.referrer).origin;
+        if (isAllowedHostOrigin(refOrigin)) return refOrigin;
+      } catch (_err) {
+        // ignore malformed referrer
+      }
+    }
+    if (window.location && isAllowedHostOrigin(window.location.origin)) {
+      return window.location.origin;
+    }
+    return "";
+  }
+
   function postToHost(payload) {
     if (!window.parent || window.parent === window) return;
-    window.parent.postMessage(payload, "*");
+    const targetOrigin = state.hostOrigin || resolveInitialHostOrigin();
+    if (!targetOrigin) {
+      // Only allow wildcard for the unauthenticated handshake ping before airlock:init
+      if (payload && payload.type === "airlock:ready") {
+        window.parent.postMessage(payload, "*");
+      }
+      return;
+    }
+    window.parent.postMessage(payload, targetOrigin);
   }
 
   function callHost(type, extraPayload, timeoutMs) {
@@ -2675,8 +2714,10 @@
     if (!data || typeof data !== "object") return;
 
     if (data.type === "airlock:init") {
+      if (!isAllowedHostOrigin(event.origin)) return;
       if (typeof data.nonce !== "string" || !data.nonce) return;
       const isSame = state.nonce === data.nonce;
+      state.hostOrigin = event.origin;
       state.nonce = data.nonce;
       const meta = data.meta || {};
       if (Array.isArray(meta.namespaces) && meta.namespaces.length > 0) {
@@ -2690,6 +2731,7 @@
     }
 
     if (!state.nonce || data.nonce !== state.nonce) return;
+    if (state.hostOrigin && event.origin !== state.hostOrigin) return;
 
     if (data.type === "airlock:pack_workspaces") {
       applyPackWorkspaces(data.packWorkspaces);

@@ -637,9 +637,16 @@ export function appendTunnelLogIncremental(
   }
   const pre = $("tunnel-logs-pre");
   if (pre.textContent === "No tunnel logs yet.") {
-    pre.textContent = line;
-  } else {
-    pre.textContent = `${pre.textContent}\n${line}`;
+    pre.textContent = "";
+  }
+  const needsNewline = pre.childNodes.length > 0;
+  pre.appendChild(document.createTextNode(needsNewline ? `\n${line}` : line));
+  while (pre.childNodes.length > 120) {
+    pre.firstChild?.remove();
+  }
+  const first = pre.firstChild;
+  if (first && first.nodeType === Node.TEXT_NODE && first.nodeValue?.startsWith("\n")) {
+    first.nodeValue = first.nodeValue.slice(1);
   }
   pre.scrollTop = pre.scrollHeight;
 }

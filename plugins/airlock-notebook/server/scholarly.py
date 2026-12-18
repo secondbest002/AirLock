@@ -9,6 +9,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Sequence
 
+from http_safety import MAX_HTTP_BYTES, safe_http_request
+
 DEFAULT_USER_AGENT = "AirLock-NotebookAir/0.2.0 (https://github.com/secondbest002/AirLock)"
 OPENALEX_SEARCH_URL = "https://api.openalex.org/works"
 CROSSREF_SEARCH_URL = "https://api.crossref.org/works"
@@ -18,9 +20,8 @@ HttpGetBytes = Callable[[str, dict[str, str], float], bytes]
 
 
 def default_http_get_bytes(url: str, headers: dict[str, str], timeout: float = 8.0) -> bytes:
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    body, _ = safe_http_request(url, headers=headers, timeout=timeout, max_bytes=MAX_HTTP_BYTES)
+    return body
 
 
 def _reconstruct_openalex_abstract(inv: Any, max_words: int = 80) -> str:

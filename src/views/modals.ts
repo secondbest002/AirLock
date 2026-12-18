@@ -40,12 +40,91 @@ interface ElicitationFieldBinding {
 
 let activeOAuthRequestId: string | null = null;
 const pendingOAuthQueue: PendingOAuthInfo[] = [];
+let oauthSubmitting = false;
 let activeToolRequestId: string | null = null;
 const pendingToolQueue: PendingToolApproval[] = [];
+let toolSubmitting = false;
 let activeElicitationRequestId: string | null = null;
 const pendingElicitationQueue: PendingElicitation[] = [];
 let activeElicitationBindings: ElicitationFieldBinding[] = [];
 let elicitationSubmitting = false;
+
+function setDialogInlineError(
+  dialog: HTMLDialogElement,
+  errorId: string,
+  message: string | null
+): void {
+  let el = dialog.querySelector<HTMLElement>(`#${errorId}`);
+  if (!message) {
+    if (el) {
+      el.textContent = "";
+      el.hidden = true;
+    }
+    return;
+  }
+  if (!el) {
+    el = document.createElement("p");
+    el.id = errorId;
+    el.className = "modal-inline-error";
+    el.setAttribute("role", "alert");
+    el.style.color = "var(--color-danger, #d9534f)";
+    el.style.fontSize = "12px";
+    el.style.margin = "8px 0 0";
+    const body = dialog.querySelector(".dialog-body") ?? dialog;
+    body.appendChild(el);
+  }
+  el.textContent = message;
+  el.hidden = false;
+}
+
+export function reconcilePendingModalsFromSnapshot(snap: DashboardSnapshot): void {
+  const liveOAuthIds = new Set((snap.pending_oauth_requests ?? []).map((r) => r.request_id));
+  for (let i = pendingOAuthQueue.length - 1; i >= 0; i--) {
+    if (!liveOAuthIds.has(pendingOAuthQueue[i].request_id)) {
+      pendingOAuthQueue.splice(i, 1);
+    }
+  }
+  if (activeOAuthRequestId && !oauthSubmitting && !liveOAuthIds.has(activeOAuthRequestId)) {
+    activeOAuthRequestId = null;
+    const dialog = $("oauth-consent-dialog") as HTMLDialogElement;
+    setDialogInlineError(dialog, "oauth-inline-error", null);
+    if (dialog.open) dialog.close();
+    showNextOAuthConsent();
+  }
+
+  const liveToolIds = new Set((snap.pending_tool_approvals ?? []).map((r) => r.request_id));
+  for (let i = pendingToolQueue.length - 1; i >= 0; i--) {
+    if (!liveToolIds.has(pendingToolQueue[i].request_id)) {
+      pendingToolQueue.splice(i, 1);
+    }
+  }
+  if (activeToolRequestId && !toolSubmitting && !liveToolIds.has(activeToolRequestId)) {
+    activeToolRequestId = null;
+    const dialog = $("tool-approval-dialog") as HTMLDialogElement;
+    setDialogInlineError(dialog, "tool-inline-error", null);
+    if (dialog.open) dialog.close();
+    showNextToolApproval();
+  }
+
+  const liveElicIds = new Set((snap.pending_elicitations ?? []).map((r) => r.request_id));
+  for (let i = pendingElicitationQueue.length - 1; i >= 0; i--) {
+    if (!liveElicIds.has(pendingElicitationQueue[i].request_id)) {
+      pendingElicitationQueue.splice(i, 1);
+    }
+  }
+  if (
+    activeElicitationRequestId &&
+    !elicitationSubmitting &&
+    !liveElicIds.has(activeElicitationRequestId)
+  ) {
+    activeElicitationRequestId = null;
+    activeElicitationBindings = [];
+    const dialog = $("mcp-elicitation-dialog") as HTMLDialogElement;
+    setDialogInlineError(dialog, "elic-inline-error", null);
+    if (dialog.open) dialog.close();
+    showNextMcpElicitation();
+  }
+}
 let activeLogJobId: string | null = null;
 let activeLogNextLine = 0;
 let activeLogFetching = false;
@@ -99,6 +178,7 @@ function showNextOAuthConsent(): void {
   }
   const next = pendingOAuthQueue.shift()!;
   activeOAuthRequestId = next.request_id;
+  setDialogInlineError(dialog, "oauth-inline-error", null);
   $("oauth-req-client").textContent = next.client_name
     ? `${next.client_name} (${next.client_id})`
     : next.client_id || "(unregistered client)";
@@ -114,33 +194,65 @@ async function submitOAuthDecision(
   decision: "approve_once" | "approve_and_trust" | "deny",
   onSnapshot: (snap: DashboardSnapshot) => void
 ): Promise<void> {
+  if (oauthSubmitting || !activeOAuthRequestId) return;
+
   const reqId = activeOAuthRequestId;
   const dialog = $("oauth-consent-dialog") as HTMLDialogElement;
-  if (dialog.open) {
-    dialog.close();
-  }
-  activeOAuthRequestId = null;
+  const denyBtn = $("btn-oauth-deny") as HTMLButtonElement;
+  const onceBtn = $("btn-oauth-once") as HTMLButtonElement;
+  const trustBtn = $("btn-oauth-trust") as HTMLButtonElement;
 
-  if (reqId) {
-    try {
-      const snap = await invoke<DashboardSnapshot>("resolve_oauth_consent", {
-        requestId: reqId,
-        decision,
-      });
-      onSnapshot(snap);
-      const label =
-        decision === "deny"
-          ? "OAuth request denied."
-          : decision === "approve_and_trust"
-            ? "OAuth client approved and permanently trusted."
-            : "OAuth request approved once.";
-      setToast(label);
-    } catch (err) {
-      setToast(`OAuth consent: ${String(err)}`);
+  oauthSubmitting = true;
+  denyBtn.disabled = true;
+  onceBtn.disabled = true;
+  trustBtn.disabled = true;
+  setDialogInlineError(dialog, "oauth-inline-error", null);
+
+  try {
+    const snap = await invoke<DashboardSnapshot>("resolve_oauth_consent", {
+      requestId: reqId,
+      decision,
+    });
+    activeOAuthRequestId = null;
+    if (dialog.open) {
+      dialog.close();
     }
+    onSnapshot(snap);
+    const label =
+      decision === "deny"
+        ? "OAuth request denied."
+        : decision === "approve_and_trust"
+          ? "OAuth client approved and permanently trusted."
+          : "OAuth request approved once.";
+    setToast(label);
+    showNextOAuthConsent();
+  } catch (err) {
+    const msg = String(err);
+    setToast(`OAuth consent: ${msg}`, "warn");
+    try {
+      const latest = await invoke<DashboardSnapshot>("get_dashboard_state");
+      onSnapshot(latest);
+      const stillPending = (latest.pending_oauth_requests ?? []).some(
+        (r) => r.request_id === reqId
+      );
+      if (!stillPending) {
+        activeOAuthRequestId = null;
+        if (dialog.open) {
+          dialog.close();
+        }
+        showNextOAuthConsent();
+        return;
+      }
+    } catch {
+      // Keep dialog open so the user can retry on transient IPC failure.
+    }
+    setDialogInlineError(dialog, "oauth-inline-error", `Failed to submit decision: ${msg}. Please retry.`);
+  } finally {
+    oauthSubmitting = false;
+    denyBtn.disabled = false;
+    onceBtn.disabled = false;
+    trustBtn.disabled = false;
   }
-
-  showNextOAuthConsent();
 }
 
 export function enqueueToolApproval(info: PendingToolApproval): void {
@@ -178,6 +290,7 @@ function showNextToolApproval(): void {
   }
   const next = pendingToolQueue.shift()!;
   activeToolRequestId = next.request_id;
+  setDialogInlineError(dialog, "tool-inline-error", null);
   $("tool-req-source").textContent = next.source;
   $("tool-req-name").textContent = next.tool_name;
   $("tool-req-summary").textContent = next.summary;
@@ -191,33 +304,65 @@ async function submitToolDecision(
   decision: "approve_once" | "approve_for_session" | "deny",
   onSnapshot: (snap: DashboardSnapshot) => void
 ): Promise<void> {
+  if (toolSubmitting || !activeToolRequestId) return;
+
   const reqId = activeToolRequestId;
   const dialog = $("tool-approval-dialog") as HTMLDialogElement;
-  if (dialog.open) {
-    dialog.close();
-  }
-  activeToolRequestId = null;
+  const denyBtn = $("btn-tool-deny") as HTMLButtonElement;
+  const onceBtn = $("btn-tool-once") as HTMLButtonElement;
+  const sessionBtn = $("btn-tool-session") as HTMLButtonElement;
 
-  if (reqId) {
-    try {
-      const snap = await invoke<DashboardSnapshot>("resolve_tool_approval", {
-        requestId: reqId,
-        decision,
-      });
-      onSnapshot(snap);
-      const label =
-        decision === "deny"
-          ? "Tool execution denied."
-          : decision === "approve_for_session"
-            ? "Tool approved for the entire session."
-            : "Tool execution approved once.";
-      setToast(label);
-    } catch (err) {
-      setToast(`Tool approval: ${String(err)}`);
+  toolSubmitting = true;
+  denyBtn.disabled = true;
+  onceBtn.disabled = true;
+  sessionBtn.disabled = true;
+  setDialogInlineError(dialog, "tool-inline-error", null);
+
+  try {
+    const snap = await invoke<DashboardSnapshot>("resolve_tool_approval", {
+      requestId: reqId,
+      decision,
+    });
+    activeToolRequestId = null;
+    if (dialog.open) {
+      dialog.close();
     }
+    onSnapshot(snap);
+    const label =
+      decision === "deny"
+        ? "Tool execution denied."
+        : decision === "approve_for_session"
+          ? "Tool approved for the entire session."
+          : "Tool execution approved once.";
+    setToast(label);
+    showNextToolApproval();
+  } catch (err) {
+    const msg = String(err);
+    setToast(`Tool approval: ${msg}`, "warn");
+    try {
+      const latest = await invoke<DashboardSnapshot>("get_dashboard_state");
+      onSnapshot(latest);
+      const stillPending = (latest.pending_tool_approvals ?? []).some(
+        (r) => r.request_id === reqId
+      );
+      if (!stillPending) {
+        activeToolRequestId = null;
+        if (dialog.open) {
+          dialog.close();
+        }
+        showNextToolApproval();
+        return;
+      }
+    } catch {
+      // Keep dialog open so the user can retry on transient IPC failure.
+    }
+    setDialogInlineError(dialog, "tool-inline-error", `Failed to submit decision: ${msg}. Please retry.`);
+  } finally {
+    toolSubmitting = false;
+    denyBtn.disabled = false;
+    onceBtn.disabled = false;
+    sessionBtn.disabled = false;
   }
-
-  showNextToolApproval();
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -658,6 +803,7 @@ function showNextMcpElicitation(): void {
   }
   const next = pendingElicitationQueue.shift()!;
   activeElicitationRequestId = next.request_id;
+  setDialogInlineError(dialog, "elic-inline-error", null);
   $("mcp-elic-server").textContent = `${next.server_name} (${next.server_id})`;
   $("mcp-elic-req-id").textContent = next.request_id;
   $("mcp-elic-message").textContent = next.message;
@@ -709,6 +855,7 @@ async function submitElicitationDecision(
   acceptBtn.disabled = true;
   declineBtn.disabled = true;
   cancelBtn.disabled = true;
+  setDialogInlineError(dialog, "elic-inline-error", null);
 
   try {
     const snap = await invoke<DashboardSnapshot>("resolve_mcp_elicitation", {
@@ -733,19 +880,25 @@ async function submitElicitationDecision(
   } catch (err) {
     const msg = String(err);
     setToast(`MCP Elicitation: ${msg}`, "warn");
-    if (
-      msg.includes("kadaluarsa") ||
-      msg.includes("tidak ditemukan") ||
-      msg.includes("expired") ||
-      msg.includes("not found")
-    ) {
-      activeElicitationRequestId = null;
-      activeElicitationBindings = [];
-      if (dialog.open) {
-        dialog.close();
+    try {
+      const latest = await invoke<DashboardSnapshot>("get_dashboard_state");
+      onSnapshot(latest);
+      const stillPending = (latest.pending_elicitations ?? []).some(
+        (r) => r.request_id === reqId
+      );
+      if (!stillPending) {
+        activeElicitationRequestId = null;
+        activeElicitationBindings = [];
+        if (dialog.open) {
+          dialog.close();
+        }
+        showNextMcpElicitation();
+        return;
       }
-      showNextMcpElicitation();
+    } catch {
+      // Keep dialog open so the user can retry on transient IPC failure.
     }
+    setDialogInlineError(dialog, "elic-inline-error", `Failed to submit decision: ${msg}. Please retry.`);
   } finally {
     elicitationSubmitting = false;
     acceptBtn.disabled = false;
