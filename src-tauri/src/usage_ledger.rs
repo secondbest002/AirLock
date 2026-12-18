@@ -105,11 +105,9 @@ fn write_ledger_atomic(path: &std::path::Path, json_str: &str) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
-    if std::fs::write(&tmp, json_str).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::write(path, json_str);
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if std::fs::write(&tmp, json_str).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, json_str);
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

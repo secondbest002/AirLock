@@ -150,11 +150,9 @@ pub fn save_handoffs_to_path(path: &Path, entries: &[HandoffEnvelope]) {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let tmp = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
-        if std::fs::write(&tmp, &json).is_ok() {
-            if std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::write(path, &json);
-                let _ = std::fs::remove_file(&tmp);
-            }
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, &json);
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
