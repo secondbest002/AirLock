@@ -113,6 +113,8 @@ pub struct OAuthTokenRecord {
     pub expires_at_epoch: Option<u64>,
     #[serde(default)]
     pub issued_at_epoch: u64,
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1919,6 +1921,7 @@ mod tests {
                 client_id: "cid_legacy".to_string(),
                 expires_at_epoch: None,
                 issued_at_epoch: 1000,
+                resource: None,
             },
         );
         let mut legacy_refresh = HashMap::new();
@@ -1928,6 +1931,7 @@ mod tests {
                 client_id: "cid_legacy".to_string(),
                 expires_at_epoch: None,
                 issued_at_epoch: 1000,
+                resource: None,
             },
         );
         let legacy_auth = PersistedAuth {

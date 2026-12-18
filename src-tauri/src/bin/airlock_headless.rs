@@ -147,8 +147,9 @@ async fn main() {
     ));
 
     // Headless mode has no desktop GUI to display OAuth consent popups;
-    // access is already gated by the secret /mcp/<token> endpoint.
-    state.require_oauth_consent.store(false, Ordering::SeqCst);
+    // keep consent enforcement enabled so unapproved OAuth clients fail closed.
+    // Access for automation is via the secret /mcp/<token> endpoint or pre-trusted clients.
+    state.require_oauth_consent.store(true, Ordering::SeqCst);
 
     // Apply CLI/env overrides cleanly
     if let Some(port) = cli.port {
@@ -220,9 +221,18 @@ async fn main() {
         .map(|w| format!("@{} -> {}", w.alias, w.path))
         .collect();
 
+    let show_token = std::env::var("AIRLOCK_PRINT_TOKEN")
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let display_token = if show_token {
+        token.clone()
+    } else {
+        "<redacted; set AIRLOCK_PRINT_TOKEN=1 to print>".to_string()
+    };
+
     println!("============================================================");
     println!(" Airlock Headless MCP Server v{}", env!("CARGO_PKG_VERSION"));
-    println!(" Local Endpoint : http://127.0.0.1:{port}/mcp/{token}");
+    println!(" Local Endpoint : http://127.0.0.1:{port}/mcp/{display_token}");
     println!(" Health Check   : http://127.0.0.1:{port}/health");
     println!(" Guardrail Mode : {:?}", guardrail_mode);
     println!(" Workspaces ({}):", ws_list.len());
@@ -259,7 +269,25 @@ async fn main() {
     });
 
     // Wait for Ctrl+C / SIGTERM
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    let _ = s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
     println!("\n[airlock-headless] Shutting down...");
     state.automations.cancel_all_runs().await;
     mcp_server::stop_server(&state).await;

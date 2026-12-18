@@ -8,6 +8,8 @@ import {
   $,
   activateSubTab,
   copyToClipboard,
+  getActiveTab,
+  onTabChange,
   positionGuardrailGlider,
   setToast,
   switchTab,
@@ -68,6 +70,7 @@ import {
   enqueueToolApproval,
   handleJobUpdatedForModal,
   handleMcpElicitationResolvedEvent,
+  reconcilePendingModalsFromSnapshot,
   handleOAuthResolvedEvent,
   handleToolApprovalResolvedEvent,
   initModals,
@@ -145,6 +148,74 @@ function renderStatusbarMeta(snap: DashboardSnapshot): void {
     `Port ${snap.server_port} · Guard ${guard} · ${toolsTotal} tools`;
 }
 
+type ViewKey = "bridge" | "plugins" | "pack-host" | "codeair" | "audit" | "automations";
+const dirtyViews = new Set<ViewKey>();
+
+function viewsForTab(tabName: string): ViewKey[] {
+  if (tabName.startsWith("pack:")) {
+    return ["pack-host"];
+  }
+  switch (tabName) {
+    case "hub":
+      return ["bridge", "plugins"];
+    case "monitor":
+      return ["bridge"];
+    case "audit":
+      return ["audit"];
+    case "automations":
+      return isFullMode() ? ["automations"] : [];
+    case "codeair":
+      return ["codeair"];
+    case "bridge":
+    default:
+      return ["bridge"];
+  }
+}
+
+function renderSingleView(view: ViewKey, snap: DashboardSnapshot): void {
+  switch (view) {
+    case "bridge":
+      renderBridgeView(snap, renderSnapshot);
+      break;
+    case "plugins":
+      renderPluginsView(snap, renderSnapshot);
+      break;
+    case "pack-host":
+      renderPackHostView(snap);
+      break;
+    case "codeair":
+      renderCodeAirView(snap);
+      break;
+    case "audit":
+      renderAuditList(snap.audit_logs, getSnap);
+      break;
+    case "automations":
+      if (isFullMode()) {
+        renderAutomationsView(snap);
+      }
+      break;
+  }
+}
+
+function markAllViewsDirty(): void {
+  dirtyViews.add("bridge");
+  dirtyViews.add("plugins");
+  dirtyViews.add("pack-host");
+  dirtyViews.add("codeair");
+  dirtyViews.add("audit");
+  if (isFullMode()) {
+    dirtyViews.add("automations");
+  }
+}
+
+function flushDirtyViewsForTab(tabName: string, snap: DashboardSnapshot): void {
+  for (const view of viewsForTab(tabName)) {
+    if (dirtyViews.delete(view)) {
+      renderSingleView(view, snap);
+    }
+  }
+}
+
 function renderSnapshot(snap: DashboardSnapshot): void {
   currentSnapshot = snap;
   if (snap.perf_tier === "eco" || snap.perf_tier === "standard") {
@@ -214,14 +285,8 @@ function renderSnapshot(snap: DashboardSnapshot): void {
 
   renderStatusbarMeta(snap);
   renderWorkspaceView(snap, renderSnapshot);
-  renderBridgeView(snap, renderSnapshot);
-  renderPluginsView(snap, renderSnapshot);
-  renderPackHostView(snap);
-  renderCodeAirView(snap);
-  renderAuditList(snap.audit_logs, getSnap);
-  if (isFullMode()) {
-    renderAutomationsView(snap);
-  }
+  markAllViewsDirty();
+  flushDirtyViewsForTab(getActiveTab(), snap);
 
   const hooksBtn = document.getElementById("btn-hooks-trust") as HTMLButtonElement | null;
   const hs = snap.hooks_status;
@@ -234,6 +299,7 @@ function renderSnapshot(snap: DashboardSnapshot): void {
     }
   }
 
+  reconcilePendingModalsFromSnapshot(snap);
   for (const pending of snap.pending_oauth_requests ?? []) {
     enqueueOAuthConsent(pending);
   }
@@ -376,10 +442,14 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: snap?.server_running ? "Stop MCP Server" : "Start MCP Server",
       hint: `Port ${snap?.server_port ?? 9494}`,
       run: async () => {
-        const next = await invoke<DashboardSnapshot>(
-          snap?.server_running ? "stop_mcp_server" : "start_mcp_server"
-        );
-        renderSnapshot(next);
+        try {
+          const next = await invoke<DashboardSnapshot>(
+            snap?.server_running ? "stop_mcp_server" : "start_mcp_server"
+          );
+          renderSnapshot(next);
+        } catch (err) {
+          setToast(`Server toggle failed: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -387,12 +457,16 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: snap?.tunnel_running ? "Stop Remote Tunnel" : "Start Remote Tunnel",
       hint: snap?.tunnel_provider ?? "cloudflare",
       run: async () => {
-        const provider = ($("tunnel-provider-select") as HTMLSelectElement).value;
-        const next = await invoke<DashboardSnapshot>(
-          snap?.tunnel_running ? "stop_tunnel" : "start_tunnel",
-          snap?.tunnel_running ? {} : { provider }
-        );
-        renderSnapshot(next);
+        try {
+          const provider = ($("tunnel-provider-select") as HTMLSelectElement).value;
+          const next = await invoke<DashboardSnapshot>(
+            snap?.tunnel_running ? "stop_tunnel" : "start_tunnel",
+            snap?.tunnel_running ? {} : { provider }
+          );
+          renderSnapshot(next);
+        } catch (err) {
+          setToast(`Tunnel toggle failed: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -400,8 +474,12 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Jalankan MCP Self-Diagnostic",
       hint: "Health + Initialize + Tools",
       run: async () => {
-        const report = await invoke<DiagnosticReport>("run_self_diagnostic");
-        openDiagnosticModal(report);
+        try {
+          const report = await invoke<DiagnosticReport>("run_self_diagnostic");
+          openDiagnosticModal(report);
+        } catch (err) {
+          setToast(`Self-diagnostic failed: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -420,11 +498,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Open Active Workspace in VS Code",
       hint: currentSnapshot?.workspace_root ?? "",
       run: async () => {
-        const msg = await invoke<string>("open_in_editor", {
-          relPath: null,
-          mode: "vscode",
-        });
-        setToast(msg);
+        try {
+          const msg = await invoke<string>("open_in_editor", {
+            relPath: null,
+            mode: "vscode",
+          });
+          setToast(msg);
+        } catch (err) {
+          setToast(`Failed to open VS Code: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -432,11 +514,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Open Active Workspace in Explorer",
       hint: "File Manager",
       run: async () => {
-        const msg = await invoke<string>("open_in_editor", {
-          relPath: null,
-          mode: "explorer",
-        });
-        setToast(msg);
+        try {
+          const msg = await invoke<string>("open_in_editor", {
+            relPath: null,
+            mode: "explorer",
+          });
+          setToast(msg);
+        } catch (err) {
+          setToast(`Failed to open Explorer: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -444,11 +530,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Guardrail Mode: Read-Only",
       hint: "Block all mutations",
       run: async () => {
-        const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
-          mode: "read_only",
-        });
-        renderSnapshot(next);
-        setToast("Guardrail Mode: Read-Only.");
+        try {
+          const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
+            mode: "read_only",
+          });
+          renderSnapshot(next);
+          setToast("Guardrail Mode: Read-Only.");
+        } catch (err) {
+          setToast(`Failed to set guardrail mode: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -456,11 +546,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Guardrail Mode: Safe Edit (HITL)",
       hint: "Popup konfirmasi shell/delete/commit",
       run: async () => {
-        const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
-          mode: "safe_edit",
-        });
-        renderSnapshot(next);
-        setToast("Guardrail Mode: Safe Edit.", "warn");
+        try {
+          const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
+            mode: "safe_edit",
+          });
+          renderSnapshot(next);
+          setToast("Guardrail Mode: Safe Edit.", "warn");
+        } catch (err) {
+          setToast(`Failed to set guardrail mode: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -468,11 +562,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Guardrail Mode: Autonomous",
       hint: "Run automatically inside jailed workspace",
       run: async () => {
-        const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
-          mode: "autonomous",
-        });
-        renderSnapshot(next);
-        setToast("Guardrail Mode: Autonomous.");
+        try {
+          const next = await invoke<DashboardSnapshot>("set_guardrail_mode", {
+            mode: "autonomous",
+          });
+          renderSnapshot(next);
+          setToast("Guardrail Mode: Autonomous.");
+        } catch (err) {
+          setToast(`Failed to set guardrail mode: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -500,11 +598,15 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Rescan Agent Skills (SKILL.md)",
       hint: "Skills Catalog",
       run: async () => {
-        const next = await invoke<DashboardSnapshot>("rescan_skills");
-        renderSnapshot(next);
-        switchTab("hub");
-        activateSubTab("hub", "skills");
-        setToast(`Skills rescanned (${next.skills.length} found).`);
+        try {
+          const next = await invoke<DashboardSnapshot>("rescan_skills");
+          renderSnapshot(next);
+          switchTab("hub");
+          activateSubTab("hub", "skills");
+          setToast(`Skills rescanned (${next.skills.length} found).`);
+        } catch (err) {
+          setToast(`Failed to rescan skills: ${String(err)}`, "warn");
+        }
       },
     },
     {
@@ -522,8 +624,12 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: "Inspect Workspace Lifecycle Hooks (.airlock/hooks.json)",
       hint: "Trust Gate",
       run: async () => {
-        const status = await invoke<HooksStatusSummary>("get_workspace_hooks_status");
-        openHooksTrustModal(status, renderSnapshot);
+        try {
+          const status = await invoke<HooksStatusSummary>("get_workspace_hooks_status");
+          openHooksTrustModal(status, renderSnapshot);
+        } catch (err) {
+          setToast(`Failed to read hooks status: ${String(err)}`, "warn");
+        }
       },
     },
   ];
@@ -533,20 +639,24 @@ function buildPaletteActions(): CommandPaletteAction[] {
     label: "Add Mounted Workspace Folder...",
     hint: "Multi-Workspace",
     run: async () => {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: "Add Mounted Workspace Folder",
-      });
-      if (typeof picked === "string") {
-        const next = await invoke<DashboardSnapshot>("add_workspace", {
-          path: picked,
-          alias: null,
-          guardrailOverride: null,
-          setDefault: false,
+      try {
+        const picked = await open({
+          directory: true,
+          multiple: false,
+          title: "Add Mounted Workspace Folder",
         });
-        renderSnapshot(next);
-        setToast(`Mounted: ${picked}`);
+        if (typeof picked === "string") {
+          const next = await invoke<DashboardSnapshot>("add_workspace", {
+            path: picked,
+            alias: null,
+            guardrailOverride: null,
+            setDefault: false,
+          });
+          renderSnapshot(next);
+          setToast(`Mounted: ${picked}`);
+        }
+      } catch (err) {
+        setToast(`Failed to mount workspace: ${String(err)}`, "warn");
       }
     },
   });
@@ -558,9 +668,13 @@ function buildPaletteActions(): CommandPaletteAction[] {
         label: `Switch Default Workspace -> @${ws.alias}`,
         hint: ws.path,
         run: async () => {
-          const next = await invoke<DashboardSnapshot>("set_default_workspace", { id: ws.id });
-          renderSnapshot(next);
-          setToast(`Default workspace: @${ws.alias}`);
+          try {
+            const next = await invoke<DashboardSnapshot>("set_default_workspace", { id: ws.id });
+            renderSnapshot(next);
+            setToast(`Default workspace: @${ws.alias}`);
+          } catch (err) {
+            setToast(`Failed to switch default workspace: ${String(err)}`, "warn");
+          }
         },
       });
     }
@@ -584,8 +698,12 @@ function buildPaletteActions(): CommandPaletteAction[] {
       label: `Switch Workspace (Pinned): ${ws}`,
       hint: "Workspace",
       run: async () => {
-        const next = await invoke<DashboardSnapshot>("set_workspace_root", { path: ws });
-        renderSnapshot(next);
+        try {
+          const next = await invoke<DashboardSnapshot>("set_workspace_root", { path: ws });
+          renderSnapshot(next);
+        } catch (err) {
+          setToast(`Failed to switch workspace: ${String(err)}`, "warn");
+        }
       },
     });
   }
@@ -801,6 +919,11 @@ async function init(): Promise<void> {
   };
 
   onUiModeChange(() => applyUiModeConstraints());
+  onTabChange((tabName) => {
+    if (currentSnapshot) {
+      flushDirtyViewsForTab(tabName, currentSnapshot);
+    }
+  });
   applyUiModeConstraints();
 
   $("rail-server-toggle").addEventListener("click", async () => {

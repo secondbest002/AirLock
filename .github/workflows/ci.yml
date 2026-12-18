@@ -56,6 +56,10 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - name: Stage bundled plugins for Tauri resource check
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/stage-bundled-plugins.ps1 -DestDir src-tauri/target/staged-plugins
+
       - name: Cargo check (all targets)
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
@@ -98,7 +102,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: python -m pip install --upgrade pip uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Run Airlock Notebook unit tests
         run: uv run --frozen --directory plugins/airlock-notebook pytest -v
@@ -117,7 +123,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: python -m pip install --upgrade pip uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Run Airlock Image unit tests
         run: uv run --frozen --directory plugins/airlock-image pytest -v
@@ -161,7 +169,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: python -m pip install --upgrade pip uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Provision Airlock Notebook runtime & run pytest (Windows)
         run: uv run --frozen --directory plugins/airlock-notebook pytest -v

@@ -5,7 +5,6 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 pub const MAX_OUTPUT_EXCERPT_CHARS: usize = 512;
@@ -143,6 +142,8 @@ pub fn normalize_rel_path(path: &str) -> String {
             break;
         }
     }
+    #[cfg(target_os = "windows")]
+    let normalized = normalized.to_lowercase();
     normalized
 }
 
@@ -244,7 +245,12 @@ impl VerificationLedger {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize verification ledger: {e}"))?;
 
-        let tmp_path = path.with_extension("json.tmp");
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
         fs::write(&tmp_path, &json).map_err(|e| {
             format!(
                 "Failed to write temporary verification ledger '{}': {e}",
@@ -252,14 +258,12 @@ impl VerificationLedger {
             )
         })?;
 
-        if fs::rename(&tmp_path, path).is_err() {
+        if let Err(e) = fs::rename(&tmp_path, path) {
             let _ = fs::remove_file(&tmp_path);
-            fs::write(path, &json).map_err(|e| {
-                format!(
-                    "Failed to write verification ledger '{}': {e}",
-                    path.display()
-                )
-            })?;
+            return Err(format!(
+                "Failed to atomically replace verification ledger '{}': {e}",
+                path.display()
+            ));
         }
         Ok(())
     }
@@ -1073,14 +1077,9 @@ fn run_git_capture_fast(workspace_root: &Path, args: &[&str]) -> Option<String> 
     if !workspace_root.join(".git").exists() {
         return None;
     }
-    let mut cmd = Command::new("git");
-    cmd.current_dir(workspace_root).args(args);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd.output().ok()?;
+    let out = crate::process_util::build_std_git_command(workspace_root, args, true)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

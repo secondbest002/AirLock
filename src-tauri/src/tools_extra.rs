@@ -10,8 +10,83 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+/// Maximum text file size read eagerly into memory by outline/AST scanners (2 MiB).
+pub(crate) const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Returns true for known binary/media/archive/font file extensions that should
+/// not be read as UTF-8 source text.
+pub(crate) fn is_binary_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "wav"
+            | "mp3"
+            | "ogg"
+            | "flac"
+            | "mp4"
+            | "avi"
+            | "mkv"
+            | "mov"
+            | "mdl"
+            | "spr"
+            | "bsp"
+            | "wad"
+            | "pak"
+            | "vpk"
+            | "gcf"
+            | "dem"
+            | "dll"
+            | "exe"
+            | "so"
+            | "dylib"
+            | "sys"
+            | "o"
+            | "obj"
+            | "lib"
+            | "a"
+            | "pdb"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "tga"
+            | "ico"
+            | "webp"
+            | "psd"
+            | "dds"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "tar"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "bin"
+            | "dat"
+            | "db"
+            | "sqlite"
+            | "class"
+            | "jar"
+            | "pyc"
+            | "wasm"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+    )
+}
 
 static OUTLINE_RE_RS: OnceLock<Regex> = OnceLock::new();
 static OUTLINE_RE_JS: OnceLock<Regex> = OnceLock::new();
@@ -318,6 +393,19 @@ pub async fn exec_code_outline(
 
     let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
     check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
+    if is_binary_extension(&target) {
+        return Err(format!(
+            "File biner tidak didukung untuk code_outline: '{rel_path}'."
+        ));
+    }
+    let file_len = fs::metadata(&target)
+        .map_err(|e| format!("Gagal membaca metadata '{rel_path}': {e}"))?
+        .len();
+    if file_len > MAX_TEXT_FILE_BYTES {
+        return Err(format!(
+            "File '{rel_path}' terlalu besar ({file_len} bytes; batas {MAX_TEXT_FILE_BYTES} bytes) untuk code_outline."
+        ));
+    }
     let content = fs::read_to_string(&target)
         .map_err(|e| format!("Gagal membaca file '{rel_path}': {e}"))?;
 
@@ -573,6 +661,55 @@ pub async fn exec_git_ops_with_mode(
             .await
             .map_err(|e| format!("Task shadow_git gagal: {e}"))??;
 
+            if op == "shadow_rollback" {
+                let target_label = args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                state
+                    .record_audit(
+                        AuditEntry {
+                            id: AppState::next_audit_id(),
+                            timestamp: AppState::now_timestamp(),
+                            source: source.to_string(),
+                            tool_name: "git_ops".to_string(),
+                            target_path: None,
+                            summary: format!("shadow_rollback to {target_label}"),
+                            diff_text: Some(out_text.clone()),
+                            can_revert: false,
+                            reverted: false,
+                            tokens_saved: 0,
+                            original_content: None,
+                            original_blob_hash: None,
+                            file_existed_before: false,
+                            post_edit_hash: None,
+                            group_id: None,
+                            move_from_path: None,
+                            workspace_id: Some(ws.id.clone()),
+                            workspace_alias: Some(ws.alias.clone()),
+                            workspace_root: Some(ws.clean_path.clone()),
+                            pack_id: None,
+                        },
+                        0,
+                    )
+                    .await;
+                let invalidated_paths: Vec<String> =
+                    crate::verification_ledger::VerificationLedger::load_for_workspace(root, &ws.id)
+                        .map(|ledger| {
+                            ledger
+                                .entries()
+                                .values()
+                                .flat_map(|e| e.covered_paths.iter().cloned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                if !invalidated_paths.is_empty() {
+                    state
+                        .verification_tracker
+                        .record_mutated_paths(root, &ws.id, &invalidated_paths);
+                }
+            }
+
             return Ok(format!("GIT OP: {op} (exit 0)\n{out_text}"));
         }
         "status" => {
@@ -791,6 +928,14 @@ pub async fn exec_git_ops_with_mode(
     let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
     let (exit_code, stdout, stderr) =
         crate::process_util::run_git_command_bounded(root, &arg_refs, is_ro_git, 15).await?;
+    if op == "worktree_create" && exit_code == 0 {
+        if let Some(raw_name) = args.get("target").and_then(|v| v.as_str()) {
+            if let Ok(slug) = sanitize_worktree_slug(raw_name) {
+                let marker = root.join(".airlock").join("worktrees").join(slug).join(".airlock-manual");
+                let _ = fs::write(marker, "manual\n");
+            }
+        }
+    }
     let (compressed, saved_bytes) = compress_output(&stdout, &stderr, 80);
     let tokens_saved = saved_bytes / 4;
 
@@ -900,6 +1045,11 @@ pub async fn exec_file_ops(
                 format!("'{rel_path}' bukan file teks UTF-8 sehingga tidak dapat di-snapshot untuk rollback aman.")
             })?;
             let blob_hash = state.snapshot_store.save_blob(&original);
+            if state.snapshot_store.is_persistent() && blob_hash.is_none() {
+                return Err(format!(
+                    "Gagal membuat snapshot backup untuk '{rel_path}'; penghapusan dibatalkan demi keamanan."
+                ));
+            }
             fs::remove_file(&target)
                 .map_err(|e| format!("Gagal menghapus '{rel_path}': {e}"))?;
 
@@ -947,6 +1097,11 @@ pub async fn exec_file_ops(
             check_sensitive_guard_for_workspace(state, ws, &dest, dest_rel).await?;
             if !target.exists() {
                 return Err(format!("Sumber '{rel_path}' tidak ditemukan."));
+            }
+            if target.is_dir() {
+                return Err(format!(
+                    "'{rel_path}' adalah direktori; file_ops move hanya mengizinkan pemindahan file tunggal agar rollback tetap aman."
+                ));
             }
             if dest.exists() {
                 return Err(format!("Tujuan '{dest_rel}' sudah ada."));

@@ -72,23 +72,14 @@ fn find_tailscale_binary() -> Option<PathBuf> {
 }
 
 fn spawn_cloudflared(args: &[&str], tunnel_token: Option<&str>) -> Result<Child, String> {
-    let mut cmd = if let Some(bin) = find_cloudflared_binary() {
-        let mut c = Command::new(bin);
-        c.args(args);
-        c
-    } else if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd.exe");
-        let mut full_args = vec!["/C", "npx", "-y", "cloudflared"];
-        full_args.extend_from_slice(args);
-        c.args(&full_args);
-        c
-    } else {
-        let mut c = Command::new("npx");
-        let mut full_args = vec!["-y", "cloudflared"];
-        full_args.extend_from_slice(args);
-        c.args(&full_args);
-        c
+    let Some(bin) = find_cloudflared_binary() else {
+        return Err(
+            "Binary `cloudflared` tidak ditemukan. Instal cloudflared resmi (mis. via winget, brew, atau package manager OS / https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) alih-alih fallback npx."
+                .to_string(),
+        );
     };
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
 
     if let Some(tok) = tunnel_token {
         cmd.env("TUNNEL_TOKEN", tok);
@@ -101,7 +92,7 @@ fn spawn_cloudflared(args: &[&str], tunnel_token: Option<&str>) -> Result<Child,
     configure_child_process_group(&mut cmd);
 
     cmd.spawn()
-        .map_err(|e| format!("Gagal menjalankan cloudflared / npx: {e}"))
+        .map_err(|e| format!("Gagal menjalankan cloudflared: {e}"))
 }
 
 fn normalize_public_url(raw: &str) -> Option<String> {
@@ -109,11 +100,31 @@ fn normalize_public_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        Some(trimmed.to_string())
+    let candidate = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
     } else {
-        Some(format!("https://{trimmed}"))
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let lower_host = host.to_ascii_lowercase();
+    if lower_host == "localhost"
+        || lower_host.ends_with(".localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback() || ip.is_unspecified())
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(candidate)
 }
 
 pub async fn start_tunnel(state: Arc<AppState>, provider: String) -> Result<(), String> {
@@ -150,7 +161,13 @@ fn is_tunnel_health_status_ok(status: reqwest::StatusCode) -> bool {
     status.is_success()
 }
 
-fn spawn_tunnel_health_watchdog(state: Arc<AppState>, generation: u64, allow_auto_restart: bool) {
+fn spawn_tunnel_health_watchdog(
+    state: Arc<AppState>,
+    generation: u64,
+    allow_auto_restart: bool,
+    watchdog_killed: Option<Arc<std::sync::atomic::AtomicBool>>,
+    healthy_since: Option<Arc<tokio::sync::Mutex<Option<std::time::Instant>>>>,
+) {
     tokio::spawn(async move {
         // Give the tunnel process a brief warmup window to register with edge
         tokio::time::sleep(Duration::from_secs(15)).await;
@@ -180,6 +197,12 @@ fn spawn_tunnel_health_watchdog(state: Arc<AppState>, generation: u64, allow_aut
             let ok = matches!(probe, Ok(Ok(ref resp)) if is_tunnel_health_status_ok(resp.status()));
             if ok {
                 consecutive_failures = 0;
+                if let Some(ref hs) = healthy_since {
+                    let mut guard = hs.lock().await;
+                    if guard.is_none() {
+                        *guard = Some(std::time::Instant::now());
+                    }
+                }
                 if was_degraded {
                     was_degraded = false;
                     let provider = state.tunnel_provider.read().await.clone();
@@ -199,6 +222,9 @@ fn spawn_tunnel_health_watchdog(state: Arc<AppState>, generation: u64, allow_aut
             }
 
             consecutive_failures = consecutive_failures.saturating_add(1);
+            if let Some(ref hs) = healthy_since {
+                *hs.lock().await = None;
+            }
             let reason = match probe {
                 Err(_) => "timeout (>8s)".to_string(),
                 Ok(Err(e)) => format!("network error: {e}"),
@@ -222,6 +248,9 @@ fn spawn_tunnel_health_watchdog(state: Arc<AppState>, generation: u64, allow_aut
             }
 
             if allow_auto_restart {
+                if let Some(ref wk) = watchdog_killed {
+                    wk.store(true, Ordering::SeqCst);
+                }
                 state
                     .append_tunnel_log(format!(
                         "Health-check tunnel gagal 3x ({reason}) — terindikasi half-open/zombie. Me-restart cloudflared..."
@@ -333,7 +362,7 @@ async fn start_tailscale_funnel(state: Arc<AppState>, generation: u64) -> Result
     *state.tunnel_status.write().await = "Connected (Tailscale Funnel — Permanen)".to_string();
     state.touch_activity().await;
     state.emit_dashboard().await;
-    spawn_tunnel_health_watchdog(state, generation, false);
+    spawn_tunnel_health_watchdog(state, generation, false, None, None);
     Ok(())
 }
 
@@ -395,7 +424,16 @@ fn start_cloudflare_named_attempt(
         *state.tunnel_status.write().await = status_label;
         state.touch_activity().await;
         state.emit_dashboard().await;
-        spawn_tunnel_health_watchdog(state.clone(), generation, true);
+        let watchdog_killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let healthy_since: Arc<tokio::sync::Mutex<Option<std::time::Instant>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        spawn_tunnel_health_watchdog(
+            state.clone(),
+            generation,
+            true,
+            Some(watchdog_killed.clone()),
+            Some(healthy_since.clone()),
+        );
 
         if let Some(out) = stdout {
             let st = state.clone();
@@ -429,8 +467,16 @@ fn start_cloudflare_named_attempt(
                     return;
                 }
 
-                // Unexpected exit while desired: supervised exponential backoff reconnect
-                let next_attempt = if started_at.elapsed() >= Duration::from_secs(60) {
+                // Unexpected exit while desired: supervised exponential backoff reconnect.
+                // Only reset attempt counter after sustained healthy uptime (not watchdog kill).
+                let sustained_healthy = !watchdog_killed.load(Ordering::SeqCst)
+                    && healthy_since
+                        .lock()
+                        .await
+                        .map(|t| t.elapsed() >= Duration::from_secs(60))
+                        .unwrap_or(false);
+                let _ = started_at;
+                let next_attempt = if sustained_healthy {
                     1
                 } else {
                     attempt.saturating_add(1)
@@ -521,7 +567,7 @@ async fn start_cloudflare_http2(state: Arc<AppState>, generation: u64) -> Result
     }
     state.touch_activity().await;
     state.emit_dashboard().await;
-    spawn_tunnel_health_watchdog(state.clone(), generation, false);
+    spawn_tunnel_health_watchdog(state.clone(), generation, false, None, None);
 
     let url_re = trycloudflare_url_regex();
 

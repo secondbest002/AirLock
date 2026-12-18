@@ -355,6 +355,11 @@ fn find_matches_in_source(
         Some(PatternPart::Literal(s)) if !s.is_empty() => Some(s.as_str()),
         _ => None,
     };
+    let mut next_anchor_byte = if first_lit.is_none() {
+        prefilter_anchor.and_then(|anchor| source.find(anchor))
+    } else {
+        None
+    };
 
     while pos < bytes.len() {
         if let Some(lit) = first_lit {
@@ -365,6 +370,25 @@ fn find_matches_in_source(
                 } else {
                     break;
                 }
+            }
+        } else {
+            if let Some(anchor) = prefilter_anchor {
+                let valid = match next_anchor_byte {
+                    Some(idx) if idx >= pos => true,
+                    _ => {
+                        next_anchor_byte = source[pos..].find(anchor).map(|rel| pos + rel);
+                        next_anchor_byte.is_some()
+                    }
+                };
+                if !valid {
+                    break;
+                }
+            }
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
             }
         }
 
@@ -386,9 +410,15 @@ fn find_matches_in_source(
             }
         }
 
-        // Advance by one UTF-8 character.
-        let step = source[pos..].chars().next().map_or(1, |c| c.len_utf8());
-        pos += step;
+        // Advance to the next candidate boundary (or by one UTF-8 character).
+        if first_lit.is_none() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+            while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                pos += 1;
+            }
+        } else {
+            let step = source[pos..].chars().next().map_or(1, |c| c.len_utf8());
+            pos += step;
+        }
     }
 
     matches
@@ -823,8 +853,13 @@ fn collect_candidate_files(
 
     for entry in walker.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || crate::tools_extra::is_binary_extension(path) {
             continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.len() > crate::tools_extra::MAX_TEXT_FILE_BYTES {
+                continue;
+            }
         }
         if !allowed_exts.is_empty() {
             let ext = path

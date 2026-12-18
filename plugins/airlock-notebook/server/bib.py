@@ -13,6 +13,7 @@ from typing import Any, Callable, Sequence
 
 from db import connect_db, get_db_path
 from enrichment.zotero import BibEntry, ensure_bibliography_schema, parse_bibtex_file, upsert_bibliography_entries
+from http_safety import MAX_HTTP_BYTES, safe_http_request
 from jobs_store import build_research_state
 from workspace_resolver import resolve_jailed_path
 
@@ -27,9 +28,8 @@ HttpGetJson = Callable[[str, dict[str, str], float], dict[str, Any]]
 
 
 def default_http_get_json(url: str, headers: dict[str, str], timeout: float = 8.0) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    body, _ = safe_http_request(url, headers=headers, timeout=timeout, max_bytes=MAX_HTTP_BYTES)
+    return json.loads(body.decode("utf-8", errors="replace"))
 
 
 def normalize_doi(raw: str | None) -> str:

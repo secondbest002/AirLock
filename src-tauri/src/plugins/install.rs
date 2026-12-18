@@ -1,5 +1,7 @@
 use super::manifest::*;
-use super::runtime::{compute_runtime_deps_fingerprint, remove_dir_jailed, sync_plugin_runtime};
+use super::runtime::{
+    compute_runtime_deps_fingerprint, remove_dir_jailed_blocking, sync_plugin_runtime,
+};
 use super::vault::{is_valid_commit_sha, validate_git_ref_name};
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_hub::sanitize_namespace;
@@ -718,19 +720,22 @@ pub async fn confirm_install_plugin(
             ));
         }
         let scan_report = match &staged_ref.security_scan {
-            Some(rep) => Some(rep.clone()),
-            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+            Some(rep) => rep.clone(),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).map_err(
+                |e| format!(
+                    "Gagal memindai keamanan plugin '{}': {e}",
+                    staged_ref.manifest.name
+                ),
+            )?,
         };
-        if let Some(ref rep) = scan_report {
-            if let InstallPolicyDecision::Blocked {
-                critical_count,
-                summary,
-            } = evaluate_install_policy(rep, allow_critical_override)
-            {
-                return Err(format!(
-                    "Instalasi plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
-                ));
-            }
+        if let InstallPolicyDecision::Blocked {
+            critical_count,
+            summary,
+        } = evaluate_install_policy(&scan_report, allow_critical_override)
+        {
+            return Err(format!(
+                "Instalasi plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+            ));
         }
     }
 
@@ -1055,19 +1060,22 @@ where
             ));
         }
         let scan_report = match &staged_ref.security_scan {
-            Some(rep) => Some(rep.clone()),
-            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+            Some(rep) => rep.clone(),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).map_err(
+                |e| format!(
+                    "Gagal memindai keamanan update plugin '{}': {e}",
+                    staged_ref.manifest.name
+                ),
+            )?,
         };
-        if let Some(ref rep) = scan_report {
-            if let InstallPolicyDecision::Blocked {
-                critical_count,
-                summary,
-            } = evaluate_install_policy(rep, allow_critical_override)
-            {
-                return Err(format!(
-                    "Update plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
-                ));
-            }
+        if let InstallPolicyDecision::Blocked {
+            critical_count,
+            summary,
+        } = evaluate_install_policy(&scan_report, allow_critical_override)
+        {
+            return Err(format!(
+                "Update plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+            ));
         }
     }
 
@@ -1315,7 +1323,7 @@ where
             .mcp_hub
             .drain_servers(&updated_record.mcp_server_ids, 2000)
             .await;
-        let _ = remove_dir_jailed(&plugins_root, &install_dir);
+        let _ = remove_dir_jailed_blocking(&plugins_root, &install_dir);
         let rollback_ok = rename_dir_with_retry(&rollback_dir, &install_dir);
         if let Some(ref root) = staged.cleanup_dir {
             let _ = fs::remove_dir_all(root);
@@ -1353,7 +1361,7 @@ where
     state.save_config_state().await;
 
     // Cleanup rollback dir and staging root now that update is committed
-    let _ = remove_dir_jailed(&plugins_root, &rollback_dir);
+    let _ = remove_dir_jailed_blocking(&plugins_root, &rollback_dir);
     if let Some(ref root) = staged.cleanup_dir {
         let _ = fs::remove_dir_all(root);
     }
@@ -1610,8 +1618,8 @@ pub async fn uninstall_plugin_with_options(
             state.plugin_cache_dir(plugin_id),
         ) {
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = remove_dir_jailed(&rt_root, &rt_dir);
-                let _ = remove_dir_jailed(&cache_root, &cache_dir);
+                let _ = remove_dir_jailed_blocking(&rt_root, &rt_dir);
+                let _ = remove_dir_jailed_blocking(&cache_root, &cache_dir);
             })
             .await;
         }

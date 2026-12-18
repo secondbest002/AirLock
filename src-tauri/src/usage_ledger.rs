@@ -92,6 +92,25 @@ pub struct UsageLedger {
     sessions: Mutex<HashMap<String, UsageBucket>>,
 }
 
+const MAX_USAGE_SESSIONS: usize = 200;
+const USAGE_RETENTION_DAYS: i64 = 90;
+
+fn write_ledger_atomic(path: &std::path::Path, json_str: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
+    if std::fs::write(&tmp, json_str).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, json_str);
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 impl UsageLedger {
     pub fn new_none() -> Self {
         Self {
@@ -119,17 +138,14 @@ impl UsageLedger {
     }
 
     fn save_locked(&self, ledger: &PersistedLedger) {
-        let Some(path) = &self.persist_path else {
+        let Some(path) = self.persist_path.clone() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(json_str) = serde_json::to_string_pretty(ledger) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &json_str).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::write(path, &json_str);
-                let _ = std::fs::remove_file(&tmp);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || write_ledger_atomic(&path, &json_str));
+            } else {
+                write_ledger_atomic(&path, &json_str);
             }
         }
     }
@@ -149,9 +165,13 @@ impl UsageLedger {
             ws
         };
         let today = Self::today_key();
+        let cutoff = (Local::now() - chrono::Duration::days(USAGE_RETENTION_DAYS))
+            .format("%Y-%m-%d")
+            .to_string();
 
         {
             let mut ledger = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            ledger.daily_by_workspace.retain(|day, _| day.as_str() >= cutoff.as_str());
             let day_map = ledger.daily_by_workspace.entry(today.clone()).or_default();
             day_map.entry(ws_key.clone()).or_default().add(usage, cost);
             self.save_locked(&ledger);
@@ -159,10 +179,13 @@ impl UsageLedger {
 
         if !session_id.trim().is_empty() {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            sessions
-                .entry(session_id.trim().to_string())
-                .or_default()
-                .add(usage, cost);
+            let sid = session_id.trim().to_string();
+            if !sessions.contains_key(&sid) && sessions.len() >= MAX_USAGE_SESSIONS {
+                if let Some(evict_key) = sessions.keys().next().cloned() {
+                    sessions.remove(&evict_key);
+                }
+            }
+            sessions.entry(sid).or_default().add(usage, cost);
         }
 
         self.check_quota(&ws_key, session_id)

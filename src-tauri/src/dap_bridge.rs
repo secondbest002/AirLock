@@ -29,7 +29,6 @@ mod inner {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
     use std::collections::VecDeque;
-    use std::path::Path;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::Arc;
@@ -154,6 +153,20 @@ mod inner {
                     events.pop_front();
                 }
                 events.push_back(msg);
+                continue;
+            }
+            if msg_type == "request" {
+                let req_seq = msg.get("seq").and_then(|v| v.as_i64()).unwrap_or(0);
+                let req_cmd = msg.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                let reply = json!({
+                    "seq": 0,
+                    "type": "response",
+                    "request_seq": req_seq,
+                    "success": false,
+                    "command": req_cmd,
+                    "message": "Reverse request not supported by Airlock DAP bridge",
+                });
+                let _ = write_lsp_message(writer, &reply).await;
                 continue;
             }
             if msg_type == "response"
@@ -380,13 +393,9 @@ mod inner {
             .unwrap_or_else(|| json!({}));
         if let Some(obj) = target_args.as_object_mut() {
             if let Some(prog) = args.get("program").and_then(|v| v.as_str()) {
-                let resolved_prog = if Path::new(prog).is_absolute() {
-                    prog.to_string()
-                } else {
-                    resolve_jailed_path(&ws.canon_root, prog)
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| prog.to_string())
-                };
+                let resolved_prog = resolve_jailed_path(&ws.canon_root, prog)?
+                    .to_string_lossy()
+                    .to_string();
                 obj.entry("program".to_string())
                     .or_insert_with(|| json!(resolved_prog));
             }

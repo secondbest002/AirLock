@@ -584,6 +584,28 @@ impl LspManager {
         let profile = SystemProfile::current();
         let max_active_lsp = profile.max_active_lsp_servers();
 
+        // Purge exited servers before computing active_count / LRU eviction
+        // so healthy warm servers aren't needlessly evicted in Eco mode.
+        let exited_keys: Vec<String> = {
+            let servers = self.servers.read().await;
+            let mut dead = Vec::new();
+            for (k, cli) in servers.iter() {
+                let mut child = cli.child.lock().await;
+                let exited = matches!(child.try_wait(), Ok(Some(_)));
+                drop(child);
+                if exited {
+                    dead.push(k.clone());
+                }
+            }
+            dead
+        };
+        if !exited_keys.is_empty() {
+            let mut servers = self.servers.write().await;
+            for k in exited_keys {
+                servers.remove(&k);
+            }
+        }
+
         // Evict LRU servers to enforce SystemProfile::max_active_lsp_servers() (1 in Eco, 2 in Standard)
         loop {
             let oldest_to_evict = {
@@ -1059,6 +1081,7 @@ pub async fn exec_lsp_diagnostics(
     tokio::time::sleep(Duration::from_millis(250)).await;
     let diag_snapshot: HashMap<String, Vec<Value>> = client.diagnostics.read().await.clone();
     let ws_prefix = ws.clean_path.replace('\\', "/").trim_end_matches('/').to_string();
+    let mut entries: Vec<(u8, String, u64, u64, String)> = Vec::new();
     for (uri_key, diags) in diag_snapshot {
         let rel_display = if cfg!(target_os = "windows") {
             let lower_p = ws_prefix.to_ascii_lowercase();
@@ -1075,10 +1098,28 @@ pub async fn exec_lsp_diagnostics(
         for d in diags {
             let sev_code = d["severity"].as_u64().unwrap_or(1);
             if severity_matches(sev_code, &severity) {
-                lines_out.push(format!("{rel_display}: {}", format_lsp_diagnostic_line(&d)));
+                let sev_rank = match sev_code {
+                    1 => 0,
+                    2 => 1,
+                    3 => 2,
+                    4 => 3,
+                    _ => 4,
+                };
+                let line = d["range"]["start"]["line"].as_u64().unwrap_or(0);
+                let col = d["range"]["start"]["character"].as_u64().unwrap_or(0);
+                let formatted = format!("{rel_display}: {}", format_lsp_diagnostic_line(&d));
+                entries.push((sev_rank, rel_display.clone(), line, col, formatted));
             }
         }
     }
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    lines_out.extend(entries.into_iter().map(|e| e.4));
 
     let summary_text = if lines_out.is_empty() {
         format!(
@@ -1265,10 +1306,11 @@ pub async fn exec_lsp_references(
     args: &Value,
 ) -> Result<String, String> {
     let (rel_path, line_1, char_1) = parse_pos_args(args)?;
+    let default_max = if source == "WebMCP" { 25 } else { 30 };
     let max_results = args
         .get("max_results")
         .and_then(|v| v.as_u64())
-        .unwrap_or(30)
+        .unwrap_or(default_max)
         .clamp(1, 100) as usize;
     let target = resolve_jailed_path(&ws.canon_root, rel_path)?;
     check_sensitive_guard_for_workspace(state, ws, &target, rel_path).await?;
@@ -2067,7 +2109,9 @@ fn lsp_line_col_to_byte_offset(text: &str, line_0: usize, char_0: usize) -> usiz
     }
     let slice = &text[line_start..];
     let line_end = slice.find('\n').unwrap_or(slice.len());
-    let line_str = &slice[..line_end];
+    let line_str = slice[..line_end]
+        .strip_suffix('\r')
+        .unwrap_or(&slice[..line_end]);
     let mut utf16_units = 0usize;
     for (byte_idx, ch) in line_str.char_indices() {
         if utf16_units >= char_0 {
@@ -2230,11 +2274,20 @@ async fn apply_workspace_edit_transactional(
 
     let group_id = format!("lsp-{}", &AppState::generate_token()[..8]);
     let mut diffs = Vec::with_capacity(planned.len());
+    let mut written_backups: Vec<(PathBuf, String)> = Vec::with_capacity(planned.len());
     let files_count = planned.len();
 
     for item in planned {
-        fs::write(&item.target, &item.updated)
-            .map_err(|e| format!("Gagal menulis hasil LSP {op_label} ke '{}': {e}", item.rel_path))?;
+        if let Err(e) = fs::write(&item.target, &item.updated) {
+            for (prev_path, prev_orig) in written_backups.into_iter().rev() {
+                let _ = fs::write(&prev_path, &prev_orig);
+            }
+            return Err(format!(
+                "Gagal menulis hasil LSP {op_label} ke '{}': {e}",
+                item.rel_path
+            ));
+        }
+        written_backups.push((item.target.clone(), item.original.clone()));
         let blob_hash = state.snapshot_store.save_blob(&item.original);
         let post_hash = sha256_hex(item.updated.as_bytes());
         diffs.push(item.diff_text.clone());

@@ -33,7 +33,7 @@ let lspSearchQuery = "";
 let jobsFilter: JobsFilter = "all";
 let selectedJobId: string | null = null;
 
-let codeAirSubtabEventListener: ((event: Event) => void) | null = null;
+let codeAirAbortController: AbortController | null = null;
 let getSnapRef: (() => DashboardSnapshot | null) | null = null;
 let onSnapshotRef: ((snap: DashboardSnapshot) => void) | null = null;
 let onRefreshRef: (() => Promise<void>) | null = null;
@@ -457,53 +457,6 @@ function buildOverviewWorkspaceRow(
 function renderWorkspacesTab(container: HTMLElement, snap: DashboardSnapshot): void {
   const enabledCount = snap.workspaces.filter((w) => w.enabled).length;
 
-  // Top Toolbar: Search + Segmented Filter + Primary Add Button
-  const toolbar = createEl("div", "codeair-toolbar");
-  const searchInput = createEl("input", "codeair-search-input");
-  searchInput.type = "search";
-  searchInput.placeholder = "Filter workspaces by alias or path...";
-  searchInput.setAttribute("aria-label", "Filter workspaces by alias or path");
-  searchInput.value = workspacesSearchQuery;
-  searchInput.addEventListener("input", () => {
-    workspacesSearchQuery = searchInput.value;
-    renderCodeAirView(snap);
-    const nextInput = document.querySelector<HTMLInputElement>("#codeair-body .codeair-search-input");
-    if (nextInput) {
-      nextInput.focus();
-      nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
-    }
-  });
-
-  const filterGroup = createSegmentedControl<WorkspacesFilter>(
-    [
-      { value: "all", label: `All (${snap.workspaces.length})` },
-      { value: "enabled", label: `Enabled (${enabledCount})` },
-    ],
-    workspacesFilter,
-    (next) => {
-      workspacesFilter = next;
-      renderCodeAirView(snap);
-    },
-    "Filter workspaces by state"
-  );
-
-  const addBtn = createEl("button", "btn btn-primary btn-xs", "+ Add Workspace");
-  addBtn.type = "button";
-  addBtn.addEventListener("click", () => {
-    void handleAddCodeWorkspace();
-  });
-
-  toolbar.append(searchInput, filterGroup, addBtn);
-  container.appendChild(toolbar);
-
-  const q = workspacesSearchQuery.trim().toLowerCase();
-  const filtered = snap.workspaces.filter((ws) => {
-    if (workspacesFilter === "enabled" && !ws.enabled) return false;
-    if (!q) return true;
-    return ws.alias.toLowerCase().includes(q) || ws.path.toLowerCase().includes(q);
-  });
-
-  // Mounted Workspaces Table Card
   const card = createEl("div", "card codeair-section-card");
   const hdr = createEl("div", "codeair-section-hdr");
   const hdrTitleWrap = createEl("div");
@@ -518,17 +471,31 @@ function renderWorkspacesTab(container: HTMLElement, snap: DashboardSnapshot): v
   hdr.appendChild(hdrTitleWrap);
   card.appendChild(hdr);
 
-  if (filtered.length === 0) {
-    card.appendChild(
-      createEl(
-        "div",
-        "codeair-empty",
-        snap.workspaces.length === 0
-          ? "No CodeAir workspaces configured yet. Click + Add Workspace to mount a repository."
-          : "No workspaces match your current search or filter."
-      )
-    );
-  } else {
+  const tableHost = createEl("div", "codeair-ws-table-host");
+  card.appendChild(tableHost);
+
+  const renderWorkspaceRows = (): void => {
+    tableHost.replaceChildren();
+    const q = workspacesSearchQuery.trim().toLowerCase();
+    const filtered = snap.workspaces.filter((ws) => {
+      if (workspacesFilter === "enabled" && !ws.enabled) return false;
+      if (!q) return true;
+      return ws.alias.toLowerCase().includes(q) || ws.path.toLowerCase().includes(q);
+    });
+
+    if (filtered.length === 0) {
+      tableHost.appendChild(
+        createEl(
+          "div",
+          "codeair-empty",
+          snap.workspaces.length === 0
+            ? "No CodeAir workspaces configured yet. Click + Add Workspace to mount a repository."
+            : "No workspaces match your current search or filter."
+        )
+      );
+      return;
+    }
+
     const tableWrap = createEl("div", "codeair-ws-table-wrap");
     const table = createEl("table", "codeair-ws-table");
     const thead = document.createElement("thead");
@@ -650,9 +617,44 @@ function renderWorkspacesTab(container: HTMLElement, snap: DashboardSnapshot): v
 
     table.appendChild(tbody);
     tableWrap.appendChild(table);
-    card.appendChild(tableWrap);
-  }
+    tableHost.appendChild(tableWrap);
+  };
 
+  // Top Toolbar: Search + Segmented Filter + Primary Add Button
+  const toolbar = createEl("div", "codeair-toolbar");
+  const searchInput = createEl("input", "codeair-search-input");
+  searchInput.type = "search";
+  searchInput.placeholder = "Filter workspaces by alias or path...";
+  searchInput.setAttribute("aria-label", "Filter workspaces by alias or path");
+  searchInput.value = workspacesSearchQuery;
+  searchInput.addEventListener("input", () => {
+    workspacesSearchQuery = searchInput.value;
+    renderWorkspaceRows();
+  });
+
+  const filterGroup = createSegmentedControl<WorkspacesFilter>(
+    [
+      { value: "all", label: `All (${snap.workspaces.length})` },
+      { value: "enabled", label: `Enabled (${enabledCount})` },
+    ],
+    workspacesFilter,
+    (next) => {
+      workspacesFilter = next;
+      renderCodeAirView(snap);
+    },
+    "Filter workspaces by state"
+  );
+
+  const addBtn = createEl("button", "btn btn-primary btn-xs", "+ Add Workspace");
+  addBtn.type = "button";
+  addBtn.addEventListener("click", () => {
+    void handleAddCodeWorkspace();
+  });
+
+  toolbar.append(searchInput, filterGroup, addBtn);
+  container.appendChild(toolbar);
+
+  renderWorkspaceRows();
   container.appendChild(card);
 
   // Subtle Sandbox Footer Strip
@@ -1227,88 +1229,118 @@ export function initCodeAirView(
   onRefreshRef = onRefresh;
   if (initialized) return;
   initialized = true;
+  codeAirAbortController?.abort();
+  codeAirAbortController = new AbortController();
+  const { signal } = codeAirAbortController;
 
   const subtabBtns = Array.from(
     document.querySelectorAll<HTMLButtonElement>("#codeair-subtabs [data-codeair-subtab]")
   );
   subtabBtns.forEach((btn, idx) => {
-    btn.addEventListener("click", () => {
-      const next = btn.dataset.codeairSubtab as CodeAirSubTab | undefined;
-      if (!next) return;
-      activeSubTab = next;
+    btn.addEventListener(
+      "click",
+      () => {
+        const next = btn.dataset.codeairSubtab as CodeAirSubTab | undefined;
+        if (!next) return;
+        activeSubTab = next;
+        const snap = getSnapRef?.();
+        if (snap) renderCodeAirView(snap);
+        if (next === "checkpoints") {
+          void loadCodeAirHandoffs();
+        }
+        btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      },
+      { signal }
+    );
+
+    btn.addEventListener(
+      "keydown",
+      (event) => {
+        let targetIdx: number | null = null;
+        if (event.key === "ArrowRight") {
+          targetIdx = (idx + 1) % subtabBtns.length;
+        } else if (event.key === "ArrowLeft") {
+          targetIdx = (idx - 1 + subtabBtns.length) % subtabBtns.length;
+        } else if (event.key === "Home") {
+          targetIdx = 0;
+        } else if (event.key === "End") {
+          targetIdx = subtabBtns.length - 1;
+        }
+        if (targetIdx !== null && subtabBtns[targetIdx]) {
+          event.preventDefault();
+          subtabBtns[targetIdx].click();
+          subtabBtns[targetIdx].focus();
+        }
+      },
+      { signal }
+    );
+  });
+
+  document.getElementById("btn-codeair-tools")?.addEventListener(
+    "click",
+    () => {
+      codeAirToolsDrawerOpen = !codeAirToolsDrawerOpen;
       const snap = getSnapRef?.();
-      if (snap) renderCodeAirView(snap);
-      if (next === "checkpoints") {
-        void loadCodeAirHandoffs();
-      }
-      btn.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    });
-
-    btn.addEventListener("keydown", (event) => {
-      let targetIdx: number | null = null;
-      if (event.key === "ArrowRight") {
-        targetIdx = (idx + 1) % subtabBtns.length;
-      } else if (event.key === "ArrowLeft") {
-        targetIdx = (idx - 1 + subtabBtns.length) % subtabBtns.length;
-      } else if (event.key === "Home") {
-        targetIdx = 0;
-      } else if (event.key === "End") {
-        targetIdx = subtabBtns.length - 1;
-      }
-      if (targetIdx !== null && subtabBtns[targetIdx]) {
-        event.preventDefault();
-        subtabBtns[targetIdx].click();
-        subtabBtns[targetIdx].focus();
-      }
-    });
-  });
-
-  document.getElementById("btn-codeair-tools")?.addEventListener("click", () => {
-    codeAirToolsDrawerOpen = !codeAirToolsDrawerOpen;
-    const snap = getSnapRef?.();
-    if (snap) renderCodeAirToolsDrawer(snap);
-  });
-
-  document.getElementById("btn-codeair-copy-url")?.addEventListener("click", () => {
-    const snap = getSnapRef?.();
-    if (!snap) return;
-    void copyToClipboard(buildCodeAirWebMcpUrl(snap), "CodeAir WebMCP URL (/pack/code/mcp)");
-  });
-
-  document.getElementById("btn-codeair-refresh")?.addEventListener("click", () => {
-    void onRefreshRef?.();
-  });
-
-  document.getElementById("btn-codeair-handoff")?.addEventListener("click", () => {
-    const snap = getSnapRef?.();
-    const activeWs = snap ? getActiveCodeWorkspace(snap) : null;
-    void openCrossPackHandoffModal({
-      sourcePackId: "code",
-      sourceWorkspaceId: activeWs?.id,
-      sourceWorkspaceAlias: activeWs?.alias,
-    });
-  });
-
-  codeAirSubtabEventListener = (event: Event) => {
-    const ce = event as CustomEvent<{ subtab?: string }>;
-    const rawTarget = ce.detail?.subtab;
-    if (!rawTarget) return;
-    const snap = getSnapRef?.();
-    if (rawTarget === "tools") {
-      codeAirToolsDrawerOpen = true;
       if (snap) renderCodeAirToolsDrawer(snap);
-      return;
-    }
-    activeSubTab = rawTarget as CodeAirSubTab;
-    if (snap) renderCodeAirView(snap);
-  };
-  window.addEventListener("airlock:codeair-subtab", codeAirSubtabEventListener);
+    },
+    { signal }
+  );
+
+  document.getElementById("btn-codeair-copy-url")?.addEventListener(
+    "click",
+    () => {
+      const snap = getSnapRef?.();
+      if (!snap) return;
+      void copyToClipboard(buildCodeAirWebMcpUrl(snap), "CodeAir WebMCP URL (/pack/code/mcp)");
+    },
+    { signal }
+  );
+
+  document.getElementById("btn-codeair-refresh")?.addEventListener(
+    "click",
+    () => {
+      void onRefreshRef?.();
+    },
+    { signal }
+  );
+
+  document.getElementById("btn-codeair-handoff")?.addEventListener(
+    "click",
+    () => {
+      const snap = getSnapRef?.();
+      const activeWs = snap ? getActiveCodeWorkspace(snap) : null;
+      void openCrossPackHandoffModal({
+        sourcePackId: "code",
+        sourceWorkspaceId: activeWs?.id,
+        sourceWorkspaceAlias: activeWs?.alias,
+      });
+    },
+    { signal }
+  );
+
+  window.addEventListener(
+    "airlock:codeair-subtab",
+    (event: Event) => {
+      const ce = event as CustomEvent<{ subtab?: string }>;
+      const rawTarget = ce.detail?.subtab;
+      if (!rawTarget) return;
+      const snap = getSnapRef?.();
+      if (rawTarget === "tools") {
+        codeAirToolsDrawerOpen = true;
+        if (snap) renderCodeAirToolsDrawer(snap);
+        return;
+      }
+      activeSubTab = rawTarget as CodeAirSubTab;
+      if (snap) renderCodeAirView(snap);
+    },
+    { signal }
+  );
 }
 
 export function resetCodeAirViewStateForTest(): void {
-  if (codeAirSubtabEventListener) {
-    window.removeEventListener("airlock:codeair-subtab", codeAirSubtabEventListener);
-    codeAirSubtabEventListener = null;
+  if (codeAirAbortController) {
+    codeAirAbortController.abort();
+    codeAirAbortController = null;
   }
   initialized = false;
   activeSubTab = "overview";

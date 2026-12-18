@@ -81,3 +81,9 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

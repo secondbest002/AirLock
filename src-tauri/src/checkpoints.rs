@@ -1252,14 +1252,9 @@ mod tests {
     use serde_json::json;
 
     fn run_git_sync(root: &Path, args: &[&str]) {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(root);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let out = cmd.output().expect("git command should run");
+        let out = crate::process_util::build_std_git_command(root, args, false)
+            .output()
+            .expect("git command should run");
         assert!(
             out.status.success(),
             "git {:?} failed: {}",

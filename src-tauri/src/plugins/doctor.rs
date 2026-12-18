@@ -115,7 +115,33 @@ pub async fn scan_plugin_or_skills(
 
         let dir_path = PathBuf::from(t);
         if dir_path.is_dir() {
-            reports.push(scan_directory(t, &dir_path)?);
+            let canon_target = std::fs::canonicalize(&dir_path)
+                .map_err(|e| format!("Gagal memverifikasi direktori scan '{t}': {e}"))?;
+            let allowed_roots: Vec<PathBuf> = {
+                let cfg = state.config.read().await;
+                let mut roots: Vec<PathBuf> = cfg
+                    .workspaces
+                    .iter()
+                    .map(|w| PathBuf::from(&w.path))
+                    .chain(cfg.installed_plugins.iter().map(|p| PathBuf::from(&p.install_dir)))
+                    .filter_map(|p| std::fs::canonicalize(&p).ok())
+                    .collect();
+                if let Some(home) = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(PathBuf::from)
+                {
+                    if let Ok(skills_root) = std::fs::canonicalize(home.join(".airlock").join("skills")) {
+                        roots.push(skills_root);
+                    }
+                }
+                roots
+            };
+            if !allowed_roots.iter().any(|root| canon_target.starts_with(root)) {
+                return Err(format!(
+                    "Target security scan '{t}' berada di luar workspace, plugin, atau direktori skills terdaftar."
+                ));
+            }
+            reports.push(scan_directory(t, &canon_target)?);
             return Ok(reports);
         }
 

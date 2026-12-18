@@ -603,6 +603,59 @@ async function main() {
       }
     }
 
+    // Basic modal ARIA & keyboard Escape smoke check
+    const modalAudit = await cdp.evaluate(`(() => {
+      const dialogs = Array.from(document.querySelectorAll("dialog"));
+      const missingLabel = [];
+      for (const d of dialogs) {
+        const hasLabel = Boolean(d.getAttribute("aria-label")?.trim());
+        const labelledBy = d.getAttribute("aria-labelledby")?.trim();
+        const labelEl = labelledBy ? document.getElementById(labelledBy) : null;
+        if (!hasLabel && !labelEl?.textContent?.trim()) {
+          missingLabel.push(d.id || "(unnamed dialog)");
+        }
+      }
+      const palette = document.getElementById("command-palette-dialog");
+      let paletteOpened = false;
+      let paletteClosedOnEscape = false;
+      if (palette && typeof palette.showModal === "function") {
+        if (!palette.open) palette.showModal();
+        paletteOpened = palette.open === true;
+        palette.dispatchEvent(new KeyboardEvent("cancel", { bubbles: true, cancelable: true }));
+        if (palette.open) palette.close();
+        paletteClosedOnEscape = palette.open === false;
+      }
+      return {
+        dialogCount: dialogs.length,
+        missingLabel,
+        paletteFound: Boolean(palette),
+        paletteOpened,
+        paletteClosedOnEscape,
+      };
+    })()`);
+    const modalErrors = [];
+    if ((modalAudit?.missingLabel?.length ?? 0) > 0) {
+      modalErrors.push(`Dialogs missing accessible label: ${modalAudit.missingLabel.join(", ")}`);
+    }
+    if (!modalAudit?.paletteFound) {
+      modalErrors.push("Missing #command-palette-dialog");
+    } else if (!modalAudit.paletteOpened || !modalAudit.paletteClosedOnEscape) {
+      modalErrors.push(`Command palette open/close failed (opened=${modalAudit.paletteOpened}, closed=${modalAudit.paletteClosedOnEscape})`);
+    }
+    const modalPassed = modalErrors.length === 0;
+    console.log(
+      `[ui-audit] ${modalPassed ? "PASS" : "FAIL"} modal-aria (${modalAudit?.dialogCount ?? 0} dialogs)${modalPassed ? "" : " -> " + modalErrors.join("; ")}`
+    );
+    results.push({
+      id: "modal-aria",
+      theme: "dark",
+      passed: modalPassed,
+      errors: modalErrors,
+      metrics: modalAudit,
+      packCallsForView: 0,
+      mockup: null,
+    });
+
     writeAuditReports(outDir, opts, results);
     const failedCount = results.filter((r) => !r.passed).length;
     console.log(

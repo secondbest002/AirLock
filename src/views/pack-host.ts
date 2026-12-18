@@ -211,14 +211,18 @@ export function buildPackUiUrl(
     .split("#")[0]
     .split("?")[0]
     .trim();
-  const segments = rawEntry
+  let segments = rawEntry
     .replaceAll("\\", "/")
     .split("/")
-    .filter((s) => s.length > 0 && s !== ".");
-  const entryFile = segments.length > 0 ? segments[segments.length - 1] : "index.html";
+    .filter((s) => s.length > 0 && s !== "." && s !== "..");
+  if (segments.length > 1 && segments[0] === "ui") {
+    segments = segments.slice(1);
+  }
+  const encodedPath =
+    segments.length > 0 ? segments.map((s) => encodeURIComponent(s)).join("/") : "index.html";
 
   if (previewMode) {
-    return `/__airlock-pack/${encodeURIComponent(plugin.id)}/${encodeURIComponent(entryFile)}`;
+    return `/__airlock-pack/${encodeURIComponent(plugin.id)}/${encodedPath}`;
   }
 
   let base = "airlock-pack://localhost";
@@ -231,7 +235,7 @@ export function buildPackUiUrl(
     base = "http://airlock-pack.localhost";
   }
 
-  return `${base}/${encodeURIComponent(plugin.id)}/${encodeURIComponent(entryFile)}`;
+  return `${base}/${encodeURIComponent(plugin.id)}/${encodedPath}`;
 }
 
 export function buildPackWebMcpUrl(
@@ -271,8 +275,10 @@ async function fetchPackWorkspaceState(packId: string | null): Promise<PackWorks
     if (res && Array.isArray(res.workspaces)) {
       return res;
     }
-  } catch {
-    // Graceful fallback in unit tests or hosts without pack_workspaces support
+  } catch (err) {
+    if (import.meta.env.MODE !== "preview") {
+      console.warn(`[pack-host] list_pack_workspaces(${clean}) failed:`, err);
+    }
   }
   return emptyPackWorkspaceState(clean);
 }

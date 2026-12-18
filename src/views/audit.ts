@@ -385,6 +385,10 @@ export function buildNonDiffSummaryElement(entry: AuditEntry): HTMLElement {
   return wrap;
 }
 
+const DIFF_RENDER_LINE_LIMIT = 1000;
+let diffExpandedEntryId: string | null = null;
+let auditSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function renderDiffInspector(entry: AuditEntry | null): void {
   const titleEl = $("diff-title");
   const metaEl = $("diff-meta");
@@ -480,13 +484,40 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
   const parsed = parseUnifiedDiffRows(entry.diff_text);
   renderDiffStats(parsed.added, parsed.removed);
 
+  if (diffExpandedEntryId !== null && diffExpandedEntryId !== entry.id) {
+    diffExpandedEntryId = null;
+  }
+  const isExpanded = diffExpandedEntryId === entry.id;
+
   const effectiveMode: DiffViewMode =
     diffViewMode === "split" && !(narrowDiffQuery?.matches ?? false) ? "split" : "unified";
+
+  const appendTruncationBanner = (target: HTMLElement, totalRows: number): void => {
+    const remaining = totalRows - DIFF_RENDER_LINE_LIMIT;
+    const banner = document.createElement("div");
+    banner.className = "diff-truncation-banner";
+    const info = document.createElement("span");
+    info.textContent = `Showing first ${DIFF_RENDER_LINE_LIMIT.toLocaleString()} of ${totalRows.toLocaleString()} lines (${remaining.toLocaleString()} hidden for responsiveness).`;
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "btn btn-secondary btn-xs";
+    expandBtn.textContent = `Show all ${totalRows.toLocaleString()} lines`;
+    expandBtn.addEventListener("click", () => {
+      diffExpandedEntryId = entry.id;
+      renderDiffInspector(entry);
+    });
+    banner.append(info, expandBtn);
+    target.appendChild(banner);
+  };
 
   if (effectiveMode === "split") {
     const grid = document.createElement("div");
     grid.className = "diff-split-grid";
-    for (const row of parsed.split) {
+    const splitRows =
+      isExpanded || parsed.split.length <= DIFF_RENDER_LINE_LIMIT
+        ? parsed.split
+        : parsed.split.slice(0, DIFF_RENDER_LINE_LIMIT);
+    for (const row of splitRows) {
       if (row.kind !== "pair") {
         const banner = document.createElement("div");
         banner.className = `diff-split-banner ${row.kind === "hunk" ? "diff-hunk" : "diff-meta-line"}`;
@@ -519,10 +550,17 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
       grid.append(makeCell(row.left, "diff-split-left"), makeCell(row.right, "diff-split-right"));
     }
     viewerEl.appendChild(grid);
+    if (!isExpanded && parsed.split.length > DIFF_RENDER_LINE_LIMIT) {
+      appendTruncationBanner(viewerEl, parsed.split.length);
+    }
     return;
   }
 
-  for (const row of parsed.unified) {
+  const unifiedRows =
+    isExpanded || parsed.unified.length <= DIFF_RENDER_LINE_LIMIT
+      ? parsed.unified
+      : parsed.unified.slice(0, DIFF_RENDER_LINE_LIMIT);
+  for (const row of unifiedRows) {
     const div = document.createElement("div");
     div.className = `diff-line diff-unified-row ${
       row.kind === "add"
@@ -552,6 +590,9 @@ export function renderDiffInspector(entry: AuditEntry | null): void {
 
     div.append(oldLn, newLn, code);
     viewerEl.appendChild(div);
+  }
+  if (!isExpanded && parsed.unified.length > DIFF_RENDER_LINE_LIMIT) {
+    appendTruncationBanner(viewerEl, parsed.unified.length);
   }
 }
 
@@ -700,8 +741,14 @@ export function initAuditView(
   $("audit-search-input").addEventListener("input", (e) => {
     auditSearchQuery = (e.target as HTMLInputElement).value;
     auditRenderLimit = DEFAULT_AUDIT_RENDER_LIMIT;
-    const snap = getSnap();
-    if (snap) renderAuditList(snap.audit_logs, getSnap);
+    if (auditSearchDebounceTimer !== null) {
+      clearTimeout(auditSearchDebounceTimer);
+    }
+    auditSearchDebounceTimer = setTimeout(() => {
+      auditSearchDebounceTimer = null;
+      const snap = getSnap();
+      if (snap) renderAuditList(snap.audit_logs, getSnap);
+    }, 150);
   });
 
   $("audit-source-filter").addEventListener("change", (e) => {

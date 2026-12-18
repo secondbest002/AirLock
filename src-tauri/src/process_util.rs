@@ -124,6 +124,32 @@ impl Drop for ChildTreeGuard {
     }
 }
 
+/// Builds a synchronous non-interactive `git` command with cleaned cwd, optional
+/// read-only lock avoidance, non-interactive environment variables, and Windows window suppression.
+pub fn build_std_git_command(root: &Path, args: &[&str], read_only: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    if read_only {
+        cmd.arg("--no-optional-locks");
+    }
+    let clean_cwd = crate::workspace::clean_path_string(root);
+    cmd.args(args)
+        .current_dir(&clean_cwd)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_PAGER", "cat")
+        .env("PAGER", "cat")
+        .env("NO_COLOR", "1");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    cmd
+}
+
 /// Builds a non-interactive `git` command with cleaned cwd, optional read-only lock avoidance,
 /// non-interactive environment variables, and Windows window suppression.
 pub fn build_git_command(root: &Path, args: &[&str], read_only: bool) -> Command {

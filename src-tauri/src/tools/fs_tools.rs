@@ -6,7 +6,7 @@ use super::shell::run_shell_raw;
 use crate::jobs;
 use crate::security::{compress_output, resolve_jailed_path, validate_command_with_policy};
 use crate::state::{AppState, AuditEntry};
-use crate::tools_extra::extract_outline_text;
+use crate::tools_extra::{extract_outline_text, is_binary_extension};
 use crate::workspace::{
     build_workspace_summaries, resolve_workspace, ResolvedWorkspace,
 };
@@ -172,73 +172,49 @@ struct MultiEditFile {
     edits: Value,
 }
 
-fn is_binary_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "wav"
-            | "mp3"
-            | "ogg"
-            | "flac"
-            | "mp4"
-            | "avi"
-            | "mkv"
-            | "mov"
-            | "mdl"
-            | "spr"
-            | "bsp"
-            | "wad"
-            | "pak"
-            | "vpk"
-            | "gcf"
-            | "dem"
-            | "dll"
-            | "exe"
-            | "so"
-            | "dylib"
-            | "sys"
-            | "o"
-            | "obj"
-            | "lib"
-            | "a"
-            | "pdb"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "bmp"
-            | "tga"
-            | "ico"
-            | "webp"
-            | "psd"
-            | "dds"
-            | "zip"
-            | "rar"
-            | "7z"
-            | "tar"
-            | "gz"
-            | "bz2"
-            | "xz"
-            | "pdf"
-            | "doc"
-            | "docx"
-            | "xls"
-            | "xlsx"
-            | "bin"
-            | "dat"
-            | "db"
-            | "sqlite"
-            | "class"
-            | "jar"
-            | "pyc"
-            | "wasm"
-            | "ttf"
-            | "otf"
-            | "woff"
-            | "woff2"
-    )
+fn read_file_line_window(
+    path: &Path,
+    start_line: usize,
+    end_line: usize,
+    display_path: &str,
+) -> Result<(Vec<String>, usize, u64), String> {
+    use std::io::{BufRead, BufReader};
+
+    if is_binary_extension(path) {
+        return Err(format!(
+            "File biner tidak didukung untuk pembacaan teks: '{display_path}'."
+        ));
+    }
+
+    let file = fs::File::open(path)
+        .map_err(|e| format!("Gagal membaca '{display_path}': {e}"))?;
+    let file_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = BufReader::new(file);
+    let mut buf = String::new();
+    let mut window = Vec::new();
+    let mut total_lines = 0usize;
+
+    loop {
+        buf.clear();
+        let n = reader
+            .read_line(&mut buf)
+            .map_err(|e| format!("Gagal membaca '{display_path}': {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total_lines += 1;
+        if total_lines >= start_line && total_lines <= end_line {
+            if buf.ends_with('\n') {
+                buf.pop();
+            }
+            if buf.ends_with('\r') {
+                buf.pop();
+            }
+            window.push(buf.clone());
+        }
+    }
+
+    Ok((window, total_lines, file_bytes))
 }
 
 fn scan_project_overview_blocking(root_owned: PathBuf, max_depth: usize) -> Vec<String> {
@@ -807,18 +783,13 @@ pub(crate) async fn exec_read_file_range(
 
         let target = resolve_jailed_path(&item_ws.canon_root, &item.path)?;
         check_sensitive_guard_for_workspace(state, &item_ws, &target, &item.path).await?;
-        let content = fs::read_to_string(&target)
-            .map_err(|e| format!("Gagal membaca '{}': {e}", item.path))?;
-        total_file_bytes += content.len();
-
-        let lines: Vec<&str> = content.lines().collect();
-        let total_lines = lines.len();
         let start = item.start_line.unwrap_or(1).max(1);
-        let end = item
-            .end_line
-            .unwrap_or(start + 119)
-            .min(total_lines)
-            .max(start.saturating_sub(1));
+        let raw_end = item.end_line.unwrap_or(start + 119);
+        let (window, total_lines, file_bytes) =
+            read_file_line_window(&target, start, raw_end, &item.path)?;
+        total_file_bytes += file_bytes as usize;
+
+        let end = raw_end.min(total_lines).max(start.saturating_sub(1));
 
         let label = if has_item_ws_override {
             format!("@{}:{}", item_ws.alias, item.path)
@@ -831,8 +802,8 @@ pub(crate) async fn exec_read_file_range(
             label, start, end, total_lines
         ));
         if start <= total_lines {
-            for (idx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
-                slice_lines.push(format!("{:>4} | {}", idx + 1, line));
+            for (offset, line) in window.iter().enumerate() {
+                slice_lines.push(format!("{:>4} | {}", start + offset, line));
             }
         }
         sections.push(slice_lines.join("\n"));
@@ -900,12 +871,20 @@ fn prepare_surgical_edits(
 
     let uses_crlf = original.contains("\r\n");
     let original_lf = original.replace("\r\n", "\n");
-    let mut updated_lf = original_lf.clone();
 
+    struct ValidatedHashlineEdit {
+        idx: usize,
+        start_line: usize,
+        end_line: usize,
+        replacement_lines: Vec<String>,
+    }
+
+    let original_lines: Vec<String> = original_lf.split('\n').map(String::from).collect();
+    let mut hashline_edits: Vec<ValidatedHashlineEdit> = Vec::new();
+    let mut classic_edits: Vec<(usize, &EditOp)> = Vec::new();
+
+    // Pass 1: Validate all hashline anchors against the unmodified snapshot.
     for (idx, op) in edits.iter().enumerate() {
-        let replace_lf = op.replace.replace("\r\n", "\n");
-
-        // Mode 1: Hash-Anchored Edit (Hashline: anchor_start + optional anchor_end)
         if let Some(ref start_anchor_raw) = op.anchor_start {
             let (start_line, start_hash) = parse_hashline_anchor(start_anchor_raw)
                 .map_err(|e| format!("'{rel_path}' Edit #{idx}: {e}"))?;
@@ -915,42 +894,77 @@ fn prepare_surgical_edits(
                 _ => (start_line, start_hash.clone()),
             };
 
-            let mut lines: Vec<String> = updated_lf.split('\n').map(String::from).collect();
-            if start_line > end_line || end_line > lines.len() {
+            if start_line > end_line || end_line > original_lines.len() {
                 return Err(format!(
                     "ERR STALE_RANGE path='{rel_path}' start={start_line} end={end_line} total_lines={} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: 1, end_line: 120, hashline: true}}]) to refresh anchors.",
-                    lines.len()
+                    original_lines.len()
                 ));
             }
 
-            let actual_start_hash = hashline_tag(&lines[start_line - 1]);
+            let actual_start_hash = hashline_tag(&original_lines[start_line - 1]);
             if actual_start_hash != start_hash {
                 let hint_start = start_line.saturating_sub(5).max(1);
-                let hint_end = (start_line + 15).min(lines.len());
+                let hint_end = (start_line + 15).min(original_lines.len());
                 return Err(format!(
                     "ERR STALE_HASH path='{rel_path}' line={start_line} expected={start_hash} actual={actual_start_hash} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: {hint_start}, end_line: {hint_end}, hashline: true}}]) to refresh anchors."
                 ));
             }
-            let actual_end_hash = hashline_tag(&lines[end_line - 1]);
+            let actual_end_hash = hashline_tag(&original_lines[end_line - 1]);
             if actual_end_hash != end_hash {
                 let hint_start = end_line.saturating_sub(5).max(1);
-                let hint_end = (end_line + 15).min(lines.len());
+                let hint_end = (end_line + 15).min(original_lines.len());
                 return Err(format!(
                     "ERR STALE_HASH path='{rel_path}' line={end_line} expected={end_hash} actual={actual_end_hash} | HINT: call batch_inspect(read_slices=[{{path: '{rel_path}', start_line: {hint_start}, end_line: {hint_end}, hashline: true}}]) to refresh anchors."
                 ));
             }
 
+            let replace_lf = op.replace.replace("\r\n", "\n");
             let replacement_lines: Vec<String> = if replace_lf.is_empty() {
                 Vec::new()
             } else {
                 replace_lf.split('\n').map(String::from).collect()
             };
-            lines.splice((start_line - 1)..end_line, replacement_lines);
-            updated_lf = lines.join("\n");
-            continue;
+            hashline_edits.push(ValidatedHashlineEdit {
+                idx,
+                start_line,
+                end_line,
+                replacement_lines,
+            });
+        } else {
+            classic_edits.push((idx, op));
         }
+    }
 
-        // Mode 2: Classic search/replace with unique whitespace-tolerant fallback
+    // Reject overlapping hashline ranges, then apply bottom-up (descending start_line).
+    let mut updated_lf = if hashline_edits.is_empty() {
+        original_lf.clone()
+    } else {
+        hashline_edits.sort_by_key(|e| (e.start_line, e.end_line, e.idx));
+        for pair in hashline_edits.windows(2) {
+            let a = &pair[0];
+            let b = &pair[1];
+            if b.start_line <= a.end_line {
+                return Err(format!(
+                    "ERR OVERLAPPING_RANGE path='{rel_path}' edit_a=#{} (L{}-L{}) overlaps edit_b=#{} (L{}-L{}) | HINT: merge overlapping hashline edits into a single edit.",
+                    a.idx, a.start_line, a.end_line, b.idx, b.start_line, b.end_line
+                ));
+            }
+        }
+        hashline_edits.reverse();
+
+        let mut lines = original_lines;
+        for h_edit in hashline_edits {
+            lines.splice(
+                (h_edit.start_line - 1)..h_edit.end_line,
+                h_edit.replacement_lines,
+            );
+        }
+        lines.join("\n")
+    };
+
+    // Pass 2: Classic search/replace with unique whitespace-tolerant fallback.
+    for (idx, op) in classic_edits {
+        let replace_lf = op.replace.replace("\r\n", "\n");
         let search_lf = op.search.replace("\r\n", "\n");
         if search_lf.is_empty() {
             return Err(format!(
@@ -1816,10 +1830,6 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                         &target,
                         &item.path,
                     )?;
-                    let content = fs::read_to_string(&target)
-                        .map_err(|e| format!("Gagal membaca '{}': {e}", item.path))?;
-                    let lines: Vec<&str> = content.lines().collect();
-                    let total_lines = lines.len();
                     let start = item.start_line.unwrap_or(1).max(1);
                     let raw_end = item.end_line.unwrap_or(start + 119);
                     let capped_end = if is_webmcp {
@@ -1827,6 +1837,8 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                     } else {
                         raw_end
                     };
+                    let (window, total_lines, _) =
+                        read_file_line_window(&target, start, capped_end, &item.path)?;
                     let end = capped_end
                         .min(total_lines)
                         .max(start.saturating_sub(1));
@@ -1842,16 +1854,17 @@ pub(crate) async fn exec_batch_inspect_with_mode(
                         label, start, end, total_lines, hl_tag
                     ));
                     if start <= total_lines {
-                        for (lidx, line) in lines.iter().enumerate().take(end).skip(start - 1) {
+                        for (offset, line) in window.iter().enumerate() {
+                            let line_no = start + offset;
                             if item.hashline {
                                 out.push(format!(
                                     "{:>4}#{} | {}",
-                                    lidx + 1,
+                                    line_no,
                                     hashline_tag(line),
                                     line
                                 ));
                             } else {
-                                out.push(format!("{:>4} | {}", lidx + 1, line));
+                                out.push(format!("{:>4} | {}", line_no, line));
                             }
                         }
                     }
@@ -2480,10 +2493,17 @@ pub(crate) async fn exec_multi_surgical_edit(
 
     let mut diffs = Vec::with_capacity(prepared_list.len());
     let mut edited_paths = Vec::with_capacity(prepared_list.len());
+    let mut written_backups: Vec<(PathBuf, String)> = Vec::with_capacity(prepared_list.len());
     let files_count = prepared_list.len();
 
     for prep in prepared_list {
-        apply_prepared_edit(&prep)?;
+        if let Err(err) = apply_prepared_edit(&prep) {
+            for (prev_path, prev_orig) in written_backups.into_iter().rev() {
+                let _ = fs::write(&prev_path, &prev_orig);
+            }
+            return Err(err);
+        }
+        written_backups.push((prep.target.clone(), prep.original.clone()));
         let blob_hash = state.snapshot_store.save_blob(&prep.original);
         diffs.push(prep.diff_text.clone());
         edited_paths.push(prep.rel_path.clone());
@@ -3294,6 +3314,58 @@ mod list_skills_tests {
         )
         .unwrap();
         assert!(fuzzy_res.final_content.contains("let z = 3;"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_hashline_bottom_up_and_overlap_rejection() {
+        let dir = std::env::temp_dir().join("smart_mcp_hashline_bottom_up_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("multi.rs");
+        std::fs::write(&file, "fn alpha() {\n    let x = 1;\n    let y = 2;\n}\n").unwrap();
+
+        let h2 = hashline_tag("    let x = 1;");
+        let h3 = hashline_tag("    let y = 2;");
+
+        // 1. Multiple edits where edit #0 inserts lines above edit #1 still preserve line #3 anchor.
+        let ok_res = prepare_surgical_edits(
+            "multi.rs",
+            file.clone(),
+            &json!([
+                {
+                    "anchor_start": format!("2#{h2}"),
+                    "replace": "    let x = 10;\n    let extra = 11;"
+                },
+                {
+                    "anchor_start": format!("3#{h3}"),
+                    "replace": "    let y = 20;"
+                }
+            ]),
+        )
+        .unwrap();
+        assert!(ok_res.final_content.contains("let x = 10;\n    let extra = 11;\n    let y = 20;"));
+
+        // 2. Overlapping line ranges are rejected cleanly.
+        let err = prepare_surgical_edits(
+            "multi.rs",
+            file.clone(),
+            &json!([
+                {
+                    "anchor_start": format!("2#{h2}"),
+                    "anchor_end": format!("3#{h3}"),
+                    "replace": "    let a = 1;"
+                },
+                {
+                    "anchor_start": format!("3#{h3}"),
+                    "replace": "    let b = 2;"
+                }
+            ]),
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("ERR OVERLAPPING_RANGE"), "got: {err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

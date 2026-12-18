@@ -291,12 +291,12 @@ pub async fn handle_oauth_register(
         .cloned()
         .collect();
 
-    if !raw_uris.is_empty() && redirect_uris.is_empty() {
+    if raw_uris.is_empty() || redirect_uris.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_redirect_uri",
-                "error_description": "redirect_uris must be https or http loopback"
+                "error_description": "At least one valid https or http loopback redirect_uri is required"
             })),
         )
             .into_response();
@@ -533,8 +533,7 @@ pub async fn handle_oauth_authorize(
             )
                 .into_response();
         };
-        let uri_allowed = client.redirect_uris.is_empty()
-            || client.redirect_uris.iter().any(|u| u == &redirect_uri);
+        let uri_allowed = client.redirect_uris.iter().any(|u| u == &redirect_uri);
         if !uri_allowed {
             return (
                 StatusCode::BAD_REQUEST,
@@ -706,6 +705,33 @@ pub async fn handle_oauth_authorize(
     resp
 }
 
+const MAX_ROTATED_REFRESH_HISTORY: usize = 512;
+
+fn rotated_refresh_history() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, String)>> {
+    static HIST: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<(String, String)>>> =
+        std::sync::OnceLock::new();
+    HIST.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+fn record_rotated_refresh_client(rt_hash: String, client_id: String) {
+    if client_id.is_empty() {
+        return;
+    }
+    let mut guard = rotated_refresh_history().lock().unwrap_or_else(|e| e.into_inner());
+    guard.push_back((rt_hash, client_id));
+    while guard.len() > MAX_ROTATED_REFRESH_HISTORY {
+        guard.pop_front();
+    }
+}
+
+fn take_rotated_refresh_client(rt_hash: &str) -> Option<String> {
+    let mut guard = rotated_refresh_history().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .position(|(h, _)| h == rt_hash)
+        .and_then(|idx| guard.remove(idx).map(|(_, cid)| cid))
+}
+
 pub async fn handle_oauth_token(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -764,11 +790,23 @@ pub async fn handle_oauth_token(
     if grant_type == "refresh_token" {
         let rt = form.get("refresh_token").cloned().unwrap_or_default();
         let rt_hash = hash_oauth_token(&rt);
-        let rec_opt = {
-            let rts = state.oauth_refresh_tokens.read().await;
-            rts.get(&rt_hash).cloned()
-        };
+        let rec_opt = state.oauth_refresh_tokens.write().await.remove(&rt_hash);
         let Some(rec) = rec_opt else {
+            // Detect refresh-token reuse and revoke all tokens issued to that client
+            if let Some(reused_cid) = take_rotated_refresh_client(&rt_hash) {
+                state
+                    .oauth_access_tokens
+                    .write()
+                    .await
+                    .retain(|_, r| r.client_id != reused_cid);
+                state
+                    .oauth_refresh_tokens
+                    .write()
+                    .await
+                    .retain(|_, r| r.client_id != reused_cid);
+                state.save_auth_state().await;
+                state.emit_dashboard().await;
+            }
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "invalid_grant", "error_description": "Unknown refresh token" })),
@@ -776,7 +814,6 @@ pub async fn handle_oauth_token(
                 .into_response();
         };
         if rec.expires_at_epoch.map(|e| e <= now).unwrap_or(false) {
-            state.oauth_refresh_tokens.write().await.remove(&rt_hash);
             state.save_auth_state().await;
             return (
                 StatusCode::BAD_REQUEST,
@@ -786,12 +823,47 @@ pub async fn handle_oauth_token(
         }
         let cid = rec.client_id;
         if !client_id.is_empty() && client_id != cid {
+            // Restore token on caller mismatch to avoid trivial DoS against legitimate client
+            state.oauth_refresh_tokens.write().await.insert(
+                rt_hash,
+                OAuthTokenRecord {
+                    client_id: cid,
+                    expires_at_epoch: rec.expires_at_epoch,
+                    issued_at_epoch: rec.issued_at_epoch,
+                    resource: rec.resource,
+                },
+            );
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "invalid_grant", "error_description": "client_id mismatch" })),
             )
                 .into_response();
         }
+        // RFC 8707 resource binding check on refresh
+        if let (Some(bound_res), Some(requested_res)) =
+            (rec.resource.as_deref(), req_resource.as_deref())
+        {
+            if bound_res != requested_res {
+                state.oauth_refresh_tokens.write().await.insert(
+                    rt_hash,
+                    OAuthTokenRecord {
+                        client_id: cid,
+                        expires_at_epoch: rec.expires_at_epoch,
+                        issued_at_epoch: rec.issued_at_epoch,
+                        resource: rec.resource,
+                    },
+                );
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "invalid_target",
+                        "error_description": "resource parameter does not match bound token resource"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        let effective_resource = req_resource.or(rec.resource);
         {
             let mut clients = state.oauth_clients.write().await;
             if !cid.is_empty() {
@@ -806,6 +878,15 @@ pub async fn handle_oauth_token(
                     && !client.client_secret.is_empty()
                     && !secure_token_eq(&client.client_secret, &client_secret)
                 {
+                    state.oauth_refresh_tokens.write().await.insert(
+                        rt_hash,
+                        OAuthTokenRecord {
+                            client_id: cid,
+                            expires_at_epoch: rec.expires_at_epoch,
+                            issued_at_epoch: rec.issued_at_epoch,
+                            resource: effective_resource,
+                        },
+                    );
                     return (
                         StatusCode::UNAUTHORIZED,
                         Json(json!({ "error": "invalid_client", "error_description": "Client secret mismatch" })),
@@ -815,14 +896,29 @@ pub async fn handle_oauth_token(
                 client.last_used_epoch = Some(now);
             }
         }
+        // Record rotated refresh token hash for reuse detection
+        record_rotated_refresh_client(rt_hash, cid.clone());
+
         let access = format!("smcp_at_{}{}", AppState::generate_token(), AppState::generate_token());
+        let new_refresh = format!("smcp_rt_{}{}", AppState::generate_token(), AppState::generate_token());
         let exp_epoch = now + OAUTH_ACCESS_TOKEN_TTL_SECS;
+        let refresh_exp_epoch = now + OAUTH_REFRESH_TOKEN_TTL_SECS;
         state.oauth_access_tokens.write().await.insert(
             hash_oauth_token(&access),
             OAuthTokenRecord {
-                client_id: cid,
+                client_id: cid.clone(),
                 expires_at_epoch: Some(exp_epoch),
                 issued_at_epoch: now,
+                resource: effective_resource.clone(),
+            },
+        );
+        state.oauth_refresh_tokens.write().await.insert(
+            hash_oauth_token(&new_refresh),
+            OAuthTokenRecord {
+                client_id: cid,
+                expires_at_epoch: Some(refresh_exp_epoch),
+                issued_at_epoch: now,
+                resource: effective_resource.clone(),
             },
         );
         state.save_auth_state().await;
@@ -835,7 +931,7 @@ pub async fn handle_oauth_token(
                 rpc_method: Some("oauth/refresh".to_string()),
                 status: 200,
                 duration_ms: 0,
-                note: "Refreshed OAuth access token".to_string(),
+                note: "Refreshed & rotated OAuth token".to_string(),
                 request_preview: None,
                 response_preview: None,
             })
@@ -844,10 +940,10 @@ pub async fn handle_oauth_token(
             "access_token": access,
             "token_type": "Bearer",
             "expires_in": OAUTH_ACCESS_TOKEN_TTL_SECS,
-            "refresh_token": rt,
+            "refresh_token": new_refresh,
             "scope": "mcp"
         });
-        if let Some(res) = req_resource {
+        if let Some(res) = effective_resource {
             refresh_body["resource"] = Value::String(res);
         }
         return (StatusCode::OK, Json(refresh_body)).into_response();
@@ -962,6 +1058,7 @@ pub async fn handle_oauth_token(
             client_id: effective_client_id.clone(),
             expires_at_epoch: Some(exp_epoch),
             issued_at_epoch: now,
+            resource: effective_resource.clone(),
         },
     );
     state.oauth_refresh_tokens.write().await.insert(
@@ -970,6 +1067,7 @@ pub async fn handle_oauth_token(
             client_id: effective_client_id,
             expires_at_epoch: Some(refresh_exp_epoch),
             issued_at_epoch: now,
+            resource: effective_resource.clone(),
         },
     );
     state.save_auth_state().await;

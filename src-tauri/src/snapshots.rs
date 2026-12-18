@@ -97,6 +97,10 @@ impl SnapshotStore {
         }
     }
 
+    pub fn is_persistent(&self) -> bool {
+        self.snapshots_dir.is_some()
+    }
+
     pub fn save_blob(&self, content: &str) -> Option<String> {
         let dir = self.snapshots_dir.as_ref()?;
         if std::fs::create_dir_all(dir).is_err() {
@@ -106,16 +110,20 @@ impl SnapshotStore {
         let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let blob_path = dir.join(format!("{hash}.blob"));
         if !blob_path.exists() {
-            let tmp_path = dir.join(format!("{hash}.blob.tmp"));
+            let pid = std::process::id();
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = dir.join(format!("{hash}.{pid}.{nonce}.blob.tmp"));
             if std::fs::write(&tmp_path, content).is_err() {
                 return None;
             }
             if std::fs::rename(&tmp_path, &blob_path).is_err() {
-                if std::fs::write(&blob_path, content).is_err() {
-                    let _ = std::fs::remove_file(&tmp_path);
+                let _ = std::fs::remove_file(&tmp_path);
+                if !blob_path.exists() {
                     return None;
                 }
-                let _ = std::fs::remove_file(&tmp_path);
             }
         }
         Some(hash)
@@ -142,11 +150,15 @@ impl SnapshotStore {
         let Ok(json_str) = serde_json::to_string_pretty(slice) else {
             return;
         };
-        let tmp_path = path.with_extension("json.tmp");
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
         if std::fs::write(&tmp_path, &json_str).is_ok()
             && std::fs::rename(&tmp_path, path).is_err()
         {
-            let _ = std::fs::write(path, &json_str);
             let _ = std::fs::remove_file(&tmp_path);
         }
     }
@@ -173,11 +185,15 @@ impl SnapshotStore {
         let Ok(json_str) = serde_json::to_string_pretty(slice) else {
             return;
         };
-        let tmp_path = path.with_extension("json.tmp");
+        let pid = std::process::id();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = path.with_extension(format!("json.{pid}.{nonce}.tmp"));
         if std::fs::write(&tmp_path, &json_str).is_ok()
             && std::fs::rename(&tmp_path, path).is_err()
         {
-            let _ = std::fs::write(path, &json_str);
             let _ = std::fs::remove_file(&tmp_path);
         }
     }
@@ -236,12 +252,7 @@ impl ShadowGitStore {
     }
 
     fn git_cmd(&self) -> std::process::Command {
-        let mut cmd = std::process::Command::new("git");
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
+        let mut cmd = crate::process_util::build_std_git_command(&self.work_tree, &[], false);
         let git_dir_str = crate::workspace::clean_path_string(&self.shadow_git_dir);
         let work_tree_str = crate::workspace::clean_path_string(&self.work_tree);
         let index_str = crate::workspace::clean_path_string(&self.shadow_git_dir.join("index"));
@@ -250,8 +261,6 @@ impl ShadowGitStore {
             .env("GIT_DIR", git_dir_str)
             .env("GIT_WORK_TREE", work_tree_str)
             .env("GIT_INDEX_FILE", index_str)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_PAGER", "cat")
             .env("GIT_AUTHOR_NAME", "AirLock Shadow")
             .env("GIT_AUTHOR_EMAIL", "shadow@airlock.local")
             .env("GIT_COMMITTER_NAME", "AirLock Shadow")
@@ -312,6 +321,9 @@ dist/
 build/
 .next/
 __pycache__/
+.env
+.env.*
+.venv/
 ";
         let _ = std::fs::write(&exclude_path, exclude_rules);
         Ok(())
@@ -447,7 +459,7 @@ __pycache__/
             .to_string();
 
         // Restore all tracked files to exact checkpoint tree, then clean untracked shell artifacts
-        // while strictly preserving real .git/, .airlock/, target/, and node_modules/.
+        // while strictly preserving real .git/, .airlock/, target/, node_modules/, env files, venv, and build outputs.
         self.run_git(&["read-tree", "--reset", "-u", &resolved])?;
         let cleaned = self.run_git(&[
             "clean",
@@ -460,6 +472,20 @@ __pycache__/
             "target",
             "-e",
             "node_modules",
+            "-e",
+            "dist",
+            "-e",
+            "build",
+            "-e",
+            ".next",
+            "-e",
+            "__pycache__",
+            "-e",
+            ".env",
+            "-e",
+            ".env.*",
+            "-e",
+            ".venv",
         ])?;
         Ok(format!(
             "SHADOW_ROLLBACK_OK: {}\n{}",

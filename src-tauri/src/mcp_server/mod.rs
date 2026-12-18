@@ -262,13 +262,6 @@ fn is_allowed_origin(state: &AppState, origin: &HeaderValue) -> bool {
         return true;
     }
     if let Ok(origin_url) = url::Url::parse(&lower) {
-        if origin_url.scheme() == "https" {
-            if let Some(host) = origin_url.host_str() {
-                if host.ends_with(".ts.net") || host.ends_with(".trycloudflare.com") {
-                    return true;
-                }
-            }
-        }
         if let Ok(guard) = state.tunnel_url.try_read() {
             if let Some(tunnel_raw) = guard.as_ref() {
                 if let Ok(tunnel_parsed) = url::Url::parse(&tunnel_raw.trim().to_ascii_lowercase()) {

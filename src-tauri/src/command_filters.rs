@@ -116,13 +116,6 @@ fn git_commit_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^commit\s+([0-9a-fA-F]{7,40})\b").expect("valid git commit re"))
 }
 
-fn git_hunk_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"^(@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@)(.*)$").expect("valid git hunk re")
-    })
-}
-
 fn normalize_bin_name(token: &str) -> &str {
     let stripped = token.trim_matches(|c| c == '"' || c == '\'');
     let base = stripped
@@ -425,6 +418,12 @@ fn filter_cargo_check_clippy(raw_output: &str) -> Option<String> {
             continue;
         }
 
+        if trimmed.starts_with("Finished ") {
+            flush_warning(&mut block, &mut groups, &mut index, &mut total_warnings);
+            summary_lines.push(line.clone());
+            continue;
+        }
+
         if trimmed.starts_with("error: could not compile")
             || trimmed.starts_with("error: aborting due to")
         {
@@ -458,7 +457,6 @@ fn filter_cargo_check_clippy(raw_output: &str) -> Option<String> {
             DiagBlock::Error => {
                 if trimmed.is_empty() {
                     error_lines.push(String::new());
-                    block = DiagBlock::None;
                 } else {
                     error_lines.push(line.clone());
                 }
@@ -479,11 +477,7 @@ fn filter_cargo_check_clippy(raw_output: &str) -> Option<String> {
                     }
                 }
             }
-            DiagBlock::None => {
-                if trimmed.starts_with("Finished ") {
-                    summary_lines.push(line.clone());
-                }
-            }
+            DiagBlock::None => {}
         }
     }
 
@@ -612,7 +606,6 @@ fn extract_diff_path(header: &str) -> String {
 }
 
 fn filter_git_diff(lines: &[String]) -> Option<String> {
-    let hunk_re = git_hunk_re();
     let mut out: Vec<String> = Vec::new();
     let mut changed = false;
 
@@ -653,13 +646,6 @@ fn filter_git_diff(lines: &[String]) -> Option<String> {
                 if line.starts_with("index ") {
                     changed = true;
                     continue;
-                }
-                if let Some(cap) = hunk_re.captures(line) {
-                    if !cap[2].trim().is_empty() {
-                        out.push(cap[1].to_string());
-                        changed = true;
-                        continue;
-                    }
                 }
                 out.push(line.clone());
             }
@@ -707,6 +693,18 @@ fn filter_git_status(lines: &[String]) -> Option<String> {
 }
 
 fn filter_git_log(lines: &[String]) -> Option<String> {
+    let has_diffstat = lines.iter().any(|l| l.contains('|'))
+        && lines.iter().any(|l| {
+            let t = l.trim();
+            t.contains("files changed") || t.contains("file changed")
+        });
+    let is_git_show = lines.iter().any(|l| {
+        l.starts_with("diff --cc ") || l.starts_with("diff --combined ")
+    });
+    if has_diffstat || is_git_show {
+        return None;
+    }
+
     let commit_re = git_commit_re();
     let mut out: Vec<String> = Vec::new();
     let mut idx = 0;
@@ -1514,6 +1512,38 @@ error: could not compile `demo` (lib) due to 1 previous error; 2 warnings emitte
     }
 
     #[test]
+    fn test_cargo_check_preserves_error_context_across_blank_lines() {
+        let raw = "\
+warning: unused variable: `x`
+  --> src/lib.rs:3:9
+   |
+3  |     let x = 1;
+   |         ^ help: if this is intentional, prefix it with an underscore: `_x`
+   |
+   = note: `#[warn(unused_variables)]` on by default
+
+error[E0425]: cannot find value `missing` in this scope
+  --> src/lib.rs:10:5
+   |
+10 |     missing
+   |     ^^^^^^^ not found in this scope
+
+note: linker error details preserved after blank line
+help: consider importing `crate::missing`
+thread 'main' panicked at src/lib.rs:10:5
+
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s
+";
+        let out = compress_command_output("cargo check", raw, None);
+        assert_eq!(out.kind, CommandFilterKind::CargoCheckClippy);
+        assert!(out.filter_applied);
+        assert!(out.text.contains("note: linker error details preserved after blank line"));
+        assert!(out.text.contains("help: consider importing `crate::missing`"));
+        assert!(out.text.contains("thread 'main' panicked at src/lib.rs:10:5"));
+        assert!(out.text.contains("Finished `dev` profile"));
+    }
+
+    #[test]
     fn test_vitest_tsc_compresses_passing_files_and_preserves_diffs_and_ts_codes() {
         let mut raw = String::new();
         for i in 0..8 {
@@ -1589,7 +1619,7 @@ index 7777777..8888888 100644
         assert_eq!(out.kind, CommandFilterKind::GitStatusDiffLog);
         assert!(out.filter_applied);
         assert!(out.bytes_saved > 0);
-        assert!(out.text.contains("@@ -10,6 +10,7 @@\n"));
+        assert!(out.text.contains("@@ -10,6 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {\n"));
         assert!(!out.text.contains("index 1111111..2222222"));
         assert!(out.text.contains("Cargo.lock: [lockfile compressed: +3/-1 lines]"));
         assert!(out.text.contains("package-lock.json: [lockfile compressed: +2/-1 lines]"));
@@ -1623,6 +1653,20 @@ Date:   Sat Dec 5 10:00:00 2026 +0800
         assert!(log_out.filter_applied);
         assert!(log_out.bytes_saved > 0);
         assert!(log_out.text.contains("12345678 | AirLock Dev | Sat Dec 5 10:00:00 2026 +0800 | feat: implement command filters"));
+
+        let show_stat_raw = "\
+commit 1234567890abcdef1234567890abcdef12345678
+Author: AirLock Dev <dev@example.com>
+Date:   Sat Dec 5 10:00:00 2026 +0800
+
+    feat: implement command filters
+
+ src-tauri/src/command_filters.rs | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+";
+        let show_stat_out = compress_command_output("git show --stat", show_stat_raw, None);
+        assert!(!show_stat_out.filter_applied);
+        assert_eq!(show_stat_out.text, show_stat_raw);
     }
 
     #[test]

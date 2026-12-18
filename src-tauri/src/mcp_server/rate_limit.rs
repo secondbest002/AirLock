@@ -112,21 +112,21 @@ pub fn extract_client_key(
             .get("cf-connecting-ip")
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
             .or_else(|| {
                 headers
                     .get("x-forwarded-for")
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.split(',').next())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
             })
             .or_else(|| {
                 headers
                     .get("x-real-ip")
                     .and_then(|v| v.to_str().ok())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
             })
         {
             return forwarded.chars().take(64).collect();

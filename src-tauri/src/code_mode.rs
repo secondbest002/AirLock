@@ -24,6 +24,7 @@ mod engine {
     use crate::os_sandbox::is_sensitive_env_key;
     use crate::security::resolve_jailed_path;
     use crate::semantic::extract_ast_symbols;
+    use crate::tools::{check_sensitive_guard_parts, protected_internal_files};
     use ignore::WalkBuilder;
     use rhai::{Array, Dynamic, Engine, EvalAltResult, Map, Scope};
     use serde_json::json;
@@ -219,11 +220,24 @@ mod engine {
 
     fn host_read_slice(
         ws_root: &Path,
+        protected_files: &[PathBuf],
+        allow_sensitive: bool,
+        sensitive_patterns: &[String],
         rel_path: &str,
         start: i64,
         end: i64,
     ) -> Result<String, Box<EvalAltResult>> {
         let abs = resolve_jailed_path(ws_root, rel_path).map_err(Box::<EvalAltResult>::from)?;
+        let norm_rel = normalize_rel_path(ws_root, &abs);
+        check_sensitive_guard_parts(
+            protected_files,
+            ws_root,
+            allow_sensitive,
+            sensitive_patterns,
+            &abs,
+            &norm_rel,
+        )
+        .map_err(Box::<EvalAltResult>::from)?;
         let content = fs::read_to_string(&abs)
             .map_err(|e| Box::<EvalAltResult>::from(format!("Gagal membaca file '{rel_path}': {e}")))?;
 
@@ -252,8 +266,24 @@ mod engine {
         Ok(out)
     }
 
-    fn host_outline(ws_root: &Path, rel_path: &str) -> Result<Array, Box<EvalAltResult>> {
+    fn host_outline(
+        ws_root: &Path,
+        protected_files: &[PathBuf],
+        allow_sensitive: bool,
+        sensitive_patterns: &[String],
+        rel_path: &str,
+    ) -> Result<Array, Box<EvalAltResult>> {
         let abs = resolve_jailed_path(ws_root, rel_path).map_err(Box::<EvalAltResult>::from)?;
+        let norm_rel = normalize_rel_path(ws_root, &abs);
+        check_sensitive_guard_parts(
+            protected_files,
+            ws_root,
+            allow_sensitive,
+            sensitive_patterns,
+            &abs,
+            &norm_rel,
+        )
+        .map_err(Box::<EvalAltResult>::from)?;
         let content = fs::read_to_string(&abs)
             .map_err(|e| Box::<EvalAltResult>::from(format!("Gagal membaca file '{rel_path}': {e}")))?;
         let ext = abs.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -273,9 +303,24 @@ mod engine {
         Ok(out)
     }
 
-    fn host_git_blame(ws_root: &Path, rel_path: &str) -> Result<Array, Box<EvalAltResult>> {
+    fn host_git_blame(
+        ws_root: &Path,
+        protected_files: &[PathBuf],
+        allow_sensitive: bool,
+        sensitive_patterns: &[String],
+        rel_path: &str,
+    ) -> Result<Array, Box<EvalAltResult>> {
         let abs = resolve_jailed_path(ws_root, rel_path).map_err(Box::<EvalAltResult>::from)?;
         let norm_rel = normalize_rel_path(ws_root, &abs);
+        check_sensitive_guard_parts(
+            protected_files,
+            ws_root,
+            allow_sensitive,
+            sensitive_patterns,
+            &abs,
+            &norm_rel,
+        )
+        .map_err(Box::<EvalAltResult>::from)?;
 
         let mut cmd = Command::new("git");
         cmd.current_dir(ws_root)
@@ -443,6 +488,9 @@ mod engine {
         let timeout = Duration::from_secs(timeout_secs);
 
         let ws_root: PathBuf = ws.canon_root.clone();
+        let protected_files = Arc::new(protected_internal_files(state));
+        let allow_sensitive = ws.effective_allow_sensitive;
+        let sensitive_patterns = Arc::new(ws.effective_sensitive_patterns.clone());
         let calls_counter = Arc::new(AtomicUsize::new(0));
         let calls_counter_eval = Arc::clone(&calls_counter);
         let (lsp_tx, mut lsp_rx) = tokio::sync::mpsc::channel::<LspRefRequest>(8);
@@ -496,12 +544,14 @@ mod engine {
             // read_slice(path, start, end)
             {
                 let root = ws_root.clone();
+                let prot = Arc::clone(&protected_files);
+                let pats = Arc::clone(&sensitive_patterns);
                 let ctr = Arc::clone(&calls_counter_eval);
                 engine.register_fn(
                     "read_slice",
                     move |path: &str, start: i64, end: i64| -> Result<String, Box<EvalAltResult>> {
                         bump_host_calls(&ctr)?;
-                        host_read_slice(&root, path, start, end)
+                        host_read_slice(&root, &prot, allow_sensitive, &pats, path, start, end)
                     },
                 );
             }
@@ -509,12 +559,14 @@ mod engine {
             // outline(path)
             {
                 let root = ws_root.clone();
+                let prot = Arc::clone(&protected_files);
+                let pats = Arc::clone(&sensitive_patterns);
                 let ctr = Arc::clone(&calls_counter_eval);
                 engine.register_fn(
                     "outline",
                     move |path: &str| -> Result<Array, Box<EvalAltResult>> {
                         bump_host_calls(&ctr)?;
-                        host_outline(&root, path)
+                        host_outline(&root, &prot, allow_sensitive, &pats, path)
                     },
                 );
             }
@@ -546,12 +598,14 @@ mod engine {
             // git_blame(path)
             {
                 let root = ws_root.clone();
+                let prot = Arc::clone(&protected_files);
+                let pats = Arc::clone(&sensitive_patterns);
                 let ctr = Arc::clone(&calls_counter_eval);
                 engine.register_fn(
                     "git_blame",
                     move |path: &str| -> Result<Array, Box<EvalAltResult>> {
                         bump_host_calls(&ctr)?;
-                        host_git_blame(&root, path)
+                        host_git_blame(&root, &prot, allow_sensitive, &pats, path)
                     },
                 );
             }

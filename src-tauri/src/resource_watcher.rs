@@ -108,6 +108,46 @@ impl ResourceSubscriptionManager {
     pub async fn clear_session(&self, session_id: &str) {
         let sid = session_id.trim();
         self.subscriptions.write().await.remove(sid);
+        self.gc_unreferenced_watches().await;
+    }
+
+    pub async fn gc_unreferenced_watches(&self) {
+        let active_uris: HashSet<String> = {
+            let subs = self.subscriptions.read().await;
+            subs.values().flat_map(|s| s.iter().cloned()).collect()
+        };
+        let mut inner = self.watcher_state.lock().unwrap_or_else(|e| e.into_inner());
+        let active_dirs: HashSet<PathBuf> = {
+            let mut map = inner
+                .path_to_uris
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, uris| {
+                uris.retain(|u| active_uris.contains(u));
+                !uris.is_empty()
+            });
+            map.keys()
+                .map(|p| {
+                    if p.is_dir() {
+                        p.clone()
+                    } else {
+                        p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| p.clone())
+                    }
+                })
+                .collect()
+        };
+        let stale_dirs: Vec<PathBuf> = inner
+            .watched_dirs
+            .iter()
+            .filter(|d| !active_dirs.contains(*d))
+            .cloned()
+            .collect();
+        for dir in stale_dirs {
+            if let Some(ref mut watcher) = inner.watcher {
+                let _ = watcher.unwatch(&dir);
+            }
+            inner.watched_dirs.remove(&dir);
+        }
     }
 
     pub async fn is_session_subscribed(&self, session_id: &str, uri: &str) -> bool {

@@ -95,7 +95,10 @@ export function formatDurationCompact(secs: number): string {
   return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
 }
 
-let currentActiveTab = "agent";
+let currentActiveTab =
+  typeof document !== "undefined"
+    ? (document.querySelector<HTMLButtonElement>(".rail-btn.active")?.dataset.tab ?? "bridge")
+    : "bridge";
 const tabChangeListeners = new Set<(tabName: string) => void>();
 
 export function getActiveTab(): string {
