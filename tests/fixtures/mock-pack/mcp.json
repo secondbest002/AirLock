@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mock-pack": {
+      "command": "node",
+      "args": ["server/mock_mcp.mjs"]
+    }
+  }
+}

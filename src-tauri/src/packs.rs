@@ -494,6 +494,7 @@ mod tests {
                 }),
                 enabled_extras: vec![],
                 runtime_status: "ready".to_string(),
+                ..Default::default()
             });
         }
 

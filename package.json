@@ -14,6 +14,7 @@
     "tauri": "tauri",
     "ui:audit": "node scripts/ui-audit.mjs",
     "pack:e2e": "node scripts/pack-e2e.mjs",
+    "pack:e2e:mock": "node scripts/pack-e2e.mjs --mock-only",
     "verify:packs": "npm run pack:e2e && npm run ui:audit -- --views=20-notebookair,21-imageair",
     "verify:gate": "npm run typecheck && npm test && npm run build && npm run pack:e2e && npm run ui:audit"
   },

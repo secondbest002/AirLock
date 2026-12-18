@@ -1,0 +1,16 @@
+{
+  "id": "mock-pack",
+  "name": "Mock Pack Fixture",
+  "version": "1.0.0",
+  "description": "Self-contained fixture pack for core Airlock CI decoupled Pack UI and stdio MCP verification.",
+  "compatibility": {
+    "min_airlock_version": "1.0.0",
+    "pack_api_version": 1
+  },
+  "mcp_config": "mcp.json",
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Mock Pack",
+    "sandbox": true
+  }
+}

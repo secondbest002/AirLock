@@ -905,17 +905,139 @@ function handleCommand(cmd: string, args: Record<string, unknown>): unknown {
       const plg = store.snapshot.plugins.find((p) => p.id === pluginId);
       const preview: PluginUpdatePreview = {
         plugin_id: pluginId,
+        staging_id: `stg_upd_${pluginId}`,
         current_version: plg?.version ?? "0.1.0",
-        next_version: plg?.version ?? "0.1.0",
-        current_ref: "main",
-        next_ref: "main",
-        added_files: [],
-        modified_files: [],
+        next_version: "1.3.0",
+        current_ref: "7f8a16a",
+        next_ref: "9f3c21a",
+        added_files: ["skills/deep-audit/SKILL.md"],
+        modified_files: ["plugin.json"],
         removed_files: [],
         security_scan: null,
-        has_updates: false,
+        has_updates: true,
       };
       return preview;
+    }
+
+    case "apply_plugin_update": {
+      const pluginId = String(args.pluginId ?? "");
+      const plg = store.snapshot.plugins.find((p) => p.id === pluginId);
+      const prev = plg?.version ?? "1.2.0";
+      if (plg) plg.version = "1.3.0";
+      return {
+        plugin_id: pluginId,
+        previous_version: prev,
+        next_version: "1.3.0",
+        runtime_synced: false,
+        skill_collisions: [],
+      };
+    }
+
+    case "list_vault_catalog":
+    case "refresh_vaults": {
+      return {
+        sources: [
+          {
+            id: "airlock-official",
+            display_name: "Airlock Official Vault",
+            registry_url: "https://raw.githubusercontent.com/secondbest002/airlock-vault/main/registry.json",
+            enabled: true,
+            last_etag: "\"a94f2c8e10b7\"",
+            last_checked_at: "2026-12-17T14:00:00Z",
+          },
+        ],
+        entries: [
+          {
+            vault_id: "airlock-official",
+            entry: {
+              id: "airlock-notebook",
+              kind: "pack",
+              maintainer_tier: "first-party",
+              name: "NotebookAir",
+              description: "Multi-format markdown notebook execution and research workspace pack.",
+              tags: ["pack", "research"],
+              source: {
+                type: "git",
+                repo_url: "https://github.com/secondbest002/airlock-notebook",
+                git_tag: "v1.3.0",
+                commit_sha: "9f3c21a8e4b09f3c21a8e4b09f3c21a8e4b09f3c",
+              },
+              update_policy_default: "notify",
+              est_disk_mb: 42,
+            },
+            compatibility_status: { compatible: true, reasons: [] },
+            installed_plugin_id: store.snapshot.plugins[0]?.id ?? null,
+            installed_version: store.snapshot.plugins[0]?.version ?? null,
+            installed_ref: "7f8a16a",
+            update_available: Boolean(store.snapshot.plugins[0]),
+          },
+          {
+            vault_id: "airlock-official",
+            entry: {
+              id: "skills-modern-web",
+              kind: "skill-pack",
+              maintainer_tier: "first-party",
+              name: "Modern Web Guidance",
+              description: "Zero-MCP curated skill pack for native HTML/CSS APIs.",
+              tags: ["skills", "web"],
+              source: {
+                type: "git",
+                repo_url: "https://github.com/secondbest002/airlock-vault",
+                subdir: "packs/skills-modern-web",
+                git_tag: "v1.5.0",
+                commit_sha: "7c3aef11223344556677889900aabbccddeeff00",
+              },
+              update_policy_default: "auto",
+              est_disk_mb: 2,
+            },
+            compatibility_status: { compatible: true, reasons: [] },
+            installed_plugin_id: null,
+            installed_version: null,
+            installed_ref: null,
+            update_available: false,
+          },
+        ],
+        offline: false,
+        host_version: "1.4.2",
+        host_pack_api_version: 1,
+      };
+    }
+
+    case "check_vault_updates": {
+      return {
+        checked_at: new Date().toISOString(),
+        vaults_checked: 1,
+        items: [],
+      };
+    }
+
+    case "set_plugin_update_policy": {
+      const pluginId = String(args.pluginId ?? "");
+      const policy = String(args.policy ?? "notify");
+      store.snapshot.plugins = store.snapshot.plugins.map((p) =>
+        p.id === pluginId ? { ...p, update_policy: policy } : p
+      );
+      return clone(store.snapshot);
+    }
+
+    case "set_plugin_dev_override": {
+      const pluginId = String(args.pluginId ?? "");
+      const localPath = args.localPath ? String(args.localPath) : null;
+      store.snapshot.plugins = store.snapshot.plugins.map((p) =>
+        p.id === pluginId
+          ? {
+              ...p,
+              dev_override_path: localPath,
+              update_policy: localPath ? "manual" : p.update_policy ?? "notify",
+            }
+          : p
+      );
+      return clone(store.snapshot);
+    }
+
+    case "upsert_vault_source":
+    case "remove_vault_source": {
+      return [];
     }
 
     case "rescan_skills":

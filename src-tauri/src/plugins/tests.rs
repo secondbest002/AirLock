@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::workspace::clean_path_string;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1155,7 +1155,10 @@ async fn test_pack_ui_protocol_serves_assets_and_blocks_traversal_symlinks_and_d
 
 #[tokio::test]
 async fn test_resolve_pack_media_asset_serves_thumbs_and_files_and_blocks_escapes() {
-    let base = temp_test_dir("pack_media_route");
+    let base = std::env::temp_dir().join("smart_mcp_pack_media_route_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
     let src_dir = base.join("src_image_pack");
     fs::create_dir_all(src_dir.join("ui")).unwrap();
     fs::write(
@@ -1180,13 +1183,25 @@ async fn test_resolve_pack_media_asset_serves_thumbs_and_files_and_blocks_escape
     fs::write(ws_dir.join("sub/photo.png"), png_bytes).unwrap();
     fs::write(ws_dir.join("notes.txt"), b"not an image").unwrap();
 
-    let state = make_test_state(&base);
-    let preview = inspect_plugin_source(&state, src_dir.to_str().unwrap())
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+    let preview = inspect_plugin_source(&state, "local", src_dir.to_str().unwrap(), None)
         .await
         .unwrap();
-    let rec = confirm_install_plugin(&state, &preview.staging_id, None, None, false)
-        .await
-        .unwrap();
+    let rec = confirm_install_plugin(
+        &state,
+        &preview.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
     toggle_plugin(&state, &rec.id, true).await.unwrap();
 
     let ws_state = add_pack_workspace(&state, "image", ws_dir.to_str().unwrap(), Some("Studio"))
@@ -1903,6 +1918,821 @@ async fn test_plugin_doctor_detects_missing_uv_runtime() {
         "expected zero doctor issues after uv runtime marker exists, got: {:?}",
         healthy_report.issues
     );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn semver_parser_and_compatibility_gate_checks_versions_and_pack_api() {
+    assert_eq!(parse_semver_triplet("1.0.0"), Some((1, 0, 0)));
+    assert_eq!(parse_semver_triplet("v1.2.3"), Some((1, 2, 3)));
+    assert_eq!(parse_semver_triplet("1.4"), Some((1, 4, 0)));
+    assert_eq!(parse_semver_triplet("2.1.0-beta.1+build.7"), Some((2, 1, 0)));
+    assert_eq!(parse_semver_triplet(""), None);
+    assert_eq!(parse_semver_triplet("1.2.3.4"), None);
+    assert_eq!(parse_semver_triplet("abc"), None);
+
+    // No compatibility block => compatible
+    let none_ok = check_plugin_compatibility(None, "1.0.0", CURRENT_PACK_API_VERSION);
+    assert!(none_ok.compatible);
+    assert!(none_ok.reasons.is_empty());
+
+    // Equal host version & supported Pack API => compatible
+    let eq_compat = PluginCompatibility {
+        min_airlock_version: Some("1.0.0".to_string()),
+        pack_api_version: Some(1),
+    };
+    assert!(check_plugin_compatibility(Some(&eq_compat), "1.0.0", 1).compatible);
+
+    // Older host version => incompatible
+    let newer_req = PluginCompatibility {
+        min_airlock_version: Some("1.2.0".to_string()),
+        pack_api_version: Some(1),
+    };
+    let older_res = check_plugin_compatibility(Some(&newer_req), "1.0.5", 1);
+    assert!(!older_res.compatible);
+    assert!(older_res
+        .reasons
+        .iter()
+        .any(|r| r.contains("Requires Airlock >= 1.2.0")));
+
+    // Newer host version => compatible
+    assert!(check_plugin_compatibility(Some(&newer_req), "1.2.1", 1).compatible);
+    assert!(check_plugin_compatibility(Some(&newer_req), "2.0.0", 1).compatible);
+
+    // Unsupported Pack API version => incompatible
+    let future_api = PluginCompatibility {
+        min_airlock_version: Some("1.0.0".to_string()),
+        pack_api_version: Some(2),
+    };
+    let api_res = check_plugin_compatibility(Some(&future_api), "1.0.0", 1);
+    assert!(!api_res.compatible);
+    assert!(api_res
+        .reasons
+        .iter()
+        .any(|r| r.contains("Requires Pack API v2")));
+
+    // Invalid SemVer => incompatible
+    let bad_ver = PluginCompatibility {
+        min_airlock_version: Some("not-a-semver".to_string()),
+        pack_api_version: None,
+    };
+    assert!(!check_plugin_compatibility(Some(&bad_ver), "1.0.0", 1).compatible);
+}
+
+#[test]
+fn config_and_installed_plugin_record_backward_compat_deserialization() {
+    let legacy_record_json = r#"{
+        "id": "plg_legacy_1",
+        "name": "legacy-plugin",
+        "version": "0.1.0",
+        "description": "Legacy plugin without vault metadata",
+        "source": "git:https://github.com/example/legacy.git",
+        "install_dir": "D:/plugins/legacy",
+        "enabled": true,
+        "trusted": true,
+        "manifest_sha256": "deadbeef"
+    }"#;
+
+    let rec: InstalledPluginRecord = serde_json::from_str(legacy_record_json).unwrap();
+    assert_eq!(rec.id, "plg_legacy_1");
+    assert_eq!(rec.source_subdir, None);
+    assert_eq!(rec.vault_id, None);
+    assert_eq!(rec.vault_entry_id, None);
+    assert_eq!(rec.pinned_tag, None);
+    assert_eq!(rec.update_policy, "notify");
+    assert_eq!(rec.dev_override_path, None);
+
+    let legacy_cfg: crate::config::AppConfig = serde_json::from_str("{}").unwrap();
+    assert!(legacy_cfg.vault_sources.is_empty());
+
+    let vault_cfg: VaultSourceConfig = serde_json::from_str(
+        r#"{
+            "id": "airlock-official",
+            "display_name": "Airlock Official Vault",
+            "registry_url": "https://raw.githubusercontent.com/example/airlock-vault/main/registry.json"
+        }"#,
+    )
+    .unwrap();
+    assert!(vault_cfg.enabled);
+    assert_eq!(vault_cfg.last_etag, None);
+    assert_eq!(vault_cfg.last_checked_at, None);
+}
+
+#[test]
+fn plugin_manifest_parses_compatibility_section_and_policy_normalization() {
+    let manifest: PluginManifest = serde_json::from_str(
+        r#"{
+            "name": "airlock-image",
+            "version": "0.2.0",
+            "description": "ImageAir",
+            "compatibility": {
+                "min_airlock_version": "1.0.0",
+                "pack_api_version": 1
+            }
+        }"#,
+    )
+    .unwrap();
+    let compat = manifest.compatibility.as_ref().expect("compatibility parsed");
+    assert_eq!(compat.min_airlock_version.as_deref(), Some("1.0.0"));
+    assert_eq!(compat.pack_api_version, Some(1));
+    assert!(
+        check_plugin_compatibility(
+            manifest.compatibility.as_ref(),
+            CURRENT_AIRLOCK_VERSION,
+            CURRENT_PACK_API_VERSION
+        )
+        .compatible
+    );
+
+    assert_eq!(normalize_update_policy("AUTO"), "auto");
+    assert_eq!(normalize_update_policy("manual"), "manual");
+    assert_eq!(normalize_update_policy("notify"), "notify");
+    assert_eq!(normalize_update_policy("unknown"), "notify");
+}
+
+#[test]
+fn vault_registry_validation_and_commit_sha_verification() {
+    let valid_sha = "0123456789abcdef0123456789abcdef01234567";
+    let valid_json = format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "airlock-official",
+            "display_name": "Airlock Official Vault",
+            "entries": [
+                {{
+                    "id": "airlock-image",
+                    "kind": "pack",
+                    "maintainer_tier": "first-party",
+                    "name": "ImageAir",
+                    "description": "Visual asset library",
+                    "source": {{
+                        "type": "git",
+                        "repo_url": "https://github.com/secondbest002/airlock-image.git",
+                        "subdir": null,
+                        "git_tag": "v0.1.0",
+                        "commit_sha": "{valid_sha}"
+                    }},
+                    "compatibility": {{
+                        "min_airlock_version": "1.0.0",
+                        "pack_api_version": 1
+                    }},
+                    "update_policy_default": "notify"
+                }}
+            ]
+        }}"#
+    );
+    let parsed = parse_and_validate_vault_registry(&valid_json).unwrap();
+    assert_eq!(parsed.vault_id, "airlock-official");
+    assert_eq!(parsed.entries.len(), 1);
+
+    // Unsupported schema version rejected
+    let bad_schema = valid_json.replace("\"schema_version\": 1", "\"schema_version\": 99");
+    assert!(parse_and_validate_vault_registry(&bad_schema).is_err());
+
+    // Invalid commit SHA rejected
+    let bad_sha = valid_json.replace(valid_sha, "short-sha");
+    assert!(parse_and_validate_vault_registry(&bad_sha).is_err());
+
+    // Duplicate entry ID rejected
+    let dup_json = format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "airlock-official",
+            "entries": [
+                {{
+                    "id": "dup-pack",
+                    "kind": "skill-pack",
+                    "name": "A",
+                    "source": {{ "repo_url": "https://github.com/a/b.git", "git_tag": "v1.0.0", "commit_sha": "{valid_sha}" }}
+                }},
+                {{
+                    "id": "dup-pack",
+                    "kind": "skill-pack",
+                    "name": "B",
+                    "source": {{ "repo_url": "https://github.com/a/b.git", "git_tag": "v1.0.0", "commit_sha": "{valid_sha}" }}
+                }}
+            ]
+        }}"#
+    );
+    assert!(parse_and_validate_vault_registry(&dup_json).is_err());
+
+    // SHA verification helper
+    assert!(verify_expected_commit_sha(None, None).is_ok());
+    assert!(verify_expected_commit_sha(Some(valid_sha), Some(&valid_sha.to_uppercase())).is_ok());
+    assert!(verify_expected_commit_sha(
+        Some(valid_sha),
+        Some("ffffffffffffffffffffffffffffffffffffffff")
+    )
+    .is_err());
+    assert!(verify_expected_commit_sha(Some(valid_sha), None).is_err());
+    assert!(validate_git_ref_name("v0.1.0").is_ok());
+    assert!(validate_git_ref_name("--upload-pack=evil").is_err());
+}
+
+#[tokio::test]
+async fn vault_http_etag_304_and_offline_cache_fallback() {
+    use axum::extract::State as AxumState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::Arc;
+
+    let valid_sha = "abcdef0123456789abcdef0123456789abcdef01";
+    let body = Arc::new(format!(
+        r#"{{
+            "schema_version": 1,
+            "vault_id": "test-vault",
+            "display_name": "Test Vault",
+            "entries": [
+                {{
+                    "id": "skills-core",
+                    "kind": "skill-pack",
+                    "maintainer_tier": "first-party",
+                    "name": "Core Skills",
+                    "source": {{
+                        "type": "git",
+                        "repo_url": "https://github.com/example/airlock-vault.git",
+                        "subdir": "packs/skills-core",
+                        "git_tag": "v1.0.0",
+                        "commit_sha": "{valid_sha}"
+                    }},
+                    "update_policy_default": "auto"
+                }}
+            ]
+        }}"#
+    ));
+
+    let app = Router::new()
+        .route(
+            "/registry.json",
+            get(
+                |AxumState(payload): AxumState<Arc<String>>, headers: HeaderMap| async move {
+                    if headers
+                        .get("if-none-match")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("\"etag-v1\"")
+                    {
+                        return (StatusCode::NOT_MODIFIED, HeaderMap::new(), String::new())
+                            .into_response();
+                    }
+                    let mut resp_headers = HeaderMap::new();
+                    resp_headers.insert("etag", "\"etag-v1\"".parse().unwrap());
+                    (StatusCode::OK, resp_headers, (*payload).clone()).into_response()
+                },
+            ),
+        )
+        .with_state(body);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_etag_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    let url = format!("http://{addr}/registry.json");
+    {
+        let mut cfg = state.config.write().await;
+        cfg.vault_sources.push(VaultSourceConfig {
+            id: "test-vault".to_string(),
+            display_name: "Test Vault".to_string(),
+            registry_url: url.clone(),
+            enabled: true,
+            last_etag: None,
+            last_checked_at: None,
+        });
+    }
+
+    // 1. Initial fetch returns 200 OK, writes disk cache, and persists ETag
+    let reg1 = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg1.entries.len(), 1);
+    {
+        let cfg = state.config.read().await;
+        assert_eq!(
+            cfg.vault_sources[0].last_etag.as_deref(),
+            Some("\"etag-v1\"")
+        );
+    }
+
+    // 2. Second fetch sends If-None-Match -> 304 Not Modified -> serves from local cache
+    let client = reqwest::Client::new();
+    let outcome_304 = fetch_vault_registry_http(&client, &url, Some("\"etag-v1\""))
+        .await
+        .unwrap();
+    assert_eq!(outcome_304, VaultFetchOutcome::NotModified);
+    let reg2 = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg2, reg1);
+
+    // 3. Shut down server -> refresh falls back to offline cache cleanly
+    server_handle.abort();
+    let reg_offline = refresh_vault_source(&state, "test-vault").await.unwrap();
+    assert_eq!(reg_offline, reg1);
+
+    // 4. Catalog view detects update_available and dev_override suppression
+    let installed = vec![InstalledPluginRecord {
+        id: "plg_skills_core".to_string(),
+        name: "skills-core".to_string(),
+        version: "1.0.0".to_string(),
+        vault_entry_id: Some("skills-core".to_string()),
+        source_ref: Some("1111111111111111111111111111111111111111".to_string()),
+        pinned_tag: Some("v0.9.0".to_string()),
+        ..Default::default()
+    }];
+    let views = build_vault_catalog_views("test-vault", &reg1, &installed, "1.0.0", 1);
+    assert_eq!(views.len(), 1);
+    assert!(views[0].update_available);
+    assert!(views[0].compatibility_status.compatible);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn subdir_and_vault_metadata_persist_and_incompatible_plugin_is_blocked() {
+    let base = std::env::temp_dir().join("smart_mcp_subdir_compat_gate_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let repo_dir = base.join("monorepo");
+    let sub_ok = repo_dir.join("packs/ok-pack");
+    let sub_bad = repo_dir.join("packs/future-pack");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&sub_ok).unwrap();
+    fs::create_dir_all(&sub_bad).unwrap();
+
+    fs::write(
+        sub_ok.join("plugin.json"),
+        r#"{
+            "name": "ok-pack",
+            "version": "1.0.0",
+            "description": "Compatible subdir pack",
+            "compatibility": { "min_airlock_version": "1.0.0", "pack_api_version": 1 }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        sub_bad.join("plugin.json"),
+        r#"{
+            "name": "future-pack",
+            "version": "2.0.0",
+            "description": "Incompatible future pack",
+            "compatibility": { "min_airlock_version": "99.0.0", "pack_api_version": 1 }
+        }"#,
+    )
+    .unwrap();
+
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+
+    // 1. Compatible subdir pack persists source_subdir, vault_id, pinned_tag, update_policy
+    let preview_ok = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        repo_dir.to_str().unwrap(),
+        Some("packs/ok-pack"),
+        PluginSourcePin {
+            git_tag: Some("v1.0.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("ok-pack"),
+            update_policy_default: Some("auto"),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(preview_ok.compatibility.compatible);
+    assert_eq!(preview_ok.subdir.as_deref(), Some("packs/ok-pack"));
+
+    let rec = confirm_install_plugin(
+        &state,
+        &preview_ok.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.source_subdir.as_deref(), Some("packs/ok-pack"));
+    assert_eq!(rec.vault_id.as_deref(), Some("airlock-official"));
+    assert_eq!(rec.vault_entry_id.as_deref(), Some("ok-pack"));
+    assert_eq!(rec.pinned_tag.as_deref(), Some("v1.0.0"));
+    assert_eq!(rec.update_policy, "auto");
+
+    // 2. Incompatible pack is flagged in preview and blocked on confirm_install_plugin
+    let preview_bad = inspect_plugin_source(
+        &state,
+        "local",
+        repo_dir.to_str().unwrap(),
+        Some("packs/future-pack"),
+    )
+    .await
+    .unwrap();
+    assert!(!preview_bad.compatibility.compatible);
+    let err = confirm_install_plugin(
+        &state,
+        &preview_bad.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("tidak kompatibel"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_apply_plugin_update_atomic_swap_preserves_state_caches_and_deps_fingerprint() {
+    use std::sync::Arc;
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_atomic_swap_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let src_v1 = base.join("src_v1");
+    let src_v2 = base.join("src_v2");
+    let ws_user_data = base.join("workspace").join(".notebookair");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(src_v1.join("skills").join("alpha")).unwrap();
+    fs::create_dir_all(src_v1.join("skills").join("beta")).unwrap();
+    fs::create_dir_all(src_v2.join("skills").join("alpha")).unwrap();
+    fs::create_dir_all(src_v2.join("skills").join("beta")).unwrap();
+    fs::create_dir_all(&ws_user_data).unwrap();
+
+    fs::write(
+        src_v1.join("plugin.json"),
+        r#"{
+            "name": "vault-swap-demo",
+            "version": "1.0.0",
+            "description": "v1",
+            "runtime": { "kind": "uv", "project_dir": "." }
+        }"#,
+    )
+    .unwrap();
+    fs::write(src_v1.join("pyproject.toml"), "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    fs::write(
+        src_v1.join("skills").join("alpha").join("SKILL.md"),
+        "---\nname: alpha\ndescription: alpha v1\n---\nAlpha v1\n",
+    )
+    .unwrap();
+    fs::write(
+        src_v1.join("skills").join("beta").join("SKILL.md"),
+        "---\nname: beta\ndescription: beta v1\n---\nBeta v1\n",
+    )
+    .unwrap();
+
+    fs::write(
+        src_v2.join("plugin.json"),
+        r#"{
+            "name": "vault-swap-demo",
+            "version": "1.1.0",
+            "description": "v1.1",
+            "runtime": { "kind": "uv", "project_dir": "." }
+        }"#,
+    )
+    .unwrap();
+    fs::write(src_v2.join("pyproject.toml"), "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    fs::write(src_v2.join("marker_v2.txt"), "hello v2").unwrap();
+    fs::write(
+        src_v2.join("skills").join("alpha").join("SKILL.md"),
+        "---\nname: alpha\ndescription: alpha v2\n---\nAlpha v2\n",
+    )
+    .unwrap();
+    fs::write(
+        src_v2.join("skills").join("beta").join("SKILL.md"),
+        "---\nname: beta\ndescription: beta v2\n---\nBeta v2\n",
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview_v1 = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        src_v1.to_str().unwrap(),
+        None,
+        PluginSourcePin {
+            git_tag: Some("v1.0.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("vault-swap-demo"),
+            update_policy_default: Some("notify"),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut initial_secrets = HashMap::new();
+    initial_secrets.insert("API_KEY".to_string(), "super-secret-token".to_string());
+    let installed = confirm_install_plugin(
+        &state,
+        &preview_v1.staging_id,
+        false,
+        initial_secrets,
+        Some(vec!["alpha".to_string()]),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Simulate Zone 2 runtime cache + enabled_extras + Zone 3 workspace user data
+    let cache_dir = state.plugin_cache_dir(&installed.id).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    let model_cache_file = cache_dir.join("hf_weights.bin");
+    fs::write(&model_cache_file, b"cached-model-weights").unwrap();
+    let ledger_file = ws_user_data.join("ledger.sqlite");
+    fs::write(&ledger_file, b"sqlite-user-data").unwrap();
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(rec) = cfg
+            .installed_plugins
+            .iter_mut()
+            .find(|p| p.id == installed.id)
+        {
+            rec.enabled_extras = vec!["heavy-layout".to_string()];
+            rec.runtime_status = "ready".to_string();
+        }
+    }
+
+    // Fingerprint matches when pyproject.toml is unchanged, and changes when modified
+    let fp1 = compute_runtime_deps_fingerprint(&src_v1, installed.runtime.as_ref());
+    let fp2 = compute_runtime_deps_fingerprint(&src_v2, installed.runtime.as_ref());
+    assert!(fp1.is_some());
+    assert_eq!(fp1, fp2);
+
+    // Stage and apply v1.1.0 update
+    let preview_v2 = inspect_plugin_source_pinned(
+        &state,
+        "local",
+        src_v2.to_str().unwrap(),
+        None,
+        PluginSourcePin {
+            git_tag: Some("v1.1.0"),
+            expected_commit_sha: None,
+            vault_id: Some("airlock-official"),
+            vault_entry_id: Some("vault-swap-demo"),
+            update_policy_default: Some("notify"),
+        },
+    )
+    .await
+    .unwrap();
+
+    let applied = apply_plugin_update(
+        Arc::clone(&state),
+        &installed.id,
+        &preview_v2.staging_id,
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(applied.previous_version, "1.0.0");
+    assert_eq!(applied.next_version, "1.1.0");
+    assert!(!applied.runtime_sync_triggered);
+    assert_eq!(applied.plugin.selected_skills, vec!["alpha".to_string()]);
+    assert_eq!(applied.plugin.enabled_extras, vec!["heavy-layout".to_string()]);
+    assert_eq!(applied.plugin.vault_id.as_deref(), Some("airlock-official"));
+    assert_eq!(applied.plugin.pinned_tag.as_deref(), Some("v1.1.0"));
+    assert!(PathBuf::from(&applied.plugin.install_dir)
+        .join("marker_v2.txt")
+        .is_file());
+
+    // Zone 2 runtime cache, Zone 3 workspace data, and DPAPI plugin secrets remain untouched
+    assert_eq!(fs::read(&model_cache_file).unwrap(), b"cached-model-weights");
+    assert_eq!(fs::read(&ledger_file).unwrap(), b"sqlite-user-data");
+    {
+        let secs = state.provider_secrets.read().await;
+        assert_eq!(
+            secs.plugin_secrets
+                .get(&installed.id)
+                .and_then(|m| m.get("API_KEY"))
+                .map(String::as_str),
+            Some("super-secret-token")
+        );
+    }
+
+    // No lingering .rollback_ or .next_ sibling dirs
+    let leftover: Vec<String> = fs::read_dir(state.plugins_dir())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.contains(".rollback_") || n.contains(".next_"))
+        .collect();
+    assert!(leftover.is_empty());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_apply_plugin_update_mid_update_failure_triggers_automatic_rollback() {
+    use std::sync::Arc;
+
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_rollback_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    let src_v1 = base.join("src_v1");
+    let src_v2 = base.join("src_v2");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&src_v1).unwrap();
+    fs::create_dir_all(&src_v2).unwrap();
+
+    fs::write(
+        src_v1.join("plugin.json"),
+        r#"{ "name": "rollback-demo", "version": "1.0.0", "description": "stable v1" }"#,
+    )
+    .unwrap();
+    fs::write(src_v1.join("v1_only.txt"), "keep-me").unwrap();
+
+    fs::write(
+        src_v2.join("plugin.json"),
+        r#"{ "name": "rollback-demo", "version": "2.0.0", "description": "broken v2" }"#,
+    )
+    .unwrap();
+    fs::write(src_v2.join("v2_only.txt"), "should-be-rolled-back").unwrap();
+
+    let state = Arc::new(AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    ));
+
+    let preview_v1 =
+        inspect_plugin_source(&state, "local", src_v1.to_str().unwrap(), None)
+            .await
+            .unwrap();
+    let installed = confirm_install_plugin(
+        &state,
+        &preview_v1.staging_id,
+        false,
+        HashMap::new(),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let preview_v2 =
+        inspect_plugin_source(&state, "local", src_v2.to_str().unwrap(), None)
+            .await
+            .unwrap();
+
+    // Inject deterministic post-swap healthcheck failure
+    let err = super::install::apply_plugin_update_with_hook(
+        Arc::clone(&state),
+        &installed.id,
+        &preview_v2.staging_id,
+        false,
+        Some(|_dir: &Path, _rec: &InstalledPluginRecord| {
+            Err("simulated post-swap healthcheck failure".to_string())
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("di-rollback otomatis"));
+    assert!(err.contains("simulated post-swap healthcheck failure"));
+
+    // Previous v1 files and InstalledPluginRecord must be fully restored
+    let install_dir = PathBuf::from(&installed.install_dir);
+    assert!(install_dir.join("v1_only.txt").is_file());
+    assert!(!install_dir.join("v2_only.txt").exists());
+    {
+        let cfg = state.config.read().await;
+        let rec = cfg
+            .installed_plugins
+            .iter()
+            .find(|p| p.id == installed.id)
+            .unwrap();
+        assert_eq!(rec.version, "1.0.0");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_resolve_effective_update_policy_and_skill_collision_detection() {
+    let safe_entry = VaultRegistryEntry {
+        id: "skills-core".to_string(),
+        kind: "skill-pack".to_string(),
+        maintainer_tier: "first-party".to_string(),
+        name: "Core Skills".to_string(),
+        description: String::new(),
+        license: Some("MIT".to_string()),
+        tags: Vec::new(),
+        source: VaultEntrySource {
+            source_type: "git".to_string(),
+            repo_url: "https://github.com/example/airlock-vault.git".to_string(),
+            subdir: Some("packs/skills-core".to_string()),
+            git_tag: Some("v1.0.0".to_string()),
+            commit_sha: Some("abcdef0123456789abcdef0123456789abcdef01".to_string()),
+            archive_url: None,
+            archive_sha256: None,
+        },
+        compatibility: None,
+        update_policy_default: "auto".to_string(),
+        est_disk_mb: None,
+    };
+
+    let skill_only_plugin = InstalledPluginRecord {
+        id: "plg_skills_core".to_string(),
+        update_policy: "auto".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&skill_only_plugin, &safe_entry),
+        "auto"
+    );
+
+    // Executable MCP server forces downgrade from auto -> notify
+    let mcp_plugin = InstalledPluginRecord {
+        id: "plg_mcp".to_string(),
+        update_policy: "auto".to_string(),
+        mcp_server_ids: vec!["plg_mcp::srv".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&mcp_plugin, &safe_entry),
+        "notify"
+    );
+
+    // dev_override_path always forces manual
+    let dev_plugin = InstalledPluginRecord {
+        id: "plg_dev".to_string(),
+        update_policy: "auto".to_string(),
+        dev_override_path: Some("D:/dev/my-pack".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_effective_update_policy(&dev_plugin, &safe_entry),
+        "manual"
+    );
+
+    // Skill collision detection flags shadowed workspace skills
+    let base = std::env::temp_dir().join("smart_mcp_vault_phase3_collision_test");
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let state = AppState::new_persistent(
+        base.clone(),
+        data_dir.join("auth.json"),
+        data_dir.join("config.json"),
+    );
+    {
+        let mut skills = state.skills_cache.write().await;
+        skills.push(crate::skills::SkillEntry {
+            summary: crate::skills::SkillSummary {
+                name: "shared-skill".to_string(),
+                description: "workspace skill".to_string(),
+                scope: crate::skills::SkillScope::Workspace,
+                source_label: "workspace".to_string(),
+                plugin_id: None,
+                enabled: true,
+                disable_model_invocation: false,
+                dir_path: String::new(),
+                resource_files: Vec::new(),
+                allowed_tools: Vec::new(),
+                catalog_tokens_est: 10,
+                body_tokens_est: 20,
+                parse_error: None,
+            },
+            canon_dir: base.clone(),
+            plugin_root: None,
+            body_md: String::new(),
+            raw_md: String::new(),
+        });
+    }
+    let collisions = detect_skill_collisions(
+        &state,
+        "plg_skills_core",
+        &["shared-skill".to_string(), "unique-skill".to_string()],
+    )
+    .await;
+    assert_eq!(collisions.len(), 1);
+    assert_eq!(collisions[0].skill_name, "shared-skill");
+    assert_eq!(collisions[0].shadowed_by_scope, "workspace");
 
     let _ = fs::remove_dir_all(&base);
 }

@@ -56,7 +56,7 @@ def test_fetch_zotero_local_api_paginates_and_links_attachments() -> None:
                             "key": "ATT00001",
                             "itemType": "attachment",
                             "parentItem": "ABCD1234",
-                            "path": r"D:\Refs\santoso2023kualitas.pdf",
+                            "path": r"X:\Refs\santoso2023kualitas.pdf",
                         },
                     },
                 ],
@@ -81,7 +81,7 @@ def test_fetch_zotero_local_api_paginates_and_links_attachments() -> None:
     assert e.year == 2023
     assert e.doi == "10.1234/je.2023.001"
     assert e.apa_citation == "(Santoso, 2023)"
-    assert e.attachment_paths == [r"D:\Refs\santoso2023kualitas.pdf"]
+    assert e.attachment_paths == [r"X:\Refs\santoso2023kualitas.pdf"]
 
 
 def test_read_zotero_sqlite_shadow_copy(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ def test_parse_zotero_csv_and_bibtex_fallback(tmp_path: Path) -> None:
     csv_file = tmp_path / "export.csv"
     csv_file.write_text(
         "\ufeffKey,Item Type,Publication Year,Author,Title,Publication Title,DOI,File Attachments,Extra\n"
-        'K001,journalArticle,2022,"Pratama, Andi; Lestari, Dewi","Efektivitas Pembelajaran Hibrida","Jurnal Pendidikan",10.1000/jp.2022.9,"D:\\PDF\\pratama2022.pdf","Citation Key: pratama2022hibrida"\n',
+        'K001,journalArticle,2022,"Pratama, Andi; Lestari, Dewi","Efektivitas Pembelajaran Hibrida","Jurnal Pendidikan",10.1000/jp.2022.9,"X:\\PDF\\pratama2022.pdf","Citation Key: pratama2022hibrida"\n',
         encoding="utf-8",
     )
     csv_entries = parse_zotero_csv(csv_file)
@@ -202,7 +202,7 @@ def test_four_stage_matching_waterfall(tmp_path: Path) -> None:
                 authors=["Alpha, A."],
                 year=2023,
                 zotero_key="BIB1",
-                attachment_paths=[r"D:\Library\exact_match.pdf"],
+                attachment_paths=[r"X:\Library\exact_match.pdf"],
                 source_kind="zotero_csv",
             ),
             BibEntry(
@@ -234,12 +234,12 @@ def test_four_stage_matching_waterfall(tmp_path: Path) -> None:
         # Doc 1 -> Stage 1 exact attachment path (1.0)
         conn.execute(
             "INSERT INTO documents VALUES (1, ?, ?)",
-            (r"D:/Library/exact_match.pdf", "Exact Path Study"),
+            (r"X:/Library/exact_match.pdf", "Exact Path Study"),
         )
         # Doc 2 -> Stage 2 DOI in page 1 (0.99)
         conn.execute(
             "INSERT INTO documents VALUES (2, ?, ?)",
-            (r"D:\Downloads\unnamed_scan_002.pdf", "unnamed_scan_002"),
+            (r"X:\Downloads\unnamed_scan_002.pdf", "unnamed_scan_002"),
         )
         conn.execute(
             "INSERT INTO pages (doc_id, page_num, text) VALUES (2, 1, ?)",
@@ -248,13 +248,13 @@ def test_four_stage_matching_waterfall(tmp_path: Path) -> None:
         # Doc 3 -> Stage 3 normalized filename matching citekey (0.90)
         conn.execute(
             "INSERT INTO documents VALUES (3, ?, ?)",
-            (r"D:\OtherFolder\Gamma2021Filename.pdf", "Gamma2021Filename"),
+            (r"X:\OtherFolder\Gamma2021Filename.pdf", "Gamma2021Filename"),
         )
         # Doc 4 -> Stage 4 fuzzy title + author/year (0.75-0.89)
         conn.execute(
             "INSERT INTO documents VALUES (4, ?, ?)",
             (
-                r"D:\OtherFolder\jurnal_umkm_draft.pdf",
+                r"X:\OtherFolder\jurnal_umkm_draft.pdf",
                 "Pengaruh Transformasi Digital Terhadap Kinerja UMKM Makassar",
             ),
         )

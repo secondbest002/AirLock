@@ -1,5 +1,6 @@
 use super::manifest::*;
-use super::runtime::remove_dir_jailed;
+use super::runtime::{compute_runtime_deps_fingerprint, remove_dir_jailed, sync_plugin_runtime};
+use super::vault::{is_valid_commit_sha, validate_git_ref_name};
 use crate::config::DownstreamMcpConfig;
 use crate::mcp_hub::sanitize_namespace;
 use crate::plugin_scanner::{
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
@@ -277,11 +279,52 @@ fn build_mcp_preview_items(
     (items, all_secrets, warnings)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PluginSourcePin<'a> {
+    pub git_tag: Option<&'a str>,
+    pub expected_commit_sha: Option<&'a str>,
+    pub vault_id: Option<&'a str>,
+    pub vault_entry_id: Option<&'a str>,
+    pub update_policy_default: Option<&'a str>,
+}
+
+pub fn verify_expected_commit_sha(
+    expected: Option<&str>,
+    actual: Option<&str>,
+) -> Result<(), String> {
+    let Some(exp_raw) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if !is_valid_commit_sha(exp_raw) {
+        return Err(format!("expected_commit_sha tidak valid: '{exp_raw}'."));
+    }
+    let Some(act_raw) = actual.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("Gagal membaca commit SHA (HEAD) dari hasil clone Git.".to_string());
+    };
+    if !act_raw.eq_ignore_ascii_case(exp_raw) {
+        return Err(format!(
+            "Commit SHA mismatch: diharapkan '{exp_raw}', tetapi hasil clone adalah '{act_raw}'."
+        ));
+    }
+    Ok(())
+}
+
 pub async fn inspect_plugin_source(
     state: &AppState,
     source_type: &str,
     location: &str,
     subdir: Option<&str>,
+) -> Result<PluginInstallPreview, String> {
+    inspect_plugin_source_pinned(state, source_type, location, subdir, PluginSourcePin::default())
+        .await
+}
+
+pub async fn inspect_plugin_source_pinned(
+    state: &AppState,
+    source_type: &str,
+    location: &str,
+    subdir: Option<&str>,
+    pin: PluginSourcePin<'_>,
 ) -> Result<PluginInstallPreview, String> {
     let stype = source_type.trim().to_ascii_lowercase();
     let loc_trim = location.trim();
@@ -332,8 +375,17 @@ pub async fn inspect_plugin_source(
             )
             .map_err(|e| format!("Gagal membuat direktori staging plugin: {e}"))?;
 
+            let validated_tag = match pin.git_tag.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(t) => Some(validate_git_ref_name(t)?),
+                None => None,
+            };
+
             let mut cmd = Command::new("git");
-            cmd.args(["clone", "--depth", "1", "--", &validated_url])
+            cmd.args(["clone", "--depth", "1"]);
+            if let Some(ref tag) = validated_tag {
+                cmd.args(["--branch", tag]);
+            }
+            cmd.args(["--", &validated_url])
                 .arg(&staging_root)
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .stdin(Stdio::null())
@@ -380,6 +432,13 @@ pub async fn inspect_plugin_source(
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty());
+
+            if let Err(err) =
+                verify_expected_commit_sha(pin.expected_commit_sha, git_sha.as_deref())
+            {
+                let _ = fs::remove_dir_all(&canon);
+                return Err(err);
+            }
 
             (
                 Some(canon.clone()),
@@ -480,6 +539,22 @@ pub async fn inspect_plugin_source(
         }
     };
 
+    let mut warnings = warnings;
+    let compatibility = check_plugin_compatibility(
+        manifest.compatibility.as_ref(),
+        CURRENT_AIRLOCK_VERSION,
+        CURRENT_PACK_API_VERSION,
+    );
+    if !compatibility.compatible {
+        for reason in &compatibility.reasons {
+            warnings.push(format!("Inkompatibel dengan host: {reason}"));
+        }
+    }
+
+    let normalized_subdir = subdir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mcp_server_keys: Vec<String> = mcp_servers.iter().map(|m| m.server_key.clone()).collect();
     let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
     let entry = PluginStagingEntry {
@@ -489,12 +564,34 @@ pub async fn inspect_plugin_source(
         source_label,
         source_kind,
         source_ref,
+        source_subdir: normalized_subdir.clone(),
+        vault_id: pin
+            .vault_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        vault_entry_id: pin
+            .vault_entry_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        pinned_tag: pin
+            .git_tag
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        update_policy_default: pin
+            .update_policy_default
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| normalize_update_policy(s).to_string()),
         manifest: manifest.clone(),
         manifest_sha256: manifest_sha256.clone(),
         mcp_server_keys,
         skill_names,
         required_secrets: required_secrets.clone(),
         security_scan: security_scan.clone(),
+        compatibility: compatibility.clone(),
         created_at: Instant::now(),
     };
     state
@@ -507,7 +604,7 @@ pub async fn inspect_plugin_source(
         staging_id,
         source_type: stype,
         location: loc_trim.to_string(),
-        subdir: subdir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        subdir: normalized_subdir,
         manifest,
         manifest_sha256,
         mcp_servers,
@@ -515,6 +612,7 @@ pub async fn inspect_plugin_source(
         required_secrets,
         warnings,
         security_scan,
+        compatibility,
     })
 }
 
@@ -565,6 +663,9 @@ pub(super) fn copy_plugin_tree_recursive(
         if sym_meta.file_type().is_symlink() {
             continue;
         }
+        if sym_meta.is_dir() && name == "tests" {
+            continue;
+        }
         let Ok(canon_src) = fs::canonicalize(&path) else {
             continue;
         };
@@ -609,6 +710,13 @@ pub async fn confirm_install_plugin(
         let staged_ref = staging_guard
             .get(key)
             .ok_or_else(|| "Sesi preview/staging plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
+        if !staged_ref.compatibility.compatible {
+            return Err(format!(
+                "Instalasi plugin '{}' diblokir karena tidak kompatibel dengan versi Airlock saat ini: {}",
+                staged_ref.manifest.name,
+                staged_ref.compatibility.reasons.join("; ")
+            ));
+        }
         let scan_report = match &staged_ref.security_scan {
             Some(rep) => Some(rep.clone()),
             None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
@@ -769,6 +877,17 @@ pub async fn confirm_install_plugin(
         ui: staged.manifest.ui,
         enabled_extras: Vec::new(),
         runtime_status,
+        source_subdir: staged.source_subdir,
+        vault_id: staged.vault_id,
+        vault_entry_id: staged.vault_entry_id,
+        pinned_tag: staged.pinned_tag,
+        update_policy: staged
+            .update_policy_default
+            .as_deref()
+            .map(normalize_update_policy)
+            .unwrap_or("notify")
+            .to_string(),
+        dev_override_path: None,
     };
 
     if let Ok(meta_json) = serde_json::to_string_pretty(&record) {
@@ -815,6 +934,480 @@ pub async fn confirm_install_plugin(
 
     let _ = state.refresh_skills().await;
     Ok(record)
+}
+
+/// Checks whether any incoming plugin skill names collide with existing active skills in
+/// workspace, global, or another plugin scope (`workspace > global > plugin` precedence).
+pub async fn detect_skill_collisions(
+    state: &AppState,
+    plugin_id: &str,
+    incoming_skills: &[String],
+) -> Vec<SkillCollisionWarning> {
+    if incoming_skills.is_empty() {
+        return Vec::new();
+    }
+    let existing = state.skills_cache.read().await;
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_name in incoming_skills {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        for entry in existing.iter() {
+            if !entry.summary.name.eq_ignore_ascii_case(trimmed) {
+                continue;
+            }
+            if entry.summary.plugin_id.as_deref() == Some(plugin_id) {
+                continue;
+            }
+            let scope_str = match entry.summary.scope {
+                SkillScope::Workspace => "workspace",
+                SkillScope::Global => "global",
+                SkillScope::Plugin => "plugin",
+            };
+            warnings.push(SkillCollisionWarning {
+                skill_name: trimmed.to_string(),
+                shadowed_by_scope: scope_str.to_string(),
+                shadowed_by_source: entry.summary.source_label.clone(),
+            });
+            break;
+        }
+    }
+    warnings
+}
+
+fn rename_dir_with_retry(src: &Path, dst: &Path) -> Result<(), String> {
+    let attempts = if cfg!(target_os = "windows") { 4 } else { 1 };
+    let mut last_err = String::new();
+    for attempt in 0..attempts {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Gagal memindahkan direktori '{}' -> '{}': {last_err}",
+        clean_path_string(src),
+        clean_path_string(dst)
+    ))
+}
+
+/// Applies a staged plugin update using a transactional atomic swap with Windows-safe MCP process
+/// drain, user-state preservation, selective `uv` runtime sync, and automatic rollback on failure.
+pub async fn apply_plugin_update(
+    state: Arc<AppState>,
+    plugin_id: &str,
+    staging_id: &str,
+    allow_critical_override: bool,
+) -> Result<PluginUpdateApplyResult, String> {
+    apply_plugin_update_with_hook::<fn(&Path, &InstalledPluginRecord) -> Result<(), String>>(
+        state,
+        plugin_id,
+        staging_id,
+        allow_critical_override,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn apply_plugin_update_with_hook<F>(
+    state: Arc<AppState>,
+    plugin_id: &str,
+    staging_id: &str,
+    allow_critical_override: bool,
+    post_swap_healthcheck_hook: Option<F>,
+) -> Result<PluginUpdateApplyResult, String>
+where
+    F: FnOnce(&Path, &InstalledPluginRecord) -> Result<(), String>,
+{
+    let pid = validate_plugin_id_segment(plugin_id)?;
+    let prev_record = {
+        let cfg = state.config.read().await;
+        cfg.installed_plugins
+            .iter()
+            .find(|p| p.id == pid)
+            .cloned()
+            .ok_or_else(|| format!("Plugin '{pid}' tidak ditemukan."))?
+    };
+
+    let key = staging_id.trim();
+    // 1. Validate compatibility and security scan BEFORE mutating staging or disk
+    {
+        let staging_guard = state.plugin_staging.read().await;
+        let staged_ref = staging_guard
+            .get(key)
+            .ok_or_else(|| "Sesi preview/staging update plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
+        if !staged_ref.compatibility.compatible {
+            return Err(format!(
+                "Update plugin '{}' diblokir karena tidak kompatibel dengan versi Airlock saat ini: {}",
+                staged_ref.manifest.name,
+                staged_ref.compatibility.reasons.join("; ")
+            ));
+        }
+        let scan_report = match &staged_ref.security_scan {
+            Some(rep) => Some(rep.clone()),
+            None => scan_directory(&staged_ref.manifest.name, &staged_ref.source_dir).ok(),
+        };
+        if let Some(ref rep) = scan_report {
+            if let InstallPolicyDecision::Blocked {
+                critical_count,
+                summary,
+            } = evaluate_install_policy(rep, allow_critical_override)
+            {
+                return Err(format!(
+                    "Update plugin diblokir oleh kebijakan keamanan ({critical_count} temuan Critical): {summary}. Aktifkan allow_critical_override jika Anda telah mengaudit sumber ini."
+                ));
+            }
+        }
+    }
+
+    let staged = state
+        .plugin_staging
+        .write()
+        .await
+        .remove(key)
+        .ok_or_else(|| "Sesi preview/staging update plugin tidak ditemukan atau sudah kedaluwarsa.".to_string())?;
+
+    let plugins_root = state.plugins_dir();
+    fs::create_dir_all(&plugins_root)
+        .map_err(|e| format!("Gagal membuat direktori plugins: {e}"))?;
+    let install_dir = PathBuf::from(&prev_record.install_dir);
+    if !install_dir.is_dir() {
+        if let Some(ref root) = staged.cleanup_dir {
+            let _ = fs::remove_dir_all(root);
+        }
+        return Err(format!(
+            "Direktori instalasi plugin '{}' tidak ditemukan: {}",
+            prev_record.name, prev_record.install_dir
+        ));
+    }
+
+    // 2. Stage copy into sibling `.next_<ts>` directory (same filesystem for atomic rename)
+    let ts = chrono::Utc::now().timestamp_millis();
+    let parent_dir = install_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| plugins_root.clone());
+    let next_dir = parent_dir.join(format!("{pid}.next_{ts}"));
+    let rollback_dir = parent_dir.join(format!("{pid}.rollback_{ts}"));
+
+    let canon_src_root =
+        fs::canonicalize(&staged.source_dir).unwrap_or_else(|_| staged.source_dir.clone());
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    if let Err(err) = copy_plugin_tree_recursive(
+        &canon_src_root,
+        &canon_src_root,
+        &next_dir,
+        &mut file_count,
+        &mut total_bytes,
+    ) {
+        let _ = fs::remove_dir_all(&next_dir);
+        if let Some(ref root) = staged.cleanup_dir {
+            let _ = fs::remove_dir_all(root);
+        }
+        return Err(err);
+    }
+
+    // Compute dependency fingerprints before swap to decide selective runtime sync
+    let old_deps_fp = compute_runtime_deps_fingerprint(&install_dir, prev_record.runtime.as_ref());
+    let new_deps_fp = compute_runtime_deps_fingerprint(&next_dir, staged.manifest.runtime.as_ref());
+
+    // Build updated InstalledPluginRecord preserving all user selections, extras, policy, dev_override
+    let new_mcp_keys: Vec<String> = staged.mcp_server_keys.clone();
+    let preserved_selected_mcp: Vec<String> = if prev_record.selected_mcp_servers.is_empty() {
+        Vec::new()
+    } else {
+        prev_record
+            .selected_mcp_servers
+            .iter()
+            .filter(|k| new_mcp_keys.iter().any(|nk| nk == *k))
+            .cloned()
+            .collect()
+    };
+    let effective_mcp_keys: Vec<String> = if preserved_selected_mcp.is_empty() {
+        new_mcp_keys.clone()
+    } else {
+        preserved_selected_mcp.clone()
+    };
+    let mcp_server_ids: Vec<String> = effective_mcp_keys
+        .iter()
+        .map(|k| format!("{pid}::{k}"))
+        .collect();
+
+    let preserved_selected_skills: Vec<String> = if prev_record.selected_skills.is_empty() {
+        Vec::new()
+    } else {
+        prev_record
+            .selected_skills
+            .iter()
+            .filter(|s| staged.skill_names.iter().any(|ns| ns.eq_ignore_ascii_case(s)))
+            .cloned()
+            .collect()
+    };
+    let unselected_skills: Vec<String> = if preserved_selected_skills.is_empty() {
+        Vec::new()
+    } else {
+        staged
+            .skill_names
+            .iter()
+            .filter(|name| {
+                !preserved_selected_skills
+                    .iter()
+                    .any(|sel| sel.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+            .collect()
+    };
+
+    let (pack_id, pack_display_name, pack_builtin_allowlist) = match staged.manifest.pack.clone() {
+        Some(pack) => (
+            crate::config::normalize_pack_id(&pack.id),
+            pack.display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            pack.builtin_allowlist
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        ),
+        None => (None, None, Vec::new()),
+    };
+
+    let owned_files = compute_owned_file_hashes(&next_dir).unwrap_or_default();
+    let runtime_status = if staged.manifest.runtime.is_none() {
+        String::new()
+    } else if prev_record.runtime_status.is_empty() {
+        "not_provisioned".to_string()
+    } else {
+        prev_record.runtime_status.clone()
+    };
+
+    let updated_record = InstalledPluginRecord {
+        id: prev_record.id.clone(),
+        name: staged.manifest.name.clone(),
+        version: staged.manifest.version.clone(),
+        description: staged.manifest.description.clone(),
+        source: prev_record.source.clone(),
+        install_dir: prev_record.install_dir.clone(),
+        enabled: prev_record.enabled,
+        trusted: prev_record.trusted,
+        manifest_sha256: staged.manifest_sha256.clone(),
+        mcp_server_ids,
+        required_secrets: staged.required_secrets.clone(),
+        installed_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        source_kind: if prev_record.source_kind.is_empty() {
+            staged.source_kind.clone()
+        } else {
+            prev_record.source_kind.clone()
+        },
+        source_ref: staged.source_ref.clone().or_else(|| prev_record.source_ref.clone()),
+        selected_skills: preserved_selected_skills,
+        selected_mcp_servers: preserved_selected_mcp,
+        owned_files,
+        last_scan_severity: staged.security_scan.as_ref().map(|r| r.max_severity),
+        last_scan_hash: staged.security_scan.as_ref().map(|r| r.content_hash.clone()),
+        tool_schema_hashes: prev_record.tool_schema_hashes.clone(),
+        pack_id,
+        pack_display_name,
+        pack_builtin_allowlist,
+        runtime: staged.manifest.runtime.clone(),
+        ui: staged.manifest.ui.clone(),
+        enabled_extras: prev_record.enabled_extras.clone(),
+        runtime_status,
+        source_subdir: staged
+            .source_subdir
+            .clone()
+            .or_else(|| prev_record.source_subdir.clone()),
+        vault_id: staged.vault_id.clone().or_else(|| prev_record.vault_id.clone()),
+        vault_entry_id: staged
+            .vault_entry_id
+            .clone()
+            .or_else(|| prev_record.vault_entry_id.clone()),
+        pinned_tag: staged
+            .pinned_tag
+            .clone()
+            .or_else(|| prev_record.pinned_tag.clone()),
+        update_policy: prev_record.update_policy.clone(),
+        dev_override_path: prev_record.dev_override_path.clone(),
+    };
+
+    // 3. Graceful Drain (Windows-Safe): terminate active MCP child processes owned by this plugin
+    let _drained = state
+        .mcp_hub
+        .drain_servers(&prev_record.mcp_server_ids, 3000)
+        .await;
+
+    // 4. Atomic Directory Swap: install_dir -> rollback_dir, next_dir -> install_dir
+    if let Err(err) = rename_dir_with_retry(&install_dir, &rollback_dir) {
+        let _ = fs::remove_dir_all(&next_dir);
+        if let Some(ref root) = staged.cleanup_dir {
+            let _ = fs::remove_dir_all(root);
+        }
+        return Err(format!(
+            "Gagal mengarsipkan versi lama plugin '{}' sebelum swap (tidak ada perubahan dilakukan): {err}",
+            prev_record.name
+        ));
+    }
+
+    if let Err(err) = rename_dir_with_retry(&next_dir, &install_dir) {
+        let _ = rename_dir_with_retry(&rollback_dir, &install_dir);
+        let _ = fs::remove_dir_all(&next_dir);
+        if let Some(ref root) = staged.cleanup_dir {
+            let _ = fs::remove_dir_all(root);
+        }
+        return Err(format!(
+            "Gagal memindahkan versi baru plugin '{}' ke install_dir (rollback otomatis berhasil): {err}",
+            prev_record.name
+        ));
+    }
+
+    // 5. Write metadata & run post-swap healthcheck with automatic rollback on ANY failure
+    let healthcheck_res: Result<(), String> = (|| {
+        if let Ok(meta_json) = serde_json::to_string_pretty(&updated_record) {
+            fs::write(install_dir.join(".airlock-meta.json"), meta_json)
+                .map_err(|e| format!("Gagal menulis .airlock-meta.json: {e}"))?;
+        }
+        let manifest_path = install_dir.join("plugin.json");
+        if manifest_path.is_file() {
+            let raw = fs::read_to_string(&manifest_path)
+                .map_err(|e| format!("Gagal membaca plugin.json pasca-swap: {e}"))?;
+            serde_json::from_str::<PluginManifest>(&raw)
+                .map_err(|e| format!("plugin.json pasca-swap tidak valid: {e}"))?;
+        }
+        let mcp_path = install_dir.join("mcp.json");
+        if mcp_path.is_file() {
+            let raw = fs::read_to_string(&mcp_path)
+                .map_err(|e| format!("Gagal membaca mcp.json pasca-swap: {e}"))?;
+            serde_json::from_str::<PluginMcpFile>(&raw)
+                .map_err(|e| format!("mcp.json pasca-swap tidak valid: {e}"))?;
+        }
+        let mut used_ns = HashSet::new();
+        let _ = materialize_plugin_mcp_configs_with_runtime(
+            &updated_record,
+            None,
+            &mut used_ns,
+            None,
+            None,
+        );
+        if let Some(hook) = post_swap_healthcheck_hook {
+            hook(&install_dir, &updated_record)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(reason) = healthcheck_res {
+        // Automatic rollback: stop any processes, remove broken install_dir, restore rollback_dir
+        let _ = state
+            .mcp_hub
+            .drain_servers(&updated_record.mcp_server_ids, 2000)
+            .await;
+        let _ = remove_dir_jailed(&plugins_root, &install_dir);
+        let rollback_ok = rename_dir_with_retry(&rollback_dir, &install_dir);
+        if let Some(ref root) = staged.cleanup_dir {
+            let _ = fs::remove_dir_all(root);
+        }
+        return match rollback_ok {
+            Ok(()) => Err(format!(
+                "Update plugin '{}' gagal saat healthcheck dan telah di-rollback otomatis ke v{}: {reason}",
+                prev_record.name, prev_record.version
+            )),
+            Err(rb_err) => Err(format!(
+                "Update plugin '{}' gagal saat healthcheck ({reason}) dan rollback mengalami kendala: {rb_err}",
+                prev_record.name
+            )),
+        };
+    }
+
+    // 6. Commit updated InstalledPluginRecord (secrets in provider_secrets stay keyed by plugin_id)
+    {
+        let mut cfg = state.config.write().await;
+        if let Some(slot) = cfg.installed_plugins.iter_mut().find(|p| p.id == pid) {
+            *slot = updated_record.clone();
+        }
+        for skill_name in &unselected_skills {
+            let norm = skill_name.trim().to_ascii_lowercase();
+            if !norm.is_empty()
+                && !cfg
+                    .disabled_skills
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&norm))
+            {
+                cfg.disabled_skills.push(norm);
+            }
+        }
+    }
+    state.save_config_state().await;
+
+    // Cleanup rollback dir and staging root now that update is committed
+    let _ = remove_dir_jailed(&plugins_root, &rollback_dir);
+    if let Some(ref root) = staged.cleanup_dir {
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // 7. Selective runtime sync: ONLY if dependency manifests changed and runtime was provisioned
+    let mut warnings = Vec::new();
+    let mut runtime_sync_triggered = false;
+    let mut runtime_sync_job_id = None;
+    if updated_record.runtime.is_some() && old_deps_fp != new_deps_fp {
+        let rt_provisioned = state
+            .plugin_runtime_dir(&pid)
+            .map(|rt_dir| {
+                rt_dir
+                    .parent()
+                    .is_some_and(|root| is_plugin_runtime_provisioned(root, &pid))
+            })
+            .unwrap_or(false);
+        if prev_record.runtime_status == "ready" || rt_provisioned {
+            runtime_sync_triggered = true;
+            match sync_plugin_runtime(
+                Arc::clone(&state),
+                &pid,
+                updated_record.enabled_extras.clone(),
+            )
+            .await
+            {
+                Ok(sync_res) => {
+                    runtime_sync_job_id = Some(sync_res.job.job_id);
+                }
+                Err(sync_err) => {
+                    warnings.push(format!(
+                        "Dependency runtime berubah, tetapi sync otomatis gagal dimulai (cache model tetap aman): {sync_err}"
+                    ));
+                }
+            }
+        }
+    }
+
+    if updated_record.enabled {
+        refresh_or_mark_plugin_mcps(&state, &pid).await;
+    }
+
+    let _ = state.refresh_skills().await;
+    let skill_collisions = detect_skill_collisions(&state, &pid, &staged.skill_names).await;
+
+    Ok(PluginUpdateApplyResult {
+        plugin: updated_record.clone(),
+        previous_version: prev_record.version,
+        next_version: updated_record.version,
+        runtime_sync_triggered,
+        runtime_sync_job_id,
+        skill_collisions,
+        warnings,
+    })
 }
 
 pub(super) async fn refresh_or_mark_plugin_mcps(state: &AppState, plugin_id: &str) {
@@ -1157,6 +1750,11 @@ pub fn build_plugin_summaries_with_runtime(
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                 }),
+                source_subdir: p.source_subdir.clone(),
+                vault_id: p.vault_id.clone(),
+                pinned_tag: p.pinned_tag.clone(),
+                update_policy: normalize_update_policy(&p.update_policy).to_string(),
+                dev_override_path: p.dev_override_path.clone(),
             }
         })
         .collect()

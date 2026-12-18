@@ -150,6 +150,52 @@ pub struct PluginRuntimeSyncResult {
     pub cache_dir: String,
 }
 
+pub const CURRENT_PACK_API_VERSION: u32 = 1;
+pub const CURRENT_AIRLOCK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn default_plugin_update_policy() -> String {
+    "notify".to_string()
+}
+
+pub fn normalize_update_policy(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto",
+        "manual" => "manual",
+        _ => "notify",
+    }
+}
+
+fn default_vault_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginCompatibility {
+    #[serde(default)]
+    pub min_airlock_version: Option<String>,
+    #[serde(default)]
+    pub pack_api_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginCompatibilityStatus {
+    pub compatible: bool,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultSourceConfig {
+    pub id: String,
+    pub display_name: String,
+    pub registry_url: String,
+    #[serde(default = "default_vault_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_etag: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
     #[serde(default)]
@@ -170,6 +216,8 @@ pub struct PluginManifest {
     pub runtime: Option<PluginRuntimeManifest>,
     #[serde(default)]
     pub ui: Option<PluginUiManifest>,
+    #[serde(default)]
+    pub compatibility: Option<PluginCompatibility>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +303,18 @@ pub struct InstalledPluginRecord {
     pub enabled_extras: Vec<String>,
     #[serde(default)]
     pub runtime_status: String,
+    #[serde(default)]
+    pub source_subdir: Option<String>,
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    #[serde(default)]
+    pub vault_entry_id: Option<String>,
+    #[serde(default)]
+    pub pinned_tag: Option<String>,
+    #[serde(default = "default_plugin_update_policy")]
+    pub update_policy: String,
+    #[serde(default)]
+    pub dev_override_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,6 +351,11 @@ pub struct PluginSummary {
     pub ui_icon: Option<String>,
     pub ui_entry: Option<String>,
     pub ui_nav_group: Option<String>,
+    pub source_subdir: Option<String>,
+    pub vault_id: Option<String>,
+    pub pinned_tag: Option<String>,
+    pub update_policy: String,
+    pub dev_override_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -319,6 +384,25 @@ pub struct PluginInstallPreview {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub security_scan: Option<SecurityScanReport>,
+    pub compatibility: PluginCompatibilityStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillCollisionWarning {
+    pub skill_name: String,
+    pub shadowed_by_scope: String,
+    pub shadowed_by_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginUpdateApplyResult {
+    pub plugin: InstalledPluginRecord,
+    pub previous_version: String,
+    pub next_version: String,
+    pub runtime_sync_triggered: bool,
+    pub runtime_sync_job_id: Option<String>,
+    pub skill_collisions: Vec<SkillCollisionWarning>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -330,12 +414,18 @@ pub struct PluginStagingEntry {
     pub source_label: String,
     pub source_kind: String,
     pub source_ref: Option<String>,
+    pub source_subdir: Option<String>,
+    pub vault_id: Option<String>,
+    pub vault_entry_id: Option<String>,
+    pub pinned_tag: Option<String>,
+    pub update_policy_default: Option<String>,
     pub manifest: PluginManifest,
     pub manifest_sha256: String,
     pub mcp_server_keys: Vec<String>,
     pub skill_names: Vec<String>,
     pub required_secrets: Vec<String>,
     pub security_scan: Option<SecurityScanReport>,
+    pub compatibility: PluginCompatibilityStatus,
     pub created_at: Instant,
 }
 
@@ -569,6 +659,7 @@ pub(super) fn load_or_synthesize_manifest(dir: &Path) -> Result<(PluginManifest,
             pack: None,
             runtime: None,
             ui: None,
+            compatibility: None,
         },
         vec!["plugin.json tidak ditemukan — metadata nama/versi dibuat otomatis dari nama folder.".to_string()],
     ))
@@ -953,4 +1044,85 @@ pub(super) fn is_valid_env_var_name(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let core = trimmed
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = match parts.next() {
+        Some(p) => p.parse::<u64>().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn check_plugin_compatibility(
+    compat: Option<&PluginCompatibility>,
+    host_version: &str,
+    host_pack_api_version: u32,
+) -> PluginCompatibilityStatus {
+    let Some(compat) = compat else {
+        return PluginCompatibilityStatus {
+            compatible: true,
+            reasons: Vec::new(),
+        };
+    };
+
+    let mut reasons = Vec::new();
+
+    if let Some(min_ver_raw) = compat
+        .min_airlock_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match (
+            parse_semver_triplet(min_ver_raw),
+            parse_semver_triplet(host_version),
+        ) {
+            (Some(min_v), Some(host_v)) => {
+                if host_v < min_v {
+                    reasons.push(format!(
+                        "Requires Airlock >= {min_ver_raw} (current host: {host_version})"
+                    ));
+                }
+            }
+            (None, _) => {
+                reasons.push(format!(
+                    "Invalid min_airlock_version '{min_ver_raw}' in plugin compatibility metadata"
+                ));
+            }
+            (_, None) => {
+                reasons.push(format!(
+                    "Unable to parse host Airlock version '{host_version}'"
+                ));
+            }
+        }
+    }
+
+    if let Some(req_api) = compat.pack_api_version {
+        if req_api == 0 || req_api > host_pack_api_version {
+            reasons.push(format!(
+                "Requires Pack API v{req_api} (current host supports up to v{host_pack_api_version})"
+            ));
+        }
+    }
+
+    PluginCompatibilityStatus {
+        compatible: reasons.is_empty(),
+        reasons,
+    }
 }

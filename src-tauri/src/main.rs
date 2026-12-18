@@ -171,6 +171,23 @@ fn main() {
                 }
             });
 
+            // Lightweight startup Vault update check (delayed 5s, non-blocking, ETag-cached)
+            let state_for_vault = state_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let has_enabled_vault = {
+                    let cfg = state_for_vault.config.read().await;
+                    cfg.vault_sources.iter().any(|v| v.enabled)
+                };
+                if has_enabled_vault {
+                    let report =
+                        plugins::check_and_apply_vault_updates(state_for_vault.clone(), true).await;
+                    if report.items.iter().any(|i| i.action == "auto_updated") {
+                        state_for_vault.emit_dashboard().await;
+                    }
+                }
+            });
+
             // System Tray setup
             let toggle_item =
                 MenuItem::with_id(app, "toggle_server", "Toggle MCP Server", true, None::<&str>)?;
@@ -345,6 +362,15 @@ fn main() {
             commands::plugins::scan_plugin_or_skills,
             commands::plugins::run_plugin_doctor,
             commands::plugins::update_plugin_preview,
+            commands::plugins::apply_plugin_update,
+            commands::plugins::check_vault_updates,
+            commands::plugins::list_vault_catalog,
+            commands::plugins::refresh_vaults,
+            commands::plugins::install_from_vault,
+            commands::plugins::set_plugin_update_policy,
+            commands::plugins::set_plugin_dev_override,
+            commands::plugins::upsert_vault_source,
+            commands::plugins::remove_vault_source,
             commands::bridge::check_for_updates,
             commands::bridge::download_and_verify_update,
             commands::bridge::launch_verified_update,

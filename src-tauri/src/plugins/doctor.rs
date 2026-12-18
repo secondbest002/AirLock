@@ -1,4 +1,4 @@
-use super::install::inspect_plugin_source;
+use super::install::{inspect_plugin_source_pinned, PluginSourcePin};
 use super::manifest::*;
 use crate::mcp_hub::sanitize_namespace;
 use crate::plugin_scanner::{
@@ -625,6 +625,15 @@ pub async fn preview_plugin_update(
     state: &AppState,
     plugin_id: &str,
 ) -> Result<PluginUpdatePreview, String> {
+    preview_plugin_update_pinned(state, plugin_id, None, None).await
+}
+
+pub async fn preview_plugin_update_pinned(
+    state: &AppState,
+    plugin_id: &str,
+    target_tag: Option<&str>,
+    expected_commit_sha: Option<&str>,
+) -> Result<PluginUpdatePreview, String> {
     let plugin = {
         let cfg = state.config.read().await;
         cfg.installed_plugins
@@ -647,7 +656,21 @@ pub async fn preview_plugin_update(
         })?;
     let validated_url = validate_git_url(git_url)?;
 
-    let preview = inspect_plugin_source(state, "git", &validated_url, None).await?;
+    let pin = PluginSourcePin {
+        git_tag: target_tag,
+        expected_commit_sha,
+        vault_id: plugin.vault_id.as_deref(),
+        vault_entry_id: plugin.vault_entry_id.as_deref(),
+        update_policy_default: Some(plugin.update_policy.as_str()),
+    };
+    let preview = inspect_plugin_source_pinned(
+        state,
+        "git",
+        &validated_url,
+        plugin.source_subdir.as_deref(),
+        pin,
+    )
+    .await?;
 
     let (staged_dir, next_ref) = {
         let guard = state.plugin_staging.read().await;

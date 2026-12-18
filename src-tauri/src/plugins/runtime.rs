@@ -4,6 +4,7 @@ use crate::security::resolve_jailed_path;
 use crate::state::AppState;
 use crate::workspace::clean_path_string;
 use chrono::Local;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,9 +39,6 @@ fn dir_size_bytes(path: &Path) -> u64 {
 }
 
 pub(super) fn remove_dir_jailed(root: &Path, target: &Path) -> Result<(), String> {
-    if target == root || !target.starts_with(root) {
-        return Err("Target direktori berada di luar root terisolasi plugin.".to_string());
-    }
     if !target.exists() {
         return Ok(());
     }
@@ -105,6 +103,50 @@ pub(super) struct UvSyncSpec {
     pub env: Vec<(String, String)>,
     pub validated_extras: Vec<String>,
     pub plugin_name: String,
+}
+
+/// Computes a deterministic SHA-256 fingerprint over a plugin's dependency manifests
+/// (`pyproject.toml`, `uv.lock`, `requirements.txt`, `package-lock.json`) so transactional updates
+/// only re-run `uv sync` when dependencies actually changed — preserving multi-GB model caches.
+pub fn compute_runtime_deps_fingerprint(
+    install_dir: &Path,
+    runtime: Option<&PluginRuntimeManifest>,
+) -> Option<String> {
+    let rt = runtime?;
+    let proj_rel = rt.project_dir.trim();
+    let project_dir = if proj_rel.is_empty() || proj_rel == "." {
+        install_dir.to_path_buf()
+    } else {
+        resolve_jailed_path(install_dir, proj_rel).ok()?
+    };
+    if !project_dir.is_dir() {
+        return None;
+    }
+
+    const DEP_FILES: [&str; 4] = [
+        "pyproject.toml",
+        "uv.lock",
+        "requirements.txt",
+        "package-lock.json",
+    ];
+    let mut hasher = Sha256::new();
+    let mut matched = 0usize;
+    for filename in DEP_FILES {
+        let p = project_dir.join(filename);
+        if let Ok(bytes) = fs::read(&p) {
+            hasher.update(filename.as_bytes());
+            hasher.update(b"\0");
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+            hasher.update(b"\n");
+            matched += 1;
+        }
+    }
+    if matched == 0 {
+        None
+    } else {
+        Some(format!("{:x}", hasher.finalize()))
+    }
 }
 
 pub(super) async fn build_uv_sync_spec(
