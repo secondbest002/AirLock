@@ -693,12 +693,19 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             })
         }
         "tools/list" => {
-            let (merged_tools, _) = build_effective_tools_list(state, &ctx).await;
+            let (mut merged_tools, _) = build_effective_tools_list(state, &ctx).await;
+            merged_tools.sort_by(|a, b| {
+                let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                an.cmp(bn)
+            });
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
                 "result": {
                     "tools": merged_tools,
+                    "ttlMs": 60000,
+                    "cacheScope": "private",
                     "_meta": { "cacheControl": { "type": "ephemeral" } }
                 }
             })
@@ -1102,8 +1109,38 @@ pub(crate) async fn handle_single_rpc_with_request_context(
                 Ok(id) => id,
                 Err(resp) => return Some(resp),
             };
+            let is_2026 = params
+                .get("_meta")
+                .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+                .and_then(|v| v.as_str())
+                == Some("2026-07-28");
             match state.mcp_tasks.get_task(task_id, pinned_ws).await {
-                Ok(info) => json!({ "jsonrpc": "2.0", "id": rpc_id, "result": info }),
+                Ok(info) => {
+                    let payload = if is_2026 {
+                        info.to_2026_json()
+                    } else {
+                        serde_json::to_value(info).unwrap_or(Value::Null)
+                    };
+                    json!({ "jsonrpc": "2.0", "id": rpc_id, "result": payload })
+                }
+                Err((code, message)) => json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": code, "message": message } }),
+            }
+        }
+        "tasks/update" => {
+            let task_id = match require_task_id(&params, &rpc_id) {
+                Ok(id) => id,
+                Err(resp) => return Some(resp),
+            };
+            let status_msg = params
+                .get("statusMessage")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            match state
+                .mcp_tasks
+                .update_task(task_id, pinned_ws, status_msg)
+                .await
+            {
+                Ok(info) => json!({ "jsonrpc": "2.0", "id": rpc_id, "result": info.to_2026_json() }),
                 Err((code, message)) => json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": code, "message": message } }),
             }
         }
@@ -1129,6 +1166,21 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             }
         }
         "tasks/list" => {
+            let is_strict_2026 = params
+                .get("_meta")
+                .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+                .and_then(|v| v.as_str())
+                == Some("2026-07-28");
+            if is_strict_2026 {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": -32601,
+                        "message": "Method 'tasks/list' is removed in MCP 2026-07-28 to prevent cross-caller taskId disclosure."
+                    }
+                }));
+            }
             let cursor = params.get("cursor").and_then(|v| v.as_str());
             match state.mcp_tasks.list_tasks(cursor, pinned_ws).await {
                 Ok(res) => json!({ "jsonrpc": "2.0", "id": rpc_id, "result": res }),

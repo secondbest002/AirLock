@@ -48,6 +48,16 @@ impl McpTaskStatus {
             Self::Cancelled => "cancelled",
         }
     }
+
+    pub fn from_db_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "working" => Self::Working,
+            "input_required" => Self::InputRequired,
+            "completed" => Self::Completed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Failed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +76,26 @@ pub struct McpTaskInfo {
     pub poll_interval: Option<u64>,
 }
 
+impl McpTaskInfo {
+    /// Serialize using MCP `2026-07-28` (`io.modelcontextprotocol/tasks`) field names.
+    pub fn to_2026_json(&self) -> Value {
+        let mut obj = json!({
+            "taskId": self.task_id,
+            "status": self.status.as_str(),
+            "createdAt": self.created_at,
+            "lastUpdatedAt": self.last_updated_at,
+            "ttlMs": self.ttl,
+        });
+        if let Some(ref msg) = self.status_message {
+            obj["statusMessage"] = json!(msg);
+        }
+        if let Some(poll) = self.poll_interval {
+            obj["pollIntervalMs"] = json!(poll);
+        }
+        obj
+    }
+}
+
 struct McpTaskEntry {
     info: McpTaskInfo,
     created_order: u64,
@@ -81,6 +111,7 @@ struct McpTaskEntry {
 pub struct McpTaskManager {
     tasks: Arc<RwLock<HashMap<String, McpTaskEntry>>>,
     seq: AtomicU64,
+    sqlite_path: Arc<RwLock<Option<std::path::PathBuf>>>,
 }
 
 impl Default for McpTaskManager {
@@ -88,8 +119,30 @@ impl Default for McpTaskManager {
         Self {
             tasks: Arc::new(RwLock::new(HashMap::new())),
             seq: AtomicU64::new(1),
+            sqlite_path: Arc::new(RwLock::new(None)),
         }
     }
+}
+
+fn init_tasks_sqlite_schema(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE IF NOT EXISTS mcp_tasks (
+             task_id TEXT PRIMARY KEY,
+             pinned_workspace TEXT,
+             status TEXT NOT NULL,
+             status_message TEXT,
+             linked_job_id TEXT,
+             result_json TEXT,
+             error_code INTEGER,
+             error_msg TEXT,
+             ttl_ms INTEGER NOT NULL,
+             poll_interval_ms INTEGER,
+             created_at TEXT NOT NULL,
+             last_updated_at TEXT NOT NULL,
+             created_order INTEGER NOT NULL DEFAULT 0
+         );",
+    )
 }
 
 impl McpTaskManager {
@@ -347,6 +400,258 @@ impl McpTaskManager {
             .ok_or_else(|| (-32602, format!("Task '{}' tidak ditemukan.", task_id)))?;
         Self::verify_scope(entry, pinned_ws)?;
         Ok(entry.info.clone())
+    }
+
+    /// Enable durable SQLite persistence (WAL mode) and reconcile orphaned non-terminal
+    /// tasks left behind by a prior AirLock restart into `failed`.
+    pub async fn configure_sqlite_and_reconcile(
+        &self,
+        db_path: std::path::PathBuf,
+    ) -> Result<usize, String> {
+        if let Some(parent) = db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = rusqlite::Connection::open(&db_path)
+            .map_err(|e| format!("Failed opening mcp_tasks SQLite db: {e}"))?;
+        init_tasks_sqlite_schema(&conn)
+            .map_err(|e| format!("Failed initializing mcp_tasks schema: {e}"))?;
+
+        let now_ts = AppState::now_timestamp();
+        let mut reconciled_count = 0usize;
+        let mut loaded_entries = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_id, pinned_workspace, status, status_message, linked_job_id,
+                            result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                            created_at, last_updated_at, created_order
+                     FROM mcp_tasks",
+                )
+                .map_err(|e| format!("Failed preparing mcp_tasks query: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let task_id: String = row.get(0)?;
+                    let pinned_workspace: Option<String> = row.get(1)?;
+                    let raw_status: String = row.get(2)?;
+                    let status_message: Option<String> = row.get(3)?;
+                    let linked_job_id: Option<String> = row.get(4)?;
+                    let result_json: Option<String> = row.get(5)?;
+                    let error_code: Option<i64> = row.get(6)?;
+                    let error_msg: Option<String> = row.get(7)?;
+                    let ttl_ms: i64 = row.get(8)?;
+                    let poll_interval_ms: Option<i64> = row.get(9)?;
+                    let created_at: String = row.get(10)?;
+                    let last_updated_at: String = row.get(11)?;
+                    let created_order: i64 = row.get(12)?;
+                    Ok((
+                        task_id,
+                        pinned_workspace,
+                        raw_status,
+                        status_message,
+                        linked_job_id,
+                        result_json,
+                        error_code,
+                        error_msg,
+                        ttl_ms,
+                        poll_interval_ms,
+                        created_at,
+                        last_updated_at,
+                        created_order,
+                    ))
+                })
+                .map_err(|e| format!("Failed querying mcp_tasks: {e}"))?;
+
+            for row in rows.flatten() {
+                let (
+                    task_id,
+                    pinned_workspace,
+                    raw_status,
+                    mut status_message,
+                    linked_job_id,
+                    result_json,
+                    mut error_code,
+                    mut error_msg,
+                    ttl_ms,
+                    poll_interval_ms,
+                    created_at,
+                    mut last_updated_at,
+                    created_order,
+                ) = row;
+                let mut status = McpTaskStatus::from_db_str(&raw_status);
+                if !status.is_terminal() {
+                    status = McpTaskStatus::Failed;
+                    status_message = Some("Interrupted by AirLock restart".to_string());
+                    error_code = Some(-32000);
+                    error_msg = Some("Task was interrupted by an AirLock restart.".to_string());
+                    last_updated_at = now_ts.clone();
+                    reconciled_count += 1;
+                }
+                let result_payload =
+                    result_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                let error_payload = error_code.zip(error_msg);
+                loaded_entries.push((
+                    task_id.clone(),
+                    McpTaskInfo {
+                        task_id,
+                        status,
+                        status_message,
+                        created_at,
+                        last_updated_at,
+                        ttl: ttl_ms.max(0) as u64,
+                        poll_interval: poll_interval_ms.map(|v| v.max(0) as u64),
+                    },
+                    created_order.max(0) as u64,
+                    pinned_workspace,
+                    linked_job_id,
+                    result_payload,
+                    error_payload,
+                ));
+            }
+        }
+
+        if reconciled_count > 0 {
+            let _ = conn.execute(
+                "UPDATE mcp_tasks
+                 SET status = 'failed',
+                     status_message = 'Interrupted by AirLock restart',
+                     error_code = -32000,
+                     error_msg = 'Task was interrupted by an AirLock restart.',
+                     last_updated_at = ?1
+                 WHERE status IN ('working', 'input_required')",
+                rusqlite::params![now_ts],
+            );
+        }
+
+        *self.sqlite_path.write().await = Some(db_path);
+        let mut max_order = 0u64;
+        let mut guard = self.tasks.write().await;
+        for (task_id, info, order, pinned_workspace, linked_job_id, result_payload, error_payload) in
+            loaded_entries
+        {
+            max_order = max_order.max(order);
+            let (status_tx, _rx) = watch::channel(info.status);
+            guard.insert(
+                task_id,
+                McpTaskEntry {
+                    info,
+                    created_order: order,
+                    pinned_workspace,
+                    linked_job_id,
+                    result_payload,
+                    error_payload,
+                    updated_instant: Instant::now(),
+                    status_tx,
+                    abort_handle: None,
+                },
+            );
+        }
+        if max_order > 0 {
+            self.seq.fetch_max(max_order + 1, Ordering::Relaxed);
+        }
+        Ok(reconciled_count)
+    }
+
+    pub async fn persist_task_snapshot(&self, task_id: &str) {
+        let Some(db_path) = self.sqlite_path.read().await.clone() else {
+            return;
+        };
+        let snapshot = {
+            let guard = self.tasks.read().await;
+            guard.get(task_id).map(|e| {
+                (
+                    e.info.clone(),
+                    e.created_order,
+                    e.pinned_workspace.clone(),
+                    e.linked_job_id.clone(),
+                    e.result_payload
+                        .as_ref()
+                        .and_then(|v| serde_json::to_string(v).ok()),
+                    e.error_payload.clone(),
+                )
+            })
+        };
+        let Some((info, created_order, pinned_workspace, linked_job_id, result_json, error_payload)) =
+            snapshot
+        else {
+            return;
+        };
+        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+            let _ = init_tasks_sqlite_schema(&conn);
+            let (err_code, err_msg) = match error_payload {
+                Some((c, m)) => (Some(c), Some(m)),
+                None => (None, None),
+            };
+            let _ = conn.execute(
+                "INSERT INTO mcp_tasks (
+                     task_id, pinned_workspace, status, status_message, linked_job_id,
+                     result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                     created_at, last_updated_at, created_order
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(task_id) DO UPDATE SET
+                     status = excluded.status,
+                     status_message = excluded.status_message,
+                     linked_job_id = excluded.linked_job_id,
+                     result_json = excluded.result_json,
+                     error_code = excluded.error_code,
+                     error_msg = excluded.error_msg,
+                     last_updated_at = excluded.last_updated_at",
+                rusqlite::params![
+                    info.task_id,
+                    pinned_workspace,
+                    info.status.as_str(),
+                    info.status_message,
+                    linked_job_id,
+                    result_json,
+                    err_code,
+                    err_msg,
+                    info.ttl as i64,
+                    info.poll_interval.map(|v| v as i64),
+                    info.created_at,
+                    info.last_updated_at,
+                    created_order as i64,
+                ],
+            );
+        }
+    }
+
+    /// MCP `2026-07-28` `tasks/update` handler for MRTR (`input_required` -> `working`).
+    pub async fn update_task(
+        &self,
+        task_id: &str,
+        pinned_ws: Option<&str>,
+        status_message: Option<String>,
+    ) -> Result<McpTaskInfo, (i64, String)> {
+        let updated = {
+            let mut guard = self.tasks.write().await;
+            let entry = guard
+                .get_mut(task_id)
+                .ok_or_else(|| (-32602, format!("Task '{}' tidak ditemukan.", task_id)))?;
+            Self::verify_scope(entry, pinned_ws)?;
+            if entry.info.status.is_terminal() {
+                return Err((
+                    -32602,
+                    format!(
+                        "Cannot update task '{}' in terminal status '{}'.",
+                        task_id,
+                        entry.info.status.as_str()
+                    ),
+                ));
+            }
+            if entry.info.status == McpTaskStatus::InputRequired {
+                entry.info.status = McpTaskStatus::Working;
+                let _ = entry.status_tx.send(McpTaskStatus::Working);
+            }
+            entry.info.status_message = Some(
+                status_message
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Input received; resuming task".to_string()),
+            );
+            entry.info.last_updated_at = AppState::now_timestamp();
+            entry.updated_instant = Instant::now();
+            entry.info.clone()
+        };
+        self.persist_task_snapshot(task_id).await;
+        Ok(updated)
     }
 
     pub async fn list_tasks(
@@ -690,6 +995,71 @@ mod tests {
         assert_eq!(cancel_resp["result"]["status"], "cancelled");
 
         jobs::stop_all_jobs(&state).await;
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_tasks_sqlite_reconcile_and_2026_update() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_tasks_sqlite_2026_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("mcp_tasks.sqlite");
+
+        // Seed an orphaned non-terminal task directly in SQLite to simulate a crash/restart
+        let mgr = McpTaskManager::default();
+        mgr.configure_sqlite_and_reconcile(db_path.clone())
+            .await
+            .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO mcp_tasks (
+                     task_id, pinned_workspace, status, status_message, linked_job_id,
+                     result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                     created_at, last_updated_at, created_order
+                 ) VALUES ('orphan-1', 'ws-a', 'working', 'running', NULL,
+                           NULL, NULL, NULL, 60000, 1000, '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO mcp_tasks (
+                     task_id, pinned_workspace, status, status_message, linked_job_id,
+                     result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                     created_at, last_updated_at, created_order
+                 ) VALUES ('await-1', 'ws-a', 'input_required', 'need confirmation', NULL,
+                           NULL, NULL, NULL, 60000, 500, '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z', 2)",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Restarted manager must reconcile non-terminal rows cleanly into failed
+        let mgr_after = McpTaskManager::default();
+        let reconciled = mgr_after
+            .configure_sqlite_and_reconcile(db_path.clone())
+            .await
+            .unwrap();
+        assert_eq!(reconciled, 2);
+        let orphan = mgr_after.get_task("orphan-1", Some("ws-a")).await.unwrap();
+        assert_eq!(orphan.status, McpTaskStatus::Failed);
+        let v2026 = orphan.to_2026_json();
+        assert_eq!(v2026["ttlMs"], 60000);
+        assert_eq!(v2026["pollIntervalMs"], 1000);
+
+        // Now test update_task transition InputRequired -> Working
+        {
+            let mut guard = mgr_after.tasks.write().await;
+            let entry = guard.get_mut("await-1").unwrap();
+            entry.info.status = McpTaskStatus::InputRequired;
+        }
+        let updated = mgr_after
+            .update_task("await-1", Some("ws-a"), Some("Approved".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(updated.status, McpTaskStatus::Working);
+        assert_eq!(updated.status_message.as_deref(), Some("Approved"));
+
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
