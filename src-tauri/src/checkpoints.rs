@@ -684,6 +684,7 @@ fn maybe_draft_skill_from_verified_checkpoint(
         if slug.is_empty()
             || slug.eq_ignore_ascii_case(crate::skills::BUILTIN_WORKFLOW_SKILL_NAME)
             || slug.eq_ignore_ascii_case(crate::skills::BUILTIN_TASK_WORKFLOW_SKILL_NAME)
+            || slug.eq_ignore_ascii_case(crate::skills::BUILTIN_UNIFIED_WORKFLOW_SKILL_NAME)
             || blocked_slugs.contains(&slug.to_ascii_lowercase())
         {
             continue;

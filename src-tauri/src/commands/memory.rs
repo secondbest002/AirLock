@@ -1,7 +1,10 @@
 use crate::memory_store::{MemoryRecord, MemoryStore, SkillDraftRecord};
 use crate::plugin_scanner::{self, InstallPolicyDecision};
 use crate::security::resolve_jailed_path;
-use crate::skills::{self, BUILTIN_TASK_WORKFLOW_SKILL_NAME, BUILTIN_WORKFLOW_SKILL_NAME};
+use crate::skills::{
+    self, BUILTIN_TASK_WORKFLOW_SKILL_NAME, BUILTIN_UNIFIED_WORKFLOW_SKILL_NAME,
+    BUILTIN_WORKFLOW_SKILL_NAME,
+};
 use crate::state::{AppState, AuditEntry};
 use crate::verification_ledger::{VerificationEntry, VerificationLedger};
 use std::fs;
@@ -15,6 +18,7 @@ fn is_builtin_skill_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.eq_ignore_ascii_case(BUILTIN_WORKFLOW_SKILL_NAME)
         || trimmed.eq_ignore_ascii_case(BUILTIN_TASK_WORKFLOW_SKILL_NAME)
+        || trimmed.eq_ignore_ascii_case(BUILTIN_UNIFIED_WORKFLOW_SKILL_NAME)
 }
 
 fn build_promoted_skill_slug(trigger_pattern: &str, fallback_id: &str) -> String {
