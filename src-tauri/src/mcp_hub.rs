@@ -1653,6 +1653,39 @@ pub fn detect_tool_schema_drift(pinned_hash: &str, tool: &Value) -> bool {
     !pinned.eq_ignore_ascii_case(&compute_tool_schema_hash(tool))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchemaDriftOutcome {
+    Allow,
+    DriftDetected {
+        tool_name: String,
+        pinned_hash: String,
+        current_hash: String,
+    },
+}
+
+/// Fail-closed gate for anti-rug-pull (`MCP03`) pinning: returns `DriftDetected`
+/// whenever a tool with a pinned SHA-256 hash mutates its canonical name, description,
+/// or inputSchema, allowing callers to block execution and ask for user re-approval.
+pub fn evaluate_schema_drift_gate(pinned_hash: Option<&str>, tool: &Value) -> SchemaDriftOutcome {
+    let Some(pinned) = pinned_hash.map(str::trim).filter(|s| !s.is_empty()) else {
+        return SchemaDriftOutcome::Allow;
+    };
+    let current_hash = compute_tool_schema_hash(tool);
+    if pinned.eq_ignore_ascii_case(&current_hash) {
+        SchemaDriftOutcome::Allow
+    } else {
+        SchemaDriftOutcome::DriftDetected {
+            tool_name: tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            pinned_hash: pinned.to_string(),
+            current_hash,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2405,5 +2438,14 @@ rl.on("line", (line) => {
             }
         });
         assert!(detect_tool_schema_drift(&h1, &mutated_schema));
+        assert_eq!(evaluate_schema_drift_gate(None, &mutated_schema), SchemaDriftOutcome::Allow);
+        assert_eq!(
+            evaluate_schema_drift_gate(Some(&h1), &base_tool),
+            SchemaDriftOutcome::Allow
+        );
+        assert!(matches!(
+            evaluate_schema_drift_gate(Some(&h1), &poisoned_desc),
+            SchemaDriftOutcome::DriftDetected { .. }
+        ));
     }
 }

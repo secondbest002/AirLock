@@ -24,6 +24,9 @@ where
     CURRENT_MCP_TASK_ID.scope(task_id, fut).await
 }
 
+pub const MAX_PERSISTED_TASKS: usize = 256;
+pub const TASK_RETENTION_DAYS: i64 = 14;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum McpTaskStatus {
@@ -548,7 +551,96 @@ impl McpTaskManager {
         if max_order > 0 {
             self.seq.fetch_max(max_order + 1, Ordering::Relaxed);
         }
+        drop(guard);
+        let _ = self
+            .prune_sqlite_tasks(TASK_RETENTION_DAYS, MAX_PERSISTED_TASKS)
+            .await;
         Ok(reconciled_count)
+    }
+
+    /// Prune old terminal tasks (`completed`, `failed`, `cancelled`) beyond `retention_days`
+    /// or `max_rows` from both SQLite and the in-memory map while preserving active tasks.
+    pub async fn prune_sqlite_tasks(
+        &self,
+        retention_days: i64,
+        max_rows: usize,
+    ) -> Result<usize, String> {
+        let Some(db_path) = self.sqlite_path.read().await.clone() else {
+            return Ok(0);
+        };
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(retention_days.max(0));
+        let conn = rusqlite::Connection::open(&db_path)
+            .map_err(|e| format!("Failed opening mcp_tasks SQLite db for prune: {e}"))?;
+        let mut pruned_ids = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_id, last_updated_at FROM mcp_tasks
+                     WHERE status IN ('completed', 'failed', 'cancelled')",
+                )
+                .map_err(|e| format!("Failed preparing mcp_tasks retention query: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| format!("Failed querying expired mcp_tasks: {e}"))?;
+            for (id, updated_at) in rows.flatten() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&updated_at) {
+                    if dt.with_timezone(&chrono::Utc) < cutoff {
+                        pruned_ids.push(id);
+                    }
+                }
+            }
+        }
+        for id in &pruned_ids {
+            let _ = conn.execute(
+                "DELETE FROM mcp_tasks WHERE task_id = ?1",
+                rusqlite::params![id],
+            );
+        }
+
+        // Enforce max_rows cap over remaining terminal rows (oldest created_order first).
+        let terminal_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM mcp_tasks
+                 WHERE status IN ('completed', 'failed', 'cancelled')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let overflow = (terminal_count.max(0) as usize).saturating_sub(max_rows);
+        if overflow > 0 {
+            let mut overflow_ids = Vec::new();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_id FROM mcp_tasks
+                     WHERE status IN ('completed', 'failed', 'cancelled')
+                     ORDER BY created_order ASC
+                     LIMIT ?1",
+                )
+                .map_err(|e| format!("Failed preparing mcp_tasks overflow query: {e}"))?;
+            let rows = stmt
+                .query_map(rusqlite::params![overflow as i64], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("Failed querying overflow mcp_tasks: {e}"))?;
+            for id in rows.flatten() {
+                overflow_ids.push(id);
+            }
+            for id in overflow_ids {
+                let _ = conn.execute(
+                    "DELETE FROM mcp_tasks WHERE task_id = ?1",
+                    rusqlite::params![id],
+                );
+                pruned_ids.push(id);
+            }
+        }
+
+        if !pruned_ids.is_empty() {
+            let mut guard = self.tasks.write().await;
+            for id in &pruned_ids {
+                guard.remove(id);
+            }
+        }
+        Ok(pruned_ids.len())
     }
 
     pub async fn persist_task_snapshot(&self, task_id: &str) {
@@ -1059,6 +1151,47 @@ mod tests {
             .unwrap();
         assert_eq!(updated.status, McpTaskStatus::Working);
         assert_eq!(updated.status_message.as_deref(), Some("Approved"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_tasks_sqlite_prunes_old_terminal_keeps_fresh() {
+        let temp_dir = std::env::temp_dir().join("smart_mcp_tasks_retention_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("tasks.sqlite");
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            init_tasks_sqlite_schema(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO mcp_tasks (
+                     task_id, pinned_workspace, status, status_message, linked_job_id,
+                     result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                     created_at, last_updated_at, created_order
+                 ) VALUES ('old-done', 'ws-a', 'completed', 'done', NULL,
+                           NULL, NULL, NULL, 60000, 500, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', 1)",
+                [],
+            )
+            .unwrap();
+            let now_rfc = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO mcp_tasks (
+                     task_id, pinned_workspace, status, status_message, linked_job_id,
+                     result_json, error_code, error_msg, ttl_ms, poll_interval_ms,
+                     created_at, last_updated_at, created_order
+                 ) VALUES ('fresh-done', 'ws-a', 'completed', 'done', NULL,
+                           NULL, NULL, NULL, 60000, 500, ?1, ?1, 2)",
+                rusqlite::params![now_rfc],
+            )
+            .unwrap();
+        }
+
+        let mgr = McpTaskManager::default();
+        let _ = mgr.configure_sqlite_and_reconcile(db_path.clone()).await.unwrap();
+        assert!(mgr.get_task("old-done", Some("ws-a")).await.is_err());
+        assert!(mgr.get_task("fresh-done", Some("ws-a")).await.is_ok());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
