@@ -1010,7 +1010,7 @@ mod tests {
 
         let prm = prompts_list_for_context(&state, None).await;
         let arr = prm.as_array().unwrap();
-        assert_eq!(arr.len(), 7);
+        assert_eq!(arr.len(), 8);
         assert!(arr.iter().any(|p| p["name"] == "skill:demo-skill"));
         assert!(arr
             .iter()
@@ -1018,6 +1018,9 @@ mod tests {
         assert!(arr
             .iter()
             .any(|p| p["name"] == "skill:airlock-task-workflow"));
+        assert!(arr
+            .iter()
+            .any(|p| p["name"] == "skill:airlock-unified-workflow"));
 
         let loaded = get_prompt_with_context(
             &state,

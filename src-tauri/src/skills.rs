@@ -1070,6 +1070,26 @@ Operate in autonomous milestone mode: complete one full deliverable or verificat
 4. At milestone completion, save `session_checkpoint(op="save", stage="implement", ...)` to refresh `.airlock/HANDOFF.md`.
 "#;
 
+pub const BUILTIN_UNIFIED_WORKFLOW_SKILL_NAME: &str = "airlock-unified-workflow";
+
+const BUILTIN_UNIFIED_WORKFLOW_SKILL_DESC: &str = "Adaptive unified workflow for Gemini Agent continuous sessions (Chat + Task merged without mode toggles): detects intent (inspect, blueprint, implement, handoff) from the task and checkpoint state, isolates parallel mutating work via task_id scope, enforces verification gates, and saves checkpoints.";
+
+const BUILTIN_UNIFIED_WORKFLOW_SKILL_BODY: &str = r#"# Airlock Unified Workflow (Gemini Agent / Continuous Session)
+
+Use this adaptive playbook inside unified Chat + Task sessions where no UI mode toggle exists. Switch behavior by explicit intent and `session_checkpoint` state rather than global session mode.
+
+## Intent Routing
+- **Quick read / Q&A (`inspect`)**: Call `batch_inspect` or targeted read-only tools directly. Do not mutate files, create blueprints, or trigger unrequested checkpoints.
+- **Architecture & planning (`blueprint`)**: Load relevant domain/architecture skills, verify live symbols via `batch_inspect` + `lsp_query`, write complete blueprint(s) under `.gemini/Blueprints/`, then save `session_checkpoint(op="save", stage="blueprint", ...)`.
+- **Implementation & verification (`implement`)**: Run a pre-flight `batch_inspect` against live files, apply atomic edits via `multi_surgical_edit`, run required CI/verification gates (`GEMINI.md`), and save `session_checkpoint(op="save", stage="implement", ...)` at milestone completion.
+- **Handoff (`handoff`)**: Save `session_checkpoint(op="save", ...)` and return `WEBMCP_NEXT_SESSION_PROMPT` + `ANTIGRAVITY_HANDOFF_PROMPT` verbatim when pausing across sessions.
+
+## Concurrency & Security Invariants
+- Keep concurrent mutating tasks isolated by explicit `task_id` scope (and `git worktree` per task when editing the same repo concurrently).
+- Respect `ToolAnnotations` as UX hints only — rely on AirLock's path jailing, command filters, defaults-to-dangerous gating, and schema hash pinning (`MCP03`).
+- Legacy playbooks `airlock-blueprint-workflow` and `airlock-task-workflow` remain available as compatibility aliases during transition.
+"#;
+
 fn make_builtin_skill_entry(
     name: &str,
     description: &str,
@@ -1117,6 +1137,12 @@ pub fn builtin_skills(disabled_norm: &HashSet<String>) -> Vec<SkillEntry> {
             BUILTIN_TASK_WORKFLOW_SKILL_NAME,
             BUILTIN_TASK_WORKFLOW_SKILL_DESC,
             BUILTIN_TASK_WORKFLOW_SKILL_BODY,
+            disabled_norm,
+        ),
+        make_builtin_skill_entry(
+            BUILTIN_UNIFIED_WORKFLOW_SKILL_NAME,
+            BUILTIN_UNIFIED_WORKFLOW_SKILL_DESC,
+            BUILTIN_UNIFIED_WORKFLOW_SKILL_BODY,
             disabled_norm,
         ),
     ]
