@@ -568,32 +568,34 @@ impl McpTaskManager {
         let Some(db_path) = self.sqlite_path.read().await.clone() else {
             return Ok(0);
         };
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(retention_days.max(0)))
-            .to_rfc3339();
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(retention_days.max(0));
         let conn = rusqlite::Connection::open(&db_path)
             .map_err(|e| format!("Failed opening mcp_tasks SQLite db for prune: {e}"))?;
         let mut pruned_ids = Vec::new();
         {
             let mut stmt = conn
                 .prepare(
-                    "SELECT task_id FROM mcp_tasks
-                     WHERE status IN ('completed', 'failed', 'cancelled')
-                       AND last_updated_at < ?1",
+                    "SELECT task_id, last_updated_at FROM mcp_tasks
+                     WHERE status IN ('completed', 'failed', 'cancelled')",
                 )
                 .map_err(|e| format!("Failed preparing mcp_tasks retention query: {e}"))?;
             let rows = stmt
-                .query_map(rusqlite::params![cutoff], |row| row.get::<_, String>(0))
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
                 .map_err(|e| format!("Failed querying expired mcp_tasks: {e}"))?;
-            for id in rows.flatten() {
-                pruned_ids.push(id);
+            for (id, updated_at) in rows.flatten() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&updated_at) {
+                    if dt.with_timezone(&chrono::Utc) < cutoff {
+                        pruned_ids.push(id);
+                    }
+                }
             }
         }
-        if !pruned_ids.is_empty() {
+        for id in &pruned_ids {
             let _ = conn.execute(
-                "DELETE FROM mcp_tasks
-                 WHERE status IN ('completed', 'failed', 'cancelled')
-                   AND last_updated_at < ?1",
-                rusqlite::params![cutoff],
+                "DELETE FROM mcp_tasks WHERE task_id = ?1",
+                rusqlite::params![id],
             );
         }
 
