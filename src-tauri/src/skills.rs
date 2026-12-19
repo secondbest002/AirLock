@@ -1001,7 +1001,7 @@ pub fn discover_skills_with_options(
 
 pub const BUILTIN_WORKFLOW_SKILL_NAME: &str = "airlock-blueprint-workflow";
 
-const BUILTIN_WORKFLOW_SKILL_DESC: &str = "Structured multi-turn WebMCP & Antigravity workflow: (1) multi-turn inspect with relevant skills, (2) max 1 blueprint per turn in .gemini/blueprints/, (3) save stage-aware checkpoint with dual WebMCP + Antigravity handoff prompts, (4) self-pacing implementation (pre-flight checkup, 1 phase/turn) ending every active turn with 1 follow-up question and 2-4 concise choices.";
+const BUILTIN_WORKFLOW_SKILL_DESC: &str = "[Compatibility alias — prefer airlock-unified-workflow] Structured multi-turn WebMCP & Antigravity workflow: (1) multi-turn inspect with relevant skills, (2) max 1 blueprint per turn in .gemini/blueprints/, (3) save stage-aware checkpoint with dual WebMCP + Antigravity handoff prompts, (4) self-pacing implementation (pre-flight checkup, 1 phase/turn) ending every active turn with 1 follow-up question and 2-4 concise choices.";
 
 const BUILTIN_WORKFLOW_SKILL_BODY: &str = r#"# Airlock Multi-Turn Blueprint & Handoff Workflow
 
@@ -1040,7 +1040,7 @@ Follow this 4-stage discipline strictly in WebMCP sessions so context stays shar
 
 pub const BUILTIN_TASK_WORKFLOW_SKILL_NAME: &str = "airlock-task-workflow";
 
-const BUILTIN_TASK_WORKFLOW_SKILL_DESC: &str = "Autonomous milestone-based Gemini Task Mode workflow: (1) deep research & complete blueprint(s), (2) adversarial pre-merge review via git_ops + lsp_query + tests, (3) closed-loop implement & verify with multi_surgical_edit until green, (4) checkpoint at milestone completion.";
+const BUILTIN_TASK_WORKFLOW_SKILL_DESC: &str = "[Compatibility alias — prefer airlock-unified-workflow] Autonomous milestone-based Gemini Task Mode workflow: (1) deep research & complete blueprint(s), (2) adversarial pre-merge review via git_ops + lsp_query + tests, (3) closed-loop implement & verify with multi_surgical_edit until green, (4) checkpoint at milestone completion.";
 
 const BUILTIN_TASK_WORKFLOW_SKILL_BODY: &str = r#"# Airlock Gemini Task Mode — Autonomous Milestone Workflow
 
@@ -1084,10 +1084,16 @@ Use this adaptive playbook inside unified Chat + Task sessions where no UI mode 
 - **Implementation & verification (`implement`)**: Run a pre-flight `batch_inspect` against live files, apply atomic edits via `multi_surgical_edit`, run required CI/verification gates (`GEMINI.md`), and save `session_checkpoint(op="save", stage="implement", ...)` at milestone completion.
 - **Handoff (`handoff`)**: Save `session_checkpoint(op="save", ...)` and return `WEBMCP_NEXT_SESSION_PROMPT` + `ANTIGRAVITY_HANDOFF_PROMPT` verbatim when pausing across sessions.
 
+## Execution Profiles (Orthogonal to Session Mode)
+Use one unified session workflow, and tune execution rigor with an independent profile:
+- **`efficiency` (fast / low token)**: Minimal targeted reads, concise answers, single focused verification pass on touched paths.
+- **`accuracy` (balanced / high evidence)**: Pre-flight `batch_inspect`, explicit primary-source verification, full relevant test/CI gate before merging.
+- **`hardcore` (autonomous / strict)**: Full multi-file audit, adversarial review (`git_ops` + `lsp_query`), end-to-end CI verification (9/9 green), and updated checkpoint handoff.
+
 ## Concurrency & Security Invariants
 - Keep concurrent mutating tasks isolated by explicit `task_id` scope (and `git worktree` per task when editing the same repo concurrently).
-- Respect `ToolAnnotations` as UX hints only — rely on AirLock's path jailing, command filters, defaults-to-dangerous gating, and schema hash pinning (`MCP03`).
-- Legacy playbooks `airlock-blueprint-workflow` and `airlock-task-workflow` remain available as compatibility aliases during transition.
+- Respect `ToolAnnotations` as UX hints only — rely on AirLock's path jailing, command filters, defaults-to-dangerous gating, and fail-closed schema hash pinning (`evaluate_schema_drift_gate`).
+- Legacy playbooks `airlock-blueprint-workflow` and `airlock-task-workflow` are retained as deprecated compatibility aliases and scheduled for removal once callers migrate to `airlock-unified-workflow`.
 "#;
 
 fn make_builtin_skill_entry(
