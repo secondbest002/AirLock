@@ -984,7 +984,8 @@ pub(crate) async fn exec_session_checkpoint_with_mode(
                     match loaded {
                         Ok(mut ledger) => {
                             let staled = ledger.refresh_stale_entries(&ws.canon_root);
-                            if ledger_path.is_file() && !staled.is_empty() {
+                            let pruned = ledger.prune(&ws.canon_root, chrono::Utc::now());
+                            if ledger_path.is_file() && (!staled.is_empty() || !pruned.is_empty()) {
                                 let _ = ledger.save_to_json(&ledger_path);
                             }
                             match ledger.evaluate_evidence_gate_for_paths(
