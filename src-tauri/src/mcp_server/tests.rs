@@ -704,7 +704,7 @@ async fn test_mcp_oauth2_pkce_flow_end_to_end() {
         .json()
         .await
         .unwrap();
-    assert_eq!(prm_list["result"]["prompts"].as_array().unwrap().len(), 6);
+    assert_eq!(prm_list["result"]["prompts"].as_array().unwrap().len(), 7);
 
     // 9. Revoking the OAuth client must immediately return 401 on subsequent /mcp calls
     oauth::revoke_oauth_client(&state, &client_id)
@@ -1559,7 +1559,7 @@ async fn test_mcp_skills_over_mcp_rpc_and_resource_read() {
         .await
         .unwrap();
     let skills_arr = list_val["result"]["skills"].as_array().unwrap();
-    assert_eq!(skills_arr.len(), 3);
+    assert_eq!(skills_arr.len(), 4);
     let rust_skill = skills_arr
         .iter()
         .find(|s| s["name"] == "rust-check")
@@ -1570,6 +1570,11 @@ async fn test_mcp_skills_over_mcp_rpc_and_resource_read() {
         .find(|s| s["name"] == "airlock-blueprint-workflow")
         .expect("builtin airlock-blueprint-workflow skill should be listed");
     assert_eq!(builtin_skill["sourceLabel"], "builtin:airlock");
+    let unified_skill = skills_arr
+        .iter()
+        .find(|s| s["name"] == "airlock-unified-workflow")
+        .expect("builtin airlock-unified-workflow skill should be listed");
+    assert_eq!(unified_skill["sourceLabel"], "builtin:airlock");
 
     // 3. skills/get returns full SKILL.md and reference URIs
     let get_val: Value = client
