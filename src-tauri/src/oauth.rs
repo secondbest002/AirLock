@@ -50,6 +50,25 @@ fn build_protected_resource_url(base: &str, suffix: Option<&str>, raw_query: Opt
     }
 }
 
+fn is_persistent_no_rotate_redirect_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    const PERSISTENT_PREFIXES: &[&str] = &[
+        "https://oauth-redirect.googleusercontent.com/r/",
+        "https://oauth-redirect.googleusercontent.com/a/",
+        "https://oauth-redirect-sandbox.googleusercontent.com/r/",
+        "https://oauth-redirect-sandbox.googleusercontent.com/a/",
+        "https://oauth-redirect-test.googleusercontent.com/r/",
+        "https://oauth-redirect-test.googleusercontent.com/a/",
+    ];
+    PERSISTENT_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn client_uses_persistent_no_rotate(redirect_uris: &[String]) -> bool {
+    redirect_uris
+        .iter()
+        .any(|uri| is_persistent_no_rotate_redirect_uri(uri))
+}
+
 fn extract_pack_from_raw_query(raw_query: Option<&str>) -> Option<String> {
     let q = raw_query?;
     for pair in q.split('&') {
@@ -864,8 +883,9 @@ pub async fn handle_oauth_token(
             }
         }
         let effective_resource = req_resource.or(rec.resource);
-        {
+        let persistent_no_rotate = {
             let mut clients = state.oauth_clients.write().await;
+            let mut no_rotate = false;
             if !cid.is_empty() {
                 let Some(client) = clients.get_mut(&cid) else {
                     return (
@@ -894,29 +914,47 @@ pub async fn handle_oauth_token(
                         .into_response();
                 }
                 client.last_used_epoch = Some(now);
+                no_rotate = client_uses_persistent_no_rotate(&client.redirect_uris);
             }
-        }
-        // Record rotated refresh token hash for reuse detection
-        record_rotated_refresh_client(rt_hash, cid.clone());
+            no_rotate
+        };
 
         let access = format!("smcp_at_{}{}", AppState::generate_token(), AppState::generate_token());
-        let new_refresh = format!("smcp_rt_{}{}", AppState::generate_token(), AppState::generate_token());
         let exp_epoch = now + OAUTH_ACCESS_TOKEN_TTL_SECS;
         let refresh_exp_epoch = now + OAUTH_REFRESH_TOKEN_TTL_SECS;
+        let (response_refresh, traffic_note) = if persistent_no_rotate {
+            // Google Connected Apps Persistent Linking requires returning the same
+            // refresh token and extending backend expiry rather than rotating it.
+            state.oauth_refresh_tokens.write().await.insert(
+                rt_hash,
+                OAuthTokenRecord {
+                    client_id: cid.clone(),
+                    expires_at_epoch: Some(refresh_exp_epoch),
+                    issued_at_epoch: rec.issued_at_epoch,
+                    resource: effective_resource.clone(),
+                },
+            );
+            (rt, "Refreshed OAuth token (persistent no-rotate policy)")
+        } else {
+            // Record rotated refresh token hash for reuse detection
+            record_rotated_refresh_client(rt_hash, cid.clone());
+            let new_refresh = format!("smcp_rt_{}{}", AppState::generate_token(), AppState::generate_token());
+            state.oauth_refresh_tokens.write().await.insert(
+                hash_oauth_token(&new_refresh),
+                OAuthTokenRecord {
+                    client_id: cid.clone(),
+                    expires_at_epoch: Some(refresh_exp_epoch),
+                    issued_at_epoch: now,
+                    resource: effective_resource.clone(),
+                },
+            );
+            (new_refresh, "Refreshed & rotated OAuth token")
+        };
         state.oauth_access_tokens.write().await.insert(
             hash_oauth_token(&access),
             OAuthTokenRecord {
-                client_id: cid.clone(),
-                expires_at_epoch: Some(exp_epoch),
-                issued_at_epoch: now,
-                resource: effective_resource.clone(),
-            },
-        );
-        state.oauth_refresh_tokens.write().await.insert(
-            hash_oauth_token(&new_refresh),
-            OAuthTokenRecord {
                 client_id: cid,
-                expires_at_epoch: Some(refresh_exp_epoch),
+                expires_at_epoch: Some(exp_epoch),
                 issued_at_epoch: now,
                 resource: effective_resource.clone(),
             },
@@ -931,7 +969,7 @@ pub async fn handle_oauth_token(
                 rpc_method: Some("oauth/refresh".to_string()),
                 status: 200,
                 duration_ms: 0,
-                note: "Refreshed & rotated OAuth token".to_string(),
+                note: traffic_note.to_string(),
                 request_preview: None,
                 response_preview: None,
             })
@@ -940,7 +978,7 @@ pub async fn handle_oauth_token(
             "access_token": access,
             "token_type": "Bearer",
             "expires_in": OAUTH_ACCESS_TOKEN_TTL_SECS,
-            "refresh_token": new_refresh,
+            "refresh_token": response_refresh,
             "scope": "mcp"
         });
         if let Some(res) = effective_resource {
@@ -1365,6 +1403,124 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_oauth_refresh_persistent_no_rotate_for_google_redirect_uri() {
+        use axum::body::to_bytes;
+
+        let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_google_no_rotate_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+        let now = AppState::now_epoch_secs();
+        let cid = "mcp_google_persistent".to_string();
+        let rt = "smcp_rt_google_seed_token".to_string();
+        let rt_hash = hash_oauth_token(&rt);
+
+        state.oauth_clients.write().await.insert(
+            cid.clone(),
+            OAuthClient {
+                client_id: cid.clone(),
+                client_secret: String::new(),
+                auth_method: "none".to_string(),
+                client_name: Some("Gemini Connected App".to_string()),
+                redirect_uris: vec![
+                    "https://oauth-redirect.googleusercontent.com/r/airlock-test".to_string(),
+                ],
+                trusted: true,
+                created_at_epoch: now,
+                last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
+            },
+        );
+        state.oauth_refresh_tokens.write().await.insert(
+            rt_hash.clone(),
+            OAuthTokenRecord {
+                client_id: cid.clone(),
+                expires_at_epoch: Some(now + 60),
+                issued_at_epoch: now.saturating_sub(100),
+                resource: None,
+            },
+        );
+
+        let form = format!("grant_type=refresh_token&client_id={cid}&refresh_token={rt}");
+        let r1 = handle_oauth_token(State(state.clone()), HeaderMap::new(), form.clone()).await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        let b1 = to_bytes(r1.into_body(), 1024 * 64).await.unwrap();
+        let j1: Value = serde_json::from_slice(&b1).unwrap();
+        assert_eq!(j1["refresh_token"].as_str(), Some(rt.as_str()));
+
+        // Consecutive refresh with the same refresh token must succeed
+        let r2 = handle_oauth_token(State(state.clone()), HeaderMap::new(), form).await;
+        assert_eq!(r2.status(), StatusCode::OK);
+        let b2 = to_bytes(r2.into_body(), 1024 * 64).await.unwrap();
+        let j2: Value = serde_json::from_slice(&b2).unwrap();
+        assert_eq!(j2["refresh_token"].as_str(), Some(rt.as_str()));
+
+        let rec = state.oauth_refresh_tokens.read().await.get(&rt_hash).cloned().unwrap();
+        assert!(rec.expires_at_epoch.unwrap_or(0) > now + 60);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_oauth_refresh_rotates_strictly_for_standard_clients() {
+        use axum::body::to_bytes;
+
+        let temp_dir = std::env::temp_dir().join("smart_mcp_oauth_strict_rotate_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = Arc::new(AppState::new(temp_dir.clone()));
+        let now = AppState::now_epoch_secs();
+        let cid = "mcp_standard_client".to_string();
+        let rt = "smcp_rt_standard_seed_token".to_string();
+        let rt_hash = hash_oauth_token(&rt);
+
+        state.oauth_clients.write().await.insert(
+            cid.clone(),
+            OAuthClient {
+                client_id: cid.clone(),
+                client_secret: String::new(),
+                auth_method: "none".to_string(),
+                client_name: Some("Standard MCP Client".to_string()),
+                redirect_uris: vec!["https://example.com/oauth/callback".to_string()],
+                trusted: true,
+                created_at_epoch: now,
+                last_used_epoch: None,
+                policy: crate::state::ClientScopePolicy::default(),
+            },
+        );
+        state.oauth_refresh_tokens.write().await.insert(
+            rt_hash,
+            OAuthTokenRecord {
+                client_id: cid.clone(),
+                expires_at_epoch: Some(now + 60),
+                issued_at_epoch: now,
+                resource: None,
+            },
+        );
+
+        let form = format!("grant_type=refresh_token&client_id={cid}&refresh_token={rt}");
+        let r1 = handle_oauth_token(State(state.clone()), HeaderMap::new(), form.clone()).await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        let b1 = to_bytes(r1.into_body(), 1024 * 64).await.unwrap();
+        let j1: Value = serde_json::from_slice(&b1).unwrap();
+        let rotated_rt = j1["refresh_token"].as_str().unwrap().to_string();
+        assert_ne!(rotated_rt, rt);
+
+        // Reusing old refresh token must fail and revoke rotated token
+        let r2 = handle_oauth_token(State(state.clone()), HeaderMap::new(), form).await;
+        assert_eq!(r2.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            !state
+                .oauth_refresh_tokens
+                .read()
+                .await
+                .contains_key(&hash_oauth_token(&rotated_rt))
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
