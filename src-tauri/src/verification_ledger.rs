@@ -1355,7 +1355,7 @@ pub fn classify_verification_command_with_segment(
                     "build" => 2,
                     _ => 1,
                 };
-                if best.is_none_or(|(_, cur, _)| prio > cur) {
+                if best.as_ref().is_none_or(|(_, cur, _)| prio > *cur) {
                     best = Some((kind, prio, core_seg.to_string()));
                 }
             }
