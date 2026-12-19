@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-const MAX_HARNESS_SESSIONS: usize = 16;
+const MAX_HARNESS_SESSIONS: usize = 64;
 const HARNESS_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 const EFFICIENCY_CONTEXT_ROT_CALL_THRESHOLD: u32 = 10;
 const EFFICIENCY_CONTEXT_ROT_BYTE_THRESHOLD: usize = 35_000;
@@ -313,14 +313,22 @@ fn effective_session_key(
     pack_key: &str,
     ws_key: &str,
 ) -> String {
-    if let Some(s) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
-        return s.to_string();
+    let base = if let Some(s) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        s.to_string()
+    } else {
+        match source.trim() {
+            "WebMCP" | "WebMCP:delegate" => format!("webmcp_stateless:{pack_key}:{ws_key}"),
+            "Stdio" => format!("stdio:{pack_key}:{ws_key}"),
+            other => format!("local:{other}:{pack_key}:{ws_key}"),
+        }
+    };
+    if let Some(tid) = crate::mcp_tasks::current_task_id() {
+        let tid = tid.trim();
+        if !tid.is_empty() {
+            return format!("{base}#task:{tid}");
+        }
     }
-    match source.trim() {
-        "WebMCP" | "WebMCP:delegate" => format!("webmcp_stateless:{pack_key}:{ws_key}"),
-        "Stdio" => format!("stdio:{pack_key}:{ws_key}"),
-        other => format!("local:{other}:{pack_key}:{ws_key}"),
-    }
+    base
 }
 
 fn is_breaker_blocked_mutative_tool(tool_name: &str, args: &Value) -> bool {
@@ -2558,5 +2566,24 @@ mod tests {
             .is_ok());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_effective_session_key_isolates_concurrent_tasks() {
+        assert_eq!(
+            effective_session_key("WebMCP", Some("agent-thread-1"), "code", "ws-1"),
+            "agent-thread-1"
+        );
+        let k1 = crate::mcp_tasks::with_task_scope("task-alpha".to_string(), async {
+            effective_session_key("WebMCP", Some("agent-thread-1"), "code", "ws-1")
+        })
+        .await;
+        let k2 = crate::mcp_tasks::with_task_scope("task-beta".to_string(), async {
+            effective_session_key("WebMCP", Some("agent-thread-1"), "code", "ws-1")
+        })
+        .await;
+        assert_eq!(k1, "agent-thread-1#task:task-alpha");
+        assert_eq!(k2, "agent-thread-1#task:task-beta");
+        assert_ne!(k1, k2);
     }
 }
