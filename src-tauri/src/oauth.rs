@@ -1415,7 +1415,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
         let state = Arc::new(AppState::new(temp_dir.clone()));
-        let now = AppState::now_epoch();
+        let now = AppState::now_epoch_secs();
         let cid = "mcp_google_persistent".to_string();
         let rt = "smcp_rt_google_seed_token".to_string();
         let rt_hash = hash_oauth_token(&rt);
@@ -1474,7 +1474,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
         let state = Arc::new(AppState::new(temp_dir.clone()));
-        let now = AppState::now_epoch();
+        let now = AppState::now_epoch_secs();
         let cid = "mcp_standard_client".to_string();
         let rt = "smcp_rt_standard_seed_token".to_string();
         let rt_hash = hash_oauth_token(&rt);
