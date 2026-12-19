@@ -195,6 +195,14 @@ async fn build_effective_tools_list(
         merged_tools = filtered;
     }
 
+    // Deterministic ordering across both `tools/list` and `server/discover`
+    // preserves LLM prompt-cache hit rates across reconnects.
+    merged_tools.sort_by(|a, b| {
+        let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        an.cmp(bn)
+    });
+
     (merged_tools, downstream_count)
 }
 
@@ -693,12 +701,7 @@ pub(crate) async fn handle_single_rpc_with_request_context(
             })
         }
         "tools/list" => {
-            let (mut merged_tools, _) = build_effective_tools_list(state, &ctx).await;
-            merged_tools.sort_by(|a, b| {
-                let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                an.cmp(bn)
-            });
+            let (merged_tools, _) = build_effective_tools_list(state, &ctx).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": rpc_id,
