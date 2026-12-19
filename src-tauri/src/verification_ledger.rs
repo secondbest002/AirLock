@@ -9,7 +9,54 @@ use std::sync::{Arc, Mutex};
 
 pub const MAX_OUTPUT_EXCERPT_CHARS: usize = 512;
 pub const MAX_AUTO_COVERED_PATHS: usize = 64;
+pub const MAX_LEDGER_ENTRIES: usize = 64;
+pub const STALE_FAIL_TTL_DAYS: i64 = 7;
+pub const DEFAULT_WAIVER_TTL_HOURS: i64 = 72;
 pub const LEDGER_RELATIVE_PATH: &str = ".airlock/verification-ledger.json";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationSource {
+    #[default]
+    Local,
+    Ci,
+    Waiver,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneReport {
+    #[serde(default)]
+    pub pruned_ids: Vec<String>,
+    #[serde(default)]
+    pub superseded_ids: Vec<String>,
+    #[serde(default)]
+    pub expired_ids: Vec<String>,
+    #[serde(default)]
+    pub evicted_ids: Vec<String>,
+}
+
+impl PruneReport {
+    pub fn is_empty(&self) -> bool {
+        self.pruned_ids.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiCheckResult {
+    pub name: String,
+    pub kind: Option<String>,
+    pub conclusion: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiImportReport {
+    pub run_id: String,
+    pub head_matched: bool,
+    pub imported_passed: Vec<String>,
+    pub imported_failed: Vec<String>,
+    pub skipped_dirty: Vec<String>,
+    pub prune_report: PruneReport,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +104,20 @@ pub struct VerificationEntry {
     pub verified_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_head: Option<String>,
+    #[serde(default)]
+    pub source: VerificationSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_run_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,11 +375,13 @@ impl VerificationLedger {
             VerificationStatus::Fail
         };
 
+        let command_str = command.into().trim().to_string();
+        let inferred_kind = classify_verification_command(&command_str).map(str::to_string);
         let entry = VerificationEntry {
             id: id.clone(),
             workspace_id: self.workspace_id.clone(),
             claim: claim.into().trim().to_string(),
-            command: command.into().trim().to_string(),
+            command: command_str,
             covered_paths: normalized_paths,
             covered_hashes,
             last_exit_code: exit_code,
@@ -327,6 +390,13 @@ impl VerificationLedger {
             waiver_reason: None,
             verified_at: chrono::Utc::now().to_rfc3339(),
             git_head,
+            source: VerificationSource::Local,
+            kind: inferred_kind,
+            branch: None,
+            ci_run_id: None,
+            ci_run_url: None,
+            superseded_by: None,
+            expires_at: None,
         };
 
         self.entries.insert(id, entry.clone());
@@ -371,11 +441,13 @@ impl VerificationLedger {
             VerificationStatus::Fail
         };
 
+        let command_str = command.into().trim().to_string();
+        let inferred_kind = classify_verification_command(&command_str).map(str::to_string);
         let entry = VerificationEntry {
             id: id.clone(),
             workspace_id: self.workspace_id.clone(),
             claim: claim.into().trim().to_string(),
-            command: command.into().trim().to_string(),
+            command: command_str,
             covered_paths: normalized_paths,
             covered_hashes: kept_hashes,
             last_exit_code: exit_code,
@@ -384,6 +456,13 @@ impl VerificationLedger {
             waiver_reason: None,
             verified_at: chrono::Utc::now().to_rfc3339(),
             git_head,
+            source: VerificationSource::Local,
+            kind: inferred_kind,
+            branch: None,
+            ci_run_id: None,
+            ci_run_url: None,
+            superseded_by: None,
+            expires_at: None,
         };
 
         self.entries.insert(id, entry.clone());
@@ -479,6 +558,13 @@ impl VerificationLedger {
             waiver_reason: Some(reason),
             verified_at: chrono::Utc::now().to_rfc3339(),
             git_head: None,
+            source: VerificationSource::Waiver,
+            kind: None,
+            branch: None,
+            ci_run_id: None,
+            ci_run_url: None,
+            superseded_by: None,
+            expires_at: None,
         };
 
         self.entries.insert(id, entry.clone());
@@ -525,6 +611,285 @@ impl VerificationLedger {
             }
         }
         staled
+    }
+
+    pub fn prune(
+        &mut self,
+        workspace_root: &Path,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PruneReport {
+        let current_head = run_git_capture_fast(workspace_root, &["rev-parse", "--short", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let current_branch =
+            run_git_capture_fast(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "HEAD");
+        self.prune_with_context(workspace_root, current_head.as_deref(), current_branch.as_deref(), now)
+    }
+
+    pub fn prune_with_context(
+        &mut self,
+        workspace_root: &Path,
+        current_head: Option<&str>,
+        current_branch: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> PruneReport {
+        let mut report = PruneReport::default();
+
+        // Helper: is entry an active failure on the current HEAD with matching disk hashes?
+        let is_active_current_fail = |e: &VerificationEntry| -> bool {
+            if e.status != VerificationStatus::Fail {
+                return false;
+            }
+            let same_head = match (current_head, e.git_head.as_deref()) {
+                (Some(cur), Some(eh)) => cur.starts_with(eh) || eh.starts_with(cur),
+                _ => false,
+            };
+            if !same_head {
+                return false;
+            }
+            if e.covered_paths.is_empty() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&e.verified_at) {
+                    return now.signed_duration_since(dt.with_timezone(&chrono::Utc))
+                        < chrono::Duration::hours(24);
+                }
+                return true;
+            }
+            e.covered_paths.iter().all(|rel| {
+                let expected = e.covered_hashes.get(rel);
+                let actual = compute_file_sha256(&workspace_root.join(rel)).ok();
+                expected.is_some() && actual.as_deref() == expected.map(String::as_str)
+            })
+        };
+
+        // 1. Supersession: newer Pass on current HEAD (or matching CI Pass) supersedes older Fail/Stale of same kind.
+        let active_passes: Vec<(String, String, Vec<String>, String)> = self
+            .entries
+            .values()
+            .filter(|e| {
+                if e.status != VerificationStatus::Pass {
+                    return false;
+                }
+                match current_head {
+                    Some(cur) => e
+                        .git_head
+                        .as_deref()
+                        .is_some_and(|eh| cur.starts_with(eh) || eh.starts_with(cur)),
+                    None => true,
+                }
+            })
+            .filter_map(|e| {
+                let k = e
+                    .kind
+                    .clone()
+                    .or_else(|| classify_verification_command(&e.command).map(str::to_string))?;
+                Some((e.id.clone(), k, e.covered_paths.clone(), e.verified_at.clone()))
+            })
+            .collect();
+
+        let mut superseded_ids = Vec::new();
+        for (id, entry) in &self.entries {
+            if !matches!(entry.status, VerificationStatus::Fail | VerificationStatus::Stale) {
+                continue;
+            }
+            if is_active_current_fail(entry) {
+                continue;
+            }
+            let entry_kind = entry
+                .kind
+                .clone()
+                .or_else(|| classify_verification_command(&entry.command).map(str::to_string));
+            let Some(ek) = entry_kind else { continue };
+            let entry_ts = chrono::DateTime::parse_from_rfc3339(&entry.verified_at).ok();
+            let superseded = active_passes.iter().any(|(pid, pk, ppaths, pts)| {
+                if pid == id || pk != &ek {
+                    return false;
+                }
+                let pass_newer = match (entry_ts, chrono::DateTime::parse_from_rfc3339(pts).ok()) {
+                    (Some(et), Some(pt)) => pt >= et,
+                    _ => true,
+                };
+                if !pass_newer {
+                    return false;
+                }
+                ppaths.is_empty() || entry.covered_paths.iter().all(|c| ppaths.contains(c))
+            });
+            if superseded {
+                superseded_ids.push(id.clone());
+            }
+        }
+        for id in superseded_ids {
+            self.entries.remove(&id);
+            report.superseded_ids.push(id.clone());
+            report.pruned_ids.push(id);
+        }
+
+        // 2. TTL expiration for explicit expires_at and old Fail/Stale entries on non-current HEAD.
+        let mut expired_ids = Vec::new();
+        for (id, entry) in &self.entries {
+            if let Some(exp_str) = entry.expires_at.as_deref() {
+                if let Ok(exp_dt) = chrono::DateTime::parse_from_rfc3339(exp_str) {
+                    if exp_dt.with_timezone(&chrono::Utc) <= now {
+                        expired_ids.push(id.clone());
+                        continue;
+                    }
+                }
+            }
+            if !matches!(entry.status, VerificationStatus::Fail | VerificationStatus::Stale) {
+                continue;
+            }
+            if is_active_current_fail(entry) {
+                continue;
+            }
+            let same_head = match (current_head, entry.git_head.as_deref()) {
+                (Some(cur), Some(eh)) => cur.starts_with(eh) || eh.starts_with(cur),
+                _ => false,
+            };
+            if !same_head {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&entry.verified_at) {
+                    if now.signed_duration_since(dt.with_timezone(&chrono::Utc))
+                        > chrono::Duration::days(STALE_FAIL_TTL_DAYS)
+                    {
+                        expired_ids.push(id.clone());
+                    }
+                }
+            }
+        }
+        for id in expired_ids {
+            self.entries.remove(&id);
+            report.expired_ids.push(id.clone());
+            report.pruned_ids.push(id);
+        }
+
+        // 3. Capacity cap: evict oldest non-active entries first; never evict active current-HEAD Fail.
+        if self.entries.len() > MAX_LEDGER_ENTRIES {
+            let mut candidates: Vec<(u8, String, String)> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| !is_active_current_fail(e))
+                .map(|(id, e)| {
+                    let same_head = match (current_head, e.git_head.as_deref()) {
+                        (Some(cur), Some(eh)) => cur.starts_with(eh) || eh.starts_with(cur),
+                        _ => false,
+                    };
+                    let same_branch = match (current_branch, e.branch.as_deref()) {
+                        (Some(cb), Some(eb)) => cb == eb,
+                        _ => true,
+                    };
+                    let prio = if !same_branch
+                        && matches!(e.status, VerificationStatus::Stale | VerificationStatus::Fail)
+                    {
+                        0
+                    } else if !same_head && e.status == VerificationStatus::Pass {
+                        1
+                    } else if e.status == VerificationStatus::Waived {
+                        2
+                    } else {
+                        3
+                    };
+                    (prio, e.verified_at.clone(), id.clone())
+                })
+                .collect();
+            candidates.sort();
+            for (_, _, id) in candidates {
+                if self.entries.len() <= MAX_LEDGER_ENTRIES {
+                    break;
+                }
+                self.entries.remove(&id);
+                report.evicted_ids.push(id.clone());
+                report.pruned_ids.push(id);
+            }
+        }
+
+        report
+    }
+
+    pub fn import_ci_run(
+        &mut self,
+        workspace_root: &Path,
+        run_id: &str,
+        run_url: Option<String>,
+        git_head: &str,
+        checks: &[CiCheckResult],
+    ) -> Result<CiImportReport, String> {
+        let trimmed_head = git_head.trim();
+        if trimmed_head.is_empty() {
+            return Err("git_head cannot be empty for CI import".to_string());
+        }
+        let local_head = run_git_capture_fast(workspace_root, &["rev-parse", "--short", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let head_matched = local_head
+            .as_deref()
+            .is_some_and(|lh| lh.starts_with(trimmed_head) || trimmed_head.starts_with(lh));
+        let mut report = CiImportReport {
+            run_id: run_id.trim().to_string(),
+            head_matched,
+            ..Default::default()
+        };
+        if !head_matched {
+            return Ok(report);
+        }
+
+        let dirty_exists = run_git_capture_fast(workspace_root, &["status", "--porcelain"])
+            .is_some_and(|s| !s.trim().is_empty());
+        if dirty_exists {
+            for chk in checks {
+                report.skipped_dirty.push(chk.name.clone());
+            }
+            return Ok(report);
+        }
+
+        let now = chrono::Utc::now();
+        for chk in checks {
+            let conclusion = chk.conclusion.trim().to_ascii_lowercase();
+            let (status, exit_code) = if conclusion == "success" {
+                (VerificationStatus::Pass, Some(0))
+            } else if matches!(conclusion.as_str(), "failure" | "timed_out") {
+                (VerificationStatus::Fail, Some(1))
+            } else {
+                continue;
+            };
+            let slug = chk
+                .name
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+            let id = format!("ci:{slug}");
+            let entry = VerificationEntry {
+                id: id.clone(),
+                workspace_id: self.workspace_id.clone(),
+                claim: format!("[ci] {} (#{})", chk.name, run_id.trim()),
+                command: format!("ci:run:{}", run_id.trim()),
+                covered_paths: Vec::new(),
+                covered_hashes: HashMap::new(),
+                last_exit_code: exit_code,
+                last_output_excerpt: format!("GitHub Actions conclusion: {conclusion}"),
+                status,
+                waiver_reason: None,
+                verified_at: now.to_rfc3339(),
+                git_head: Some(trimmed_head.to_string()),
+                source: VerificationSource::Ci,
+                kind: chk.kind.clone(),
+                branch: None,
+                ci_run_id: Some(run_id.trim().to_string()),
+                ci_run_url: run_url.clone(),
+                superseded_by: None,
+                expires_at: None,
+            };
+            self.entries.insert(id.clone(), entry);
+            if status == VerificationStatus::Pass {
+                report.imported_passed.push(id);
+            } else {
+                report.imported_failed.push(id);
+            }
+        }
+        report.prune_report = self.prune(workspace_root, now);
+        Ok(report)
     }
 
     pub fn mark_stale_for_paths(&mut self, touched_paths: &[String]) -> Vec<String> {
@@ -975,11 +1340,14 @@ fn classify_segment(segment: &str) -> Option<&'static str> {
     }
 }
 
-pub fn classify_verification_command(command: &str) -> Option<&'static str> {
-    let mut best: Option<(&'static str, u8)> = None;
+pub fn classify_verification_command_with_segment(
+    command: &str,
+) -> Option<(&'static str, String)> {
+    let mut best: Option<(&'static str, u8, String)> = None;
     for chunk in command.split("&&") {
         for seg in chunk.split(';') {
-            if let Some(kind) = classify_segment(seg) {
+            let core_seg = seg.split('|').next().unwrap_or(seg).trim();
+            if let Some(kind) = classify_segment(core_seg) {
                 let prio = match kind {
                     "test" => 5,
                     "typecheck" => 4,
@@ -987,17 +1355,24 @@ pub fn classify_verification_command(command: &str) -> Option<&'static str> {
                     "build" => 2,
                     _ => 1,
                 };
-                if best.is_none_or(|(_, cur)| prio > cur) {
-                    best = Some((kind, prio));
+                if best.as_ref().is_none_or(|(_, cur, _)| prio > *cur) {
+                    best = Some((kind, prio, core_seg.to_string()));
                 }
             }
         }
     }
-    best.map(|(k, _)| k)
+    best.map(|(k, _, seg)| (k, seg))
+}
+
+pub fn classify_verification_command(command: &str) -> Option<&'static str> {
+    classify_verification_command_with_segment(command).map(|(k, _)| k)
 }
 
 pub fn deterministic_check_id(command: &str) -> String {
-    let collapsed = command
+    let canonical = classify_verification_command_with_segment(command)
+        .map(|(_, seg)| seg)
+        .unwrap_or_else(|| command.to_string());
+    let collapsed = canonical
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -1886,5 +2261,176 @@ mod tests {
         assert!(!after_waive.is_blocked());
 
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_compound_command_id_uses_verification_segment() {
+        assert_eq!(
+            deterministic_check_id("git branch -a && npm run test"),
+            deterministic_check_id("npm run test")
+        );
+        assert_eq!(
+            deterministic_check_id("git branch -a && npm run test"),
+            "cmd:npm-run-test"
+        );
+        assert_eq!(
+            deterministic_check_id("cargo test --lib | tail -n 20"),
+            "cmd:cargo-test-lib"
+        );
+    }
+
+    #[test]
+    fn test_prune_expires_old_failed_and_keeps_active_current_fail() {
+        let ws = make_temp_workspace("prune_ttl");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(ws.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+
+        let mut ledger = VerificationLedger::new("ws-prune");
+        let now = chrono::Utc::now();
+
+        let old_fail = ledger
+            .record_verification(
+                &ws,
+                "cmd:old-fail",
+                "[test] old fail",
+                "npm test",
+                &["src/a.rs".to_string()],
+                Some(1),
+                "boom",
+                Some("old123".to_string()),
+            )
+            .unwrap();
+        assert_eq!(old_fail.status, VerificationStatus::Fail);
+        ledger.entries.get_mut("cmd:old-fail").unwrap().verified_at =
+            (now - chrono::Duration::days(10)).to_rfc3339();
+
+        ledger
+            .record_verification(
+                &ws,
+                "cmd:active-fail",
+                "[test] active fail",
+                "cargo test",
+                &["src/a.rs".to_string()],
+                Some(1),
+                "still failing",
+                Some("cur456".to_string()),
+            )
+            .unwrap();
+
+        let report = ledger.prune_with_context(&ws, Some("cur456"), Some("main"), now);
+        assert!(report.expired_ids.contains(&"cmd:old-fail".to_string()));
+        assert!(!ledger.entries.contains_key("cmd:old-fail"));
+        assert!(ledger.entries.contains_key("cmd:active-fail"));
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_prune_supersedes_older_fail_on_newer_pass_same_kind() {
+        let ws = make_temp_workspace("prune_supersede");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(ws.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+
+        let mut ledger = VerificationLedger::new("ws-sup");
+        let now = chrono::Utc::now();
+
+        ledger
+            .record_verification(
+                &ws,
+                "cmd:old-test-fail",
+                "[test] old",
+                "cargo test --lib",
+                &["src/lib.rs".to_string()],
+                Some(1),
+                "failed",
+                Some("old111".to_string()),
+            )
+            .unwrap();
+        ledger.entries.get_mut("cmd:old-test-fail").unwrap().verified_at =
+            (now - chrono::Duration::hours(2)).to_rfc3339();
+
+        ledger
+            .record_verification(
+                &ws,
+                "cmd:new-test-pass",
+                "[test] new",
+                "cargo test",
+                &["src/lib.rs".to_string()],
+                Some(0),
+                "ok",
+                Some("cur222".to_string()),
+            )
+            .unwrap();
+
+        let report = ledger.prune_with_context(&ws, Some("cur222"), Some("main"), now);
+        assert!(report.superseded_ids.contains(&"cmd:old-test-fail".to_string()));
+        assert!(!ledger.entries.contains_key("cmd:old-test-fail"));
+        assert!(ledger.entries.contains_key("cmd:new-test-pass"));
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_prune_respects_max_entries_and_preserves_active_fail() {
+        let ws = make_temp_workspace("prune_cap");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(ws.join("src/m.rs"), "pub fn m() {}\n").unwrap();
+
+        let mut ledger = VerificationLedger::new("ws-cap");
+        let now = chrono::Utc::now();
+        for i in 0..(MAX_LEDGER_ENTRIES + 10) {
+            let id = format!("cmd:pass-{i:03}");
+            ledger
+                .record_verification(
+                    &ws,
+                    &id,
+                    "[test] pass",
+                    "cargo test",
+                    &["src/m.rs".to_string()],
+                    Some(0),
+                    "ok",
+                    Some("old000".to_string()),
+                )
+                .unwrap();
+        }
+        ledger
+            .record_verification(
+                &ws,
+                "cmd:active-fail",
+                "[test] active",
+                "cargo test",
+                &["src/m.rs".to_string()],
+                Some(1),
+                "fail",
+                Some("cur999".to_string()),
+            )
+            .unwrap();
+
+        let report = ledger.prune_with_context(&ws, Some("cur999"), Some("main"), now);
+        assert!(!report.evicted_ids.is_empty());
+        assert!(ledger.entries.len() <= MAX_LEDGER_ENTRIES);
+        assert!(ledger.entries.contains_key("cmd:active-fail"));
+
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_legacy_ledger_json_deserializes_with_defaults() {
+        let raw = r#"{
+            "id": "cmd:legacy-test",
+            "workspace_id": "ws-1",
+            "claim": "[test] cargo test",
+            "command": "cargo test",
+            "covered_paths": [],
+            "covered_hashes": {},
+            "last_exit_code": 0,
+            "last_output_excerpt": "ok",
+            "status": "pass",
+            "verified_at": "2026-12-01T00:00:00Z"
+        }"#;
+        let parsed: VerificationEntry = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.source, VerificationSource::Local);
+        assert_eq!(parsed.kind, None);
+        assert_eq!(parsed.ci_run_id, None);
     }
 }
